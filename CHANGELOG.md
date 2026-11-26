@@ -229,6 +229,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - After sending a GIF, sticker, clip or meme from the results above the message box (`/gif` and the
   like), what you typed next went nowhere until you clicked the message box again. Typing now goes
   on in the message box, as in Discord.
+- **Encryption edits in Server settings survive a section switch.** A change under **Privacy
+  settings** was dropped without warning when another section opened, and **Save changes** went
+  disabled. It now stays, keeps **Save changes** enabled and saves from any section. An encryption
+  change that fails to save says **Failed to update server** instead of **Server updated**.
 
 ### Security
 
