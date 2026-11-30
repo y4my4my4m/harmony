@@ -367,8 +367,12 @@ export const useUnifiedVoiceChannelStore = defineStore('unifiedVoiceChannel', {
       return state.connectionQuality[userId] ?? 'unknown';
     },
 
+    /** Speakers still in this call, latest first. */
     getRecentSpeakers: (state) => {
-      return [...state.recentSpeakers]
+      const here = new Set(state.allUsers.map(u => u.userId));
+      here.add(state.localState.userId);
+      return state.recentSpeakers
+        .filter(s => here.has(s.userId))
         .sort((a, b) => b.lastSpokeAt - a.lastSpokeAt)
         .slice(0, 5);
     },
@@ -1623,10 +1627,6 @@ export const useUnifiedVoiceChannelStore = defineStore('unifiedVoiceChannel', {
       }
     },
 
-    clearRecentSpeakers(): void {
-      this.recentSpeakers = [];
-    },
-
     setCallStartTime(timestamp: Date | null): void {
       this.callStartTime = timestamp;
     },
@@ -2366,6 +2366,7 @@ export const useUnifiedVoiceChannelStore = defineStore('unifiedVoiceChannel', {
       this.sessionStartTime = null;
       this.callStartTime = null;
       this.allUsers = [];
+      this.recentSpeakers = [];
       this.localState = {
         userId: '',
         isAudioEnabled: true,

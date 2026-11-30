@@ -4,6 +4,7 @@
       <li
         v-for="speaker in displayedSpeakers"
         :key="speaker.userId"
+        :data-testid="`recent-speaker-${speaker.userId}`"
         class="speaker-item"
         :class="{ speaking: isSpeaking(speaker.userId) }"
         :title="getSpeakerName(speaker.userId)"
