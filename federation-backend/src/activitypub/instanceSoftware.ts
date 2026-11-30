@@ -66,8 +66,13 @@ const BORROWED_MISSKEY_KEYS = new Set(['_misskey_quote', '_misskey_reaction']);
 const MISSKEY_MARKERS = ['isCat', '_misskey_content', '_misskey_summary', '_misskey_votes',
   '_misskey_followedMessage', '_misskey_requireSigninToViewContents', '_misskey_license'];
 
+/** Harmony's extension namespace; the other two are its names before 1.8.12. */
+const HARMONY_NAMESPACES = ['https://mony.lol/ns#', 'https://har.mony.lol/ns#', 'https://harmonyapp.dev/ns#'];
+
 /**
  * Software named by an actor or object document's @context and keys, or null.
+ *   Harmony           its extension namespace; checked first, since its Person borrows
+ *                     joinmastodon.org/ns terms (indexable, featured)
  *   Pleroma, Akkoma   the litepub-0.1 context; Akkoma adds smithereen.software/ns or the
  *                     FEP-2c59 webfinger context (utils.ex make_json_ld_header)
  *   GoToSocial        gotosocial.org/ns
@@ -91,6 +96,7 @@ export function detectSoftwareFromDocument(doc: unknown): string | null {
   const nested = d.object && typeof d.object === 'object' ? Object.keys(d.object as object) : [];
   const keys = [...Object.keys(d), ...nested];
 
+  if (HARMONY_NAMESPACES.some((ns) => has(`"${ns}"`))) return 'harmony';
   if (has('litepub')) {
     return has('smithereen.software/ns') || has('purl.archive.org/socialweb/webfinger') ? 'akkoma' : 'pleroma';
   }

@@ -190,6 +190,15 @@ describe('detectSoftwareFromDocument', () => {
     expect(detectSoftwareFromDocument({ '@context': ['https://www.w3.org/ns/activitystreams', { toot: 'http://joinmastodon.org/ns#', featuredTags: { '@id': 'toot:featuredTags' }, indexable: 'toot:indexable' }] })).toBe('mastodon');
   });
 
+  it('names Harmony by its namespace, whose Person borrows Mastodon\'s terms', () => {
+    expect(detectSoftwareFromDocument({
+      '@context': ['https://www.w3.org/ns/activitystreams', 'https://w3id.org/security/v1',
+        { toot: 'http://joinmastodon.org/ns#', indexable: 'toot:indexable', harmony: 'https://mony.lol/ns#' }],
+      type: 'Person',
+    })).toBe('harmony');
+    expect(detectSoftwareFromDocument({ '@context': ['https://www.w3.org/ns/activitystreams', { harmony: 'https://harmonyapp.dev/ns#' }] })).toBe('harmony');
+  });
+
   it('decides nothing from what Harmony and others borrow', () => {
     // postToNote's context and createLikeActivity's fields.
     expect(detectSoftwareFromDocument({
