@@ -52,4 +52,16 @@ What you type or draw in an activity goes to the activity and the other players.
 
 Activities your instance's admins installed from outside Harmony show a **Third-party** label in the picker and on the Join banner, and a line above the game while you play.
 
-Activities are available only to accounts on this instance, and only in servers this instance hosts. Your instance's admins choose which activities are offered.
+Your instance's admins choose which activities are offered.
+
+## With people on other instances
+
+People on other Harmony instances play too: in a DM or group with you, and in a channel of a server, whichever instance it lives on. You join from the notice or the banner as you would any activity.
+
+- **Hosted on.** A session runs on one instance: a channel's on the instance of its server, a DM's or group's on the instance of whoever started it. When that is another instance, the notice, the banner and the line above the game say **Hosted on** with its name.
+- **Your instance's own copy.** You always play the copy of the activity your instance offers, never one sent by the other instance. You can join only when your instance offers the same activity: a built-in at the same version, or a third-party activity your admins installed at exactly the same version. Otherwise the notice says why.
+- **Your address.** While you play, the hosting instance carries the game and sees your IP address, as it does when you join a call it hosts.
+- **Moderation.** The hosting instance's rules apply: its moderators can end the activity, and a kick, ban or timeout there takes you out within 30 seconds.
+- **Older instances.** An instance on Harmony before 1.9.9 can't host or join these sessions. Its people see a notice from a DM as a plain message ("started DrawinPhone"); a channel's notice does not reach them.
+
+Your instance's admins can turn off playing with other instances.

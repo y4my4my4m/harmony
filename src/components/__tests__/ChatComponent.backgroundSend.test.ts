@@ -503,14 +503,18 @@ describe('Activities in the + menu', () => {
     expect(shared.openLauncher).not.toHaveBeenCalled()
   })
 
-  it('is not offered where no activity runs, on a server hosted elsewhere, or in an unknown channel or conversation', () => {
+  it('is offered in a channel of a server hosted elsewhere, whose instance starts it', () => {
+    shared.activities = ['direct', 'group', 'channel', 'voice']
+    serverChannelStore.currentServer = { is_local_server: false }
+    expect(offered().shown).toBe(true)
+  })
+
+  it('is not offered where no activity runs, or in an unknown channel or conversation', () => {
     shared.activities = ['direct', 'voice']
     expect(offered().shown).toBe(false)
     dmStore.conversations = [{ id: DM, type: 'group' }]
     expect(offered({ isDM: true, channelId: undefined, conversationId: DM }).shown).toBe(false)
     shared.activities = ['direct', 'group', 'channel', 'voice']
-    serverChannelStore.currentServer = { is_local_server: false }
-    expect(offered().shown).toBe(false)
     serverChannelStore.currentServer = null
     expect(offered({ channelId: 'eeeeeeee-0000-4000-8000-000000000009' }).shown).toBe(false)
     dmStore.conversations = []

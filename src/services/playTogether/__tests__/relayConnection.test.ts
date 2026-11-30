@@ -4,11 +4,15 @@ import { AuthApiError, AuthRetryableFetchError, AuthSessionMissingError } from '
 // A token that cannot be refreshed while GoTrue or the network is away ends nothing: auth-js keeps the
 // stored session, and the connection is tried again. Signed out, it is final.
 
-const auth = vi.hoisted(() => ({
-  answers: [] as Array<() => Promise<unknown>>,
-  listener: null as unknown as (event: string, session: unknown) => void,
-  asked: 0,
-}))
+const auth = vi.hoisted(() => {
+  const listeners = new Set<(event: string, session: unknown) => void>()
+  return {
+    answers: [] as Array<() => Promise<unknown>>,
+    listeners,
+    listener: (event: string, session: unknown) => { for (const l of [...listeners]) l(event, session) },
+    asked: 0,
+  }
+})
 vi.mock('@/supabase', () => ({
   supabase: {
     auth: {
@@ -17,15 +21,24 @@ vi.mock('@/supabase', () => ({
         return (auth.answers.length > 1 ? auth.answers.shift()! : auth.answers[0])()
       },
       onAuthStateChange: (listener: typeof auth.listener) => {
-        auth.listener = listener
-        return { data: { subscription: { unsubscribe: () => {} } } }
+        auth.listeners.add(listener)
+        return { data: { subscription: { unsubscribe: () => auth.listeners.delete(listener) } } }
       },
     },
   },
 }))
-vi.mock('../catalog', () => ({ activityRelayUrl: () => 'wss://relay.test/socket' }))
+vi.mock('../catalog', () => ({ activityRelayUrl: () => 'wss://relay.test/socket', instanceOrigin: () => '' }))
+const remote = vi.hoisted(() => ({ answers: [] as Array<() => Promise<unknown>>, asked: 0 }))
+vi.mock('../sessions', async (load) => ({
+  ...(await load<typeof import('../sessions')>()),
+  remoteTicket: () => {
+    remote.asked++
+    return (remote.answers.length > 1 ? remote.answers.shift()! : remote.answers[0])()
+  },
+}))
 
-import { RelayConnection, type FinalReason } from '../relayConnection'
+import { RelayConnection, ticketRelayAuth, type FinalReason } from '../relayConnection'
+import { ActivityError, type RemoteTicket } from '../sessions'
 
 class FakeSocket {
   static OPEN = 1
@@ -134,5 +147,61 @@ describe('a relay connection whose token cannot be refreshed', () => {
     expect(finals).toEqual([{ kind: 'closed' }])
     await vi.advanceTimersByTimeAsync(120_000)
     expect(auth.asked).toBe(2)
+  })
+})
+
+describe('a relay connection to another instance\'s relay', () => {
+  const ticket = (token: string, expiresIn = 600_000): RemoteTicket => ({
+    ticket: token, expiresAt: Date.now() + expiresIn, host: 'host.test',
+    relay: { url: 'wss://host.test/api/federation/activities/socket', versions: [1] },
+    app: { id: 'drawinphone', name: 'DrawinPhone', builtin: true, version: '1.0.0', entrySha256: null, minPlayers: 2, maxPlayers: 16 },
+  })
+
+  function startRemote(first: RemoteTicket, ...answers: Array<() => Promise<unknown>>) {
+    remote.answers = answers
+    remote.asked = 0
+    auth.answers = [session()]
+    connection = new RelayConnection('s1', {
+      frame: () => {}, clock: () => {}, status: (s) => statuses.push(s), final: (r) => finals.push(r),
+    }, ticketRelayAuth('s1', first))
+    connection.start()
+  }
+
+  it('says hello to the host\'s relay with the ticket it was given, without asking for another', async () => {
+    startRemote(ticket('hat1.first'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(FakeSocket.made[0].url).toBe('wss://host.test/api/federation/activities/socket')
+    FakeSocket.made[0].open()
+    expect(FakeSocket.made[0].sent[0]).toMatchObject({ op: 'hello', token: 'hat1.first', session: 's1' })
+    expect(remote.asked).toBe(0)
+    expect(auth.asked).toBe(0)
+  })
+
+  it('every 5 minutes sends a fresh ticket as auth', async () => {
+    startRemote(ticket('hat1.first'), async () => ticket('hat1.second'))
+    await vi.advanceTimersByTimeAsync(0)
+    FakeSocket.made[0].open()
+    FakeSocket.made[0].receive({ op: 'welcome', serverTime: Date.now() })
+    await vi.advanceTimersByTimeAsync(300_000)
+    expect(FakeSocket.made[0].sent).toContainEqual({ op: 'auth', token: 'hat1.second' })
+  })
+
+  it('asks for a new ticket on a reconnect when the one it holds is about to expire', async () => {
+    startRemote(ticket('hat1.first', 30_000), async () => ticket('hat1.fresh'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(remote.asked).toBe(1)
+    FakeSocket.made[0].open()
+    expect(FakeSocket.made[0].sent[0]).toMatchObject({ token: 'hat1.fresh' })
+  })
+
+  it('a host that cannot be reached is tried again; a refusal ends it', async () => {
+    startRemote(ticket('hat1.first', 1_000),
+      async () => { throw new ActivityError('HOST_UNREACHABLE') },
+      async () => { throw new ActivityError('MEMBER_TIMED_OUT') })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(statuses).toEqual(['reconnecting'])
+    expect(finals).toEqual([])
+    await vi.advanceTimersByTimeAsync(500)
+    expect(finals).toEqual([{ kind: 'refused', refusal: 'MEMBER_TIMED_OUT' }])
   })
 })

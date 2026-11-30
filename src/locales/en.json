@@ -11124,7 +11124,7 @@
       "ACTIVITY_CONTEXT_UNSUPPORTED": "This activity can’t run here.",
       "ACTIVITY_RATE_LIMITED": "You’ve started a lot of activities. Try again in a few minutes.",
       "NOT_FOUND": "You can’t play here.",
-      "SERVER_NOT_LOCAL": "Activities run only on servers this instance hosts.",
+      "SERVER_NOT_LOCAL": "The instance hosting this server can’t start activities.",
       "CHANNEL_TYPE": "Activities run in text and voice channels.",
       "NOT_IN_CALL": "Join the call to play.",
       "CANNOT_SEND": "You can’t send messages in this channel.",
@@ -11135,7 +11135,15 @@
       "ENDED": "That activity has ended.",
       "FULL": "This activity is full.",
       "UNSUPPORTED_VERSION": "Update Harmony to play this activity.",
-      "UNKNOWN": "Something went wrong with the activity."
+      "UNKNOWN": "Something went wrong with the activity.",
+      "HOST_UNSUPPORTED": "The instance hosting this activity doesn’t take players from other instances yet.",
+      "HOST_UNREACHABLE": "The instance hosting this activity can’t be reached. Try again in a moment.",
+      "FEDERATION_OFF": "Activities with other instances are turned off.",
+      "APP_NOT_HERE": "{name} isn’t offered on your instance, so you can’t join it.",
+      "APP_VERSION_DIFFERS": "{host} runs {name} {version}, another version than your instance. Both need the same version to play together.",
+      "HOST_OLDER": "{host} runs an older Harmony and can’t take you into this activity.",
+      "SELF_OLDER": "{host} runs a newer Harmony. Your instance needs an update to join this activity.",
+      "RATE_LIMITED": "Too many tries. Wait a minute and try again."
     },
     "admin": {
       "tab": "Activities",
@@ -11194,11 +11202,17 @@
         "PACKAGE_CHANGED": "The package at that address changed since the preview. Preview it again.",
         "FETCH_FAILED": "The package could not be downloaded.",
         "BAD_URL": "Use an https:// address."
-      }
+      },
+      "federatedTitle": "Players from other instances",
+      "federatedOn": "On. People on other instances join activities here, and your members join activities hosted elsewhere. Set ALLOW_FEDERATED_ACTIVITIES=false in federation.env to turn it off.",
+      "federatedOff": "Off. Set ALLOW_FEDERATED_ACTIVITIES=true in federation.env to turn it on.",
+      "federatedUnread": "The federation backend did not answer."
     },
     "thirdParty": "Third-party",
     "desktopOnly": "Computer only",
-    "thirdPartyNotice": "Third-party activity, installed by this instance. Harmony never asks for your password inside an activity."
+    "thirdPartyNotice": "Third-party activity, installed by this instance. Harmony never asks for your password inside an activity.",
+    "hostedOn": "Hosted on {host}",
+    "hostedOnNotice": "Hosted on {host}. That instance carries the game and sees your IP address while you play."
   },
   "adminVoiceIce": {
     "title": "Peer-to-peer calls: STUN and TURN",

@@ -34,6 +34,7 @@ export const KNOWN_CAPABILITIES = [
   'voice-announce',
   'member-directory',
   'signal-relay',
+  'federated-activities',
 ] as const
 export type Capability = (typeof KNOWN_CAPABILITIES)[number]
 

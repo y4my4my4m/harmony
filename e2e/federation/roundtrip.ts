@@ -131,6 +131,7 @@ import { caseVoiceModeration } from './cases/voiceModeration.ts'
 import { caseVoiceModerationFederation } from './cases/voiceModerationFederation.ts'
 import { caseVoicePresenceRefresh } from './cases/voicePresenceRefresh.ts'
 import { caseGroupActor, deliver as deliverSigned } from './cases/groupActor.ts'
+import { caseActivities } from './cases/activities.ts'
 import { caseChannelPermissions } from './cases/channelPermissions.ts'
 import { casePrivateCategories } from './cases/privateCategories.ts'
 import { caseGroupRelay } from './cases/groupRelay.ts'
@@ -310,6 +311,8 @@ class Peer {
   livekit: LiveKit | null = null
   // GET routes a case module serves; true when it answered.
   extraGet?: (req: http.IncomingMessage, res: http.ServerResponse) => boolean
+  // POST routes a case module serves; true when it answered.
+  extraPost?: (req: http.IncomingMessage, raw: Buffer, res: http.ServerResponse) => boolean
   // Items a case module adds to the private channel's collection page.
   extraChannelItems: Record<string, unknown>[] = []
   // Properties a case module sets on the Group document a member is served.
@@ -403,6 +406,7 @@ class Peer {
           void this.handleGroupGet(req, res)
           return
         }
+        if (req.method === 'POST' && this.extraPost?.(req, raw, res)) return
         if (req.method === 'POST' && req.url === '/api/livekit/federated-token') {
           this.tokenRequests.push({
             method: req.method,
@@ -537,7 +541,7 @@ class Peer {
    * Actor URL of the local user whose key signed this POST, digest included,
    * fetched back from the local instance; null for anything else.
    */
-  private async localPostSigner(req: http.IncomingMessage, raw: Buffer): Promise<string | null> {
+  async localPostSigner(req: http.IncomingMessage, raw: Buffer): Promise<string | null> {
     try {
       const params = parseSignatureHeader(String(req.headers.signature ?? ''))
       if (params.headers !== '(request-target) host date digest' || !params.keyId || !params.signature) return null
@@ -3195,6 +3199,19 @@ async function main() {
       ids: {
         alice: ALICE, aliceAuth: ALICE_AUTH, bob: BOB, bobAuth: BOB_AUTH, carol: CAROL, carolAuth: CAROL_AUTH, remote: REMOTE,
         hostedServer: PRIV_SERVER, remoteRef: REMOTE_REF,
+      },
+    })
+    await caseActivities({
+      db, peer, localUrl, localServer: local, instanceDomain: INSTANCE_DOMAIN, backendRoot: BACKEND_ROOT, post, signedHeaders, assert, eq,
+      bearer: (auth) => userToken(auth, env.HMFED_JWT_SECRET),
+      asUser: (auth) => createClient(env.HMFED_SUPABASE_URL, env.HMFED_SUPABASE_ANON_KEY, {
+        auth: { autoRefreshToken: false, persistSession: false },
+        global: { headers: { Authorization: `Bearer ${userToken(auth, env.HMFED_JWT_SECRET)}` } },
+      }),
+      ids: {
+        alice: ALICE, aliceAuth: ALICE_AUTH, bob: BOB, bobAuth: BOB_AUTH, carol: CAROL, remote: REMOTE,
+        hostedServer: PRIV_SERVER, hostedChannel: PRIV_GENERAL, remoteRef: REMOTE_REF, remoteChannel: REMOTE_CHANNEL,
+        conversation: CONVERSATION, callConversation: CALL_CONVERSATION,
       },
     })
     // Last: closing the instance removes memberships the cases above set up.

@@ -123,6 +123,9 @@ const envSchema = z.object({
   // Allow federated voice/video calls
   ALLOW_FEDERATED_VOICE: z.string().transform(v => v === 'true').prefault('true'),
 
+  // Play together with people on other instances: tickets and starts for them, notices to them.
+  ALLOW_FEDERATED_ACTIVITIES: z.string().transform(v => v === 'true').prefault('true'),
+
   // Testing only: server directories on a port other than 443 (GET /directory/remote).
   DIRECTORY_ALLOW_PORTS: z.string().default('false').transform(v => v === 'true'),
 

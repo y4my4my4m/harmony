@@ -6,7 +6,8 @@
   from its bottom edge (kept per device); expanded, it covers the view below the header. On the
   stage it fills its container.
   While someone else's session runs here: a banner with Join. Sessions are read on mount and every
-  POLL_MS while mounted and visible.
+  POLL_MS while mounted and visible. A session another instance hosts says which one, on the banner
+  and above the game: its relay carries the game's traffic and sees each player's address.
 -->
 <template>
   <section
@@ -71,6 +72,10 @@
       <Icon name="shield" :size="13" />
       <span>{{ t('playTogether.thirdPartyNotice') }}</span>
     </p>
+    <p v-if="store.joined!.session.host" class="pt-panel__notice" data-testid="play-together-hosted-on">
+      <Icon name="globe" :size="13" />
+      <span>{{ t('playTogether.hostedOnNotice', { host: store.joined!.session.host }) }}</span>
+    </p>
     <div ref="frameArea" class="pt-panel__frame" data-testid="play-together-slot" />
     <div
       v-if="!expanded && !stage"
@@ -119,6 +124,7 @@
       <template v-else>{{ t('playTogether.bannerEmpty', { app: bannerApp }) }}</template>
     </span>
     <span v-if="runningApp?.source === 'package'" class="pt-chip" data-testid="play-together-banner-third-party">{{ t('playTogether.thirdParty') }}</span>
+    <span v-if="running.host" class="pt-chip" data-testid="play-together-banner-host">{{ t('playTogether.hostedOn', { host: running.host }) }}</span>
     <span v-if="running.refusal" class="pt-banner__refusal" data-testid="play-together-refusal">{{ store.refusalText(running.refusal) }}</span>
     <button
       v-else

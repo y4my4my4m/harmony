@@ -12,6 +12,8 @@
 #
 # E2E_PROJECT and E2E_PORT name the compose project and gateway port, so stacks of separate
 # checkouts run side by side. E2E_SUBNET, when set, is the compose network's subnet.
+# E2E_STATE_DIR, default e2e/, holds stack.env, fixture.json, idp/ and auth-config/: a second
+# stack of one checkout (e2e/pair/pair.sh) keeps its own.
 # E2E_DISABLE_SIGNUP=true starts GoTrue with sign-up off, as an invite-only instance runs it.
 #
 # Schema build mirrors scripts/run-db-tests.sh: scripts/test-db/supabase-compat.sql
@@ -32,15 +34,16 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 E2E="$ROOT/e2e"
 PROJECT="${E2E_PROJECT:-hme2e}"
 COMPOSE_FILE="$E2E/docker-compose.yml"
-ENV_FILE="$E2E/stack.env"
-FIXTURE_FILE="$E2E/fixture.json"
+STATE_DIR="${E2E_STATE_DIR:-$E2E}"
+ENV_FILE="$STATE_DIR/stack.env"
+FIXTURE_FILE="$STATE_DIR/fixture.json"
 
 PORT="${E2E_PORT:-54480}"
 BASE_URL="http://localhost:$PORT"
 
-IDP_DIR="$E2E/idp"
+IDP_DIR="$STATE_DIR/idp"
 # GoTrue's --config-dir: e2e/auth-config-writer.ts writes sign-in provider settings into it.
-AUTH_CONFIG_DIR="$E2E/auth-config"
+AUTH_CONFIG_DIR="$STATE_DIR/auth-config"
 IDP_PORT="${E2E_IDP_PORT:-$((PORT + 2000))}"
 idp_net=$((PORT % 512))
 IDP_SUBNET="${E2E_IDP_SUBNET:-198.$((18 + idp_net / 256)).$((idp_net % 256)).0/24}"
@@ -138,6 +141,7 @@ E2E_IDP_USERINFO_SWITCH_EMAIL=$IDP_USERINFO_SWITCH_EMAIL
 E2E_UID=$(id -u)
 E2E_GID=$(id -g)
 E2E_AUTH_CONFIG_DIR=$AUTH_CONFIG_DIR
+E2E_IDP_DIR=$IDP_DIR
 EOF
   ok "wrote e2e/stack.env"
 }
@@ -226,6 +230,7 @@ cmd_up() {
   # After down, whatever answers on the port is another stack, and seed writes to the port.
   curl -s -o /dev/null --max-time 3 "$BASE_URL/" && die "port $PORT is in use; set E2E_PORT"
 
+  mkdir -p "$STATE_DIR"
   write_env
   write_idp
   rm -rf "$AUTH_CONFIG_DIR"

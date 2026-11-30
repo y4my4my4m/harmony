@@ -10,10 +10,17 @@ accept_pending_follows_on_unlock		trigger	definer	public, pg_temp	service_role	t
 accept_server_rules	p_server_id uuid	jsonb	definer	public, pg_temp	authenticated+service_role	client
 account_move_refusal	p_origin_id uuid, p_target_id uuid	text	invoker	pg_catalog, public, pg_temp	service_role	unreferenced
 activity_context_kind	p_conversation uuid, p_channel uuid	text	definer	public, pg_temp	service_role	unreferenced
+activity_domain_blocked	p_domain text	boolean	definer	public, pg_temp	service_role	unreferenced
 activity_join_refusal	p_profile uuid, p_conversation uuid, p_channel uuid, p_starting boolean	text	definer	public, pg_temp	service_role	unreferenced
+activity_notice_conversation	p_author uuid, p_locals uuid[], p_remote_conversation text, p_group boolean	uuid	definer	public, pg_temp	service_role	client
+activity_outbox_claim	p_limit integer	TABLE(session_id uuid, announced boolean)	definer	public, pg_temp	service_role	client
+activity_outbox_sent	p_session uuid, p_ended boolean	void	definer	public, pg_temp	service_role	client
 activity_session_admit	p_session uuid, p_profile uuid	jsonb	definer	public, pg_temp	service_role	client
+activity_session_federates	p_conversation uuid, p_channel uuid	boolean	definer	public, pg_temp	service_role	unreferenced
 activity_session_finish	p_session uuid, p_reason text	boolean	definer	public, pg_temp	service_role	client
 activity_session_json	p_session activity_sessions	jsonb	definer	public, pg_temp	service_role	unreferenced
+activity_session_notice	p_session uuid	jsonb	definer	public, pg_temp	service_role	client
+activity_session_start	p_me uuid, p_app text, p_conversation uuid, p_channel uuid, p_remote boolean	jsonb	definer	public, pg_temp	service_role	unreferenced
 activity_session_sync	p_session uuid, p_members uuid[], p_host uuid	boolean	definer	public, pg_temp	service_role	client
 add_bot_to_server	p_bot_id uuid, p_server_id uuid, p_installed_by uuid, p_permissions jsonb	uuid	definer	public, pg_temp	authenticated+service_role	client
 add_existing_posts_to_new_follower_timeline		trigger	definer	public, extensions, pg_temp	service_role	trigger
@@ -994,6 +1001,7 @@ queue_push_dismissal_on_read		trigger	definer	public, pg_temp	service_role	trigg
 reaction_content_well_formed	p_content text	boolean	invoker	public, pg_temp		unreferenced
 reaction_external_emoji_allowed	p_message_id uuid, p_emoji_id uuid, p_content text	boolean	definer	public, pg_temp		unreferenced
 reap_activity_sessions		integer	definer	public, pg_temp	service_role	client
+receive_remote_activity_notice	p_notice jsonb	text	definer	public, pg_temp	service_role	client
 recompute_supporter_tier	p_user_id uuid	uuid	definer	public, pg_temp	authenticated+service_role	client
 record_ai_emoji_generation		trigger	definer	public, pg_temp	service_role	trigger
 record_emoji_usage	p_emoji_id uuid, p_user_id uuid, p_server_id uuid, p_context_type text, p_context_id uuid	void	invoker	public, extensions, pg_temp	anon+authenticated+service_role	client
@@ -1029,6 +1037,8 @@ regenerate_channel_webhook_token	p_id uuid	jsonb	definer	public, pg_temp	authent
 regenerate_discord_bridge_pairing	p_server_id uuid	text	definer	public, pg_temp	anon+authenticated+service_role	client
 register_recovery_key	p_user_id uuid, p_verification_code text, p_word_count integer	recovery_key_metadata	definer	public, pg_temp	authenticated+service_role	client
 rehost_emoji	p_emoji_id uuid, p_path text, p_url text, p_actor uuid	emojis	definer	public, pg_temp	service_role	client
+remote_activity_session_end	p_session uuid, p_ended_at timestamp with time zone, p_played uuid[], p_played_count integer	boolean	definer	public, pg_temp	service_role	client
+remote_activity_session_json	p_session remote_activity_sessions	jsonb	definer	public, pg_temp	service_role	unreferenced
 remote_engagement_figure	p_post_id uuid, p_kind text, p_figure integer, p_fetched_at timestamp with time zone	integer	invoker	public, pg_temp	service_role	unreferenced
 remove_activity_package	p_admin uuid, p_app text	boolean	definer	public, pg_temp	service_role	client
 remove_emoji	p_emoji_id uuid	void	definer	public, pg_temp	authenticated+service_role	client
@@ -1206,6 +1216,7 @@ staff_signup_daily	p_days integer	TABLE(day date, signups integer, suspended int
 staff_signup_groups	p_days integer, p_min_size integer	TABLE(kind text, key text, label text, size integer, suspended integer, prior_count integer, first_at timestamp with time zone, last_at timestamp with time zone, member_ids uuid[], mail_hosts text[])	definer	public, pg_temp	authenticated+service_role	client
 stamp_post_federate_image_cap		trigger	definer	public, pg_temp	service_role	trigger
 start_activity_session	p_app text, p_conversation uuid, p_channel uuid	jsonb	definer	public, pg_temp	authenticated+service_role	client
+start_activity_session_as	p_profile uuid, p_app text, p_channel uuid	jsonb	definer	public, pg_temp	service_role	client
 start_dm_call_message	p_conversation_id uuid, p_call_type text	uuid	definer	public, pg_temp	authenticated+service_role	client
 start_following_import	p_handles text[], p_source text	jsonb	definer	pg_catalog, public, pg_temp	authenticated+service_role	client
 sticker_check_text	p_name text, p_description text	void	invoker	public, pg_temp	service_role	unreferenced

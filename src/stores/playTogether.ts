@@ -9,15 +9,19 @@ import { fetchAppRows, fetchCatalog, localizedApp, mergeApps, type ActivityApp }
 import {
   ActivityError,
   getSessions,
+  remoteStart,
+  remoteTicket,
   sessionTargetKey,
   startSession,
   targetKey,
   type ActivitySession,
   type ActivityTarget,
+  type RemoteTicket,
 } from '@/services/playTogether/sessions'
 import { ActivityRuntime, type RuntimeView } from '@/services/playTogether/activityRuntime'
 import { frameRefusal } from '@/services/playTogether/frameSupport'
-import type { SessionContext, ThemeInfo } from '../../activities/sdk/protocol'
+import { ticketRelayAuth, type RelayAuth } from '@/services/playTogether/relayConnection'
+import { PROTOCOL_VERSION, type SessionContext, type ThemeInfo } from '../../activities/sdk/protocol'
 
 /**
  * Play together: the activity apps this instance offers, the sessions running where this client
@@ -27,6 +31,10 @@ import type { SessionContext, ThemeInfo } from '../../activities/sdk/protocol'
  * a visible panel registered (registerSlot): the DM or channel panel, or the call stage. With no
  * slot it keeps running hidden behind the mini card, so leaving the conversation does not leave the
  * game. Panel height (docked) is kept per device.
+ *
+ * A session another instance hosts (session.host) is joined with a ticket this instance asks the host
+ * for, on the host's relay, running this instance's own copy of the app: a built-in of the same
+ * version, or a package with the same entry SHA-256. Nothing of the host's code runs here.
  */
 
 const HEIGHT_KEY = 'harmony:play-together-height'
@@ -66,8 +74,36 @@ export function targetContext(target: ActivityTarget, conversationType?: string 
 function errorKey(code: string): string {
   const known = ['ACTIVITY_APP_UNAVAILABLE', 'ACTIVITY_CONTEXT_UNSUPPORTED', 'ACTIVITY_RATE_LIMITED', 'NOT_FOUND',
     'SERVER_NOT_LOCAL', 'CHANNEL_TYPE', 'NOT_IN_CALL', 'CANNOT_SEND', 'MEMBER_TIMED_OUT', 'NOT_LOCAL_ACCOUNT',
-    'WEBVIEW_OUTDATED', 'PACKAGE_DESKTOP_ONLY', 'ENDED', 'FULL', 'UNSUPPORTED_VERSION']
+    'WEBVIEW_OUTDATED', 'PACKAGE_DESKTOP_ONLY', 'ENDED', 'FULL', 'UNSUPPORTED_VERSION', 'HOST_UNSUPPORTED',
+    'HOST_UNREACHABLE', 'FEDERATION_OFF', 'RATE_LIMITED']
   return `playTogether.errors.${known.includes(code) ? code : 'UNKNOWN'}`
+}
+
+/**
+ * Why this client cannot play what the host runs, as [i18n key, values]; null when it can. The
+ * host's relay must speak this client's protocol; the app must be this instance's own copy of the
+ * host's: a built-in of the same version (when the host's catalog names it), or a package with the
+ * same entry SHA-256.
+ */
+export function remoteProblem(app: ActivityApp | undefined, ticket: Pick<RemoteTicket, 'host' | 'relay' | 'app'>): [string, Record<string, unknown>] | null {
+  const versions = ticket.relay.versions
+  if (!versions.includes(PROTOCOL_VERSION)) {
+    return Math.max(...versions) < PROTOCOL_VERSION
+      ? ['playTogether.errors.HOST_OLDER', { host: ticket.host }]
+      : ['playTogether.errors.SELF_OLDER', { host: ticket.host }]
+  }
+  if (!app || !app.enabled) return ['playTogether.errors.APP_NOT_HERE', { name: ticket.app.name }]
+  if (ticket.app.builtin) {
+    if (app.source !== 'builtin') return ['playTogether.errors.APP_NOT_HERE', { name: ticket.app.name }]
+    if (ticket.app.version && ticket.app.version !== app.version) {
+      return ['playTogether.errors.APP_VERSION_DIFFERS', { name: ticket.app.name, host: ticket.host, version: ticket.app.version }]
+    }
+    return null
+  }
+  if (app.source !== 'package' || !ticket.app.entrySha256 || app.entry !== `${ticket.app.entrySha256}.js`) {
+    return ['playTogether.errors.APP_NOT_HERE', { name: ticket.app.name }]
+  }
+  return null
 }
 
 function currentTheme(): ThemeInfo {
@@ -176,13 +212,23 @@ export const usePlayTogetherStore = defineStore('playTogether', () => {
     }
     const asked = account
     try {
-      const { session, existing } = await startSession(appId, target)
+      let started: { session: ActivitySession; existing: boolean; ticket?: RemoteTicket }
+      try {
+        started = await startSession(appId, target)
+      } catch (error) {
+        // A channel of a server another instance hosts: that instance starts it.
+        if (!(error instanceof ActivityError) || error.code !== 'SERVER_NOT_LOCAL' || target.kind !== 'channel') throw error
+        const ticket = await remoteStart(target.id, appId)
+        if (!ticket.session) throw new ActivityError('HOST_UNREACHABLE')
+        started = { session: ticket.session, existing: ticket.existing === true, ticket }
+      }
+      const { session, existing } = started
       if (asked !== account) return false
       if (existing && session.app_id !== appId) {
         toast.info(t('playTogether.alreadyRunning', { name: session.app_name }))
       }
       sessions.value = { ...sessions.value, [targetKey(target)]: [session] }
-      return join(session)
+      return join(session, started.ticket)
     } catch (error) {
       if (asked !== account) return false
       toast.error(t(errorKey(error instanceof ActivityError ? error.code : 'UNKNOWN')))
@@ -190,20 +236,41 @@ export const usePlayTogetherStore = defineStore('playTogether', () => {
     }
   }
 
-  async function join(session: ActivitySession): Promise<boolean> {
+  /** `ticket`: a remote start's, used for the first connection. */
+  async function join(session: ActivitySession, ticket?: RemoteTicket): Promise<boolean> {
     if (isJoined(session.id)) return true
     const asked = account
     await loadApps()
     if (asked !== account) return false
     const app = appById(session.app_id)
     if (!app || !app.enabled) {
-      toast.error(t(errorKey('ACTIVITY_APP_UNAVAILABLE')))
+      toast.error(session.host
+        ? t('playTogether.errors.APP_NOT_HERE', { name: session.app_name })
+        : t(errorKey('ACTIVITY_APP_UNAVAILABLE')))
       return false
     }
     const refusal = frameRefusal(app)
     if (refusal) {
       toast.error(t(errorKey(refusal)))
       return false
+    }
+    let relayAuth: RelayAuth | undefined
+    if (session.host) {
+      try {
+        ticket ??= await remoteTicket(session.id)
+      } catch (error) {
+        if (asked !== account) return false
+        toast.error(t(errorKey(error instanceof ActivityError ? error.code : 'UNKNOWN')))
+        void refresh(sessionTarget(session))
+        return false
+      }
+      if (asked !== account) return false
+      const problem = remoteProblem(app, ticket)
+      if (problem) {
+        toast.error(t(problem[0], problem[1]))
+        return false
+      }
+      relayAuth = ticketRelayAuth(session.id, ticket)
     }
     leave()
     resetView()
@@ -224,6 +291,7 @@ export const usePlayTogetherStore = defineStore('playTogether', () => {
           toast.info(`${appLabel(app).name}: ${text}`)
         },
         leave: () => leave(),
+        relayAuth,
         save: async (blob, name) => {
           const url = URL.createObjectURL(blob)
           try {

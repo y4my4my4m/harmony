@@ -18,6 +18,8 @@ router.get('/', asyncHandler(async (_req: Request, res: Response) => {
     supabaseUrl: config.PUBLIC_SUPABASE_URL,
     supabaseAnonKey: config.SUPABASE_ANON_KEY,
     capabilities: CAPABILITIES,
+    // ALLOW_FEDERATED_ACTIVITIES, shown read-only in Admin, Activities.
+    federatedActivities: config.ALLOW_FEDERATED_ACTIVITIES,
   });
 }));
 

@@ -72,6 +72,21 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - **Dutch.** **User settings** → **Language** offers **Nederlands**, and a browser set to Dutch starts
   in it. The public profile and post pages, the invite badges and cards, and DrawinPhone speak Dutch
   too, and activity packages may carry an `nl` name and description.
+- **Play together with people on other instances.** People on other Harmony instances join
+  activities in your DMs, groups and channels, and you join theirs, from the notice or the banner as
+  any activity. A session runs on one instance (a channel's on its server's, a DM's on its
+  starter's), named **Hosted on** on the notice, the banner and above the game; that instance
+  carries the game and sees each player's IP address, as a call it hosts does. A member of a server
+  hosted elsewhere starts an activity in its channels too. Each player runs their own instance's
+  copy of the activity: never code sent by another instance. A built-in plays across instances at
+  the same version, an installed package only where both instances installed the same file. The
+  hosting instance's moderators keep **End for everyone**, and its kicks, bans and timeouts remove
+  a player within 30 seconds. Instance admins turn it off with `ALLOW_FEDERATED_ACTIVITIES=false`;
+  **Admin** → **Activities** shows the state. Harmony before 1.9.9 neither hosts nor joins these
+  sessions. See [Play together](https://docs.mony.lol/use/play-together#with-people-on-other-instances).
+- **For federation developers:** `harmony:activitySession` on the notices of activities,
+  `POST /api/federation/activities/ticket` and `/start`. See
+  [Play together](https://docs.mony.lol/federation/reference#play-together).
 
 ### Changed
 

@@ -187,6 +187,7 @@
 </template>
 
 <script setup lang="ts">
+import { hasCapability } from '@/services/instanceCapabilities'
 import { computed, defineAsyncComponent, nextTick, ref, watch, onMounted, onUnmounted } from 'vue'
 import { debug } from '@/utils/debug'
 import { useRouter, useRoute } from 'vue-router'
@@ -304,7 +305,9 @@ const currentChannel = computed(() => {
 const playTarget = computed<ActivityTarget | null>(() => {
   const channel = currentChannel.value
   const server = currentServer.value
-  if (props.isDM || !channel || !server?.id || Number(channel.type ?? 0) !== 0 || server.is_local_server === false) return null
+  // A copy's channel shows the sessions its server's instance hosts (get_activity_sessions answers them).
+  if (props.isDM || !channel || !server?.id || Number(channel.type ?? 0) !== 0
+    || (server.is_local_server === false && !hasCapability('federated-activities'))) return null
   return { kind: 'channel', id: channel.id, serverId: server.id, voice: false }
 })
 

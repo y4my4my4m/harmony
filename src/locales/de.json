@@ -11124,7 +11124,7 @@
       "ACTIVITY_CONTEXT_UNSUPPORTED": "Diese Aktivität kann hier nicht laufen.",
       "ACTIVITY_RATE_LIMITED": "Du hast viele Aktivitäten gestartet. Versuche es in ein paar Minuten erneut.",
       "NOT_FOUND": "Du kannst hier nicht spielen.",
-      "SERVER_NOT_LOCAL": "Aktivitäten laufen nur auf Servern, die diese Instanz hostet.",
+      "SERVER_NOT_LOCAL": "Die Instanz, die diesen Server hostet, kann keine Aktivitäten starten.",
       "CHANNEL_TYPE": "Aktivitäten laufen in Text- und Sprachkanälen.",
       "NOT_IN_CALL": "Tritt dem Anruf bei, um zu spielen.",
       "CANNOT_SEND": "Du kannst in diesem Kanal keine Nachrichten senden.",
@@ -11135,7 +11135,15 @@
       "ENDED": "Diese Aktivität ist beendet.",
       "FULL": "Diese Aktivität ist voll.",
       "UNSUPPORTED_VERSION": "Aktualisiere Harmony, um diese Aktivität zu spielen.",
-      "UNKNOWN": "Bei der Aktivität ist etwas schiefgelaufen."
+      "UNKNOWN": "Bei der Aktivität ist etwas schiefgelaufen.",
+      "HOST_UNSUPPORTED": "Die Instanz, die diese Aktivität hostet, nimmt noch keine Spieler anderer Instanzen auf.",
+      "HOST_UNREACHABLE": "Die Instanz, die diese Aktivität hostet, ist nicht erreichbar. Versuch es gleich noch einmal.",
+      "FEDERATION_OFF": "Aktivitäten mit anderen Instanzen sind ausgeschaltet.",
+      "APP_NOT_HERE": "{name} wird auf deiner Instanz nicht angeboten, daher kannst du nicht beitreten.",
+      "APP_VERSION_DIFFERS": "{host} nutzt {name} {version}, eine andere Version als deine Instanz. Beide brauchen dieselbe Version, um zusammen zu spielen.",
+      "HOST_OLDER": "{host} nutzt ein älteres Harmony und kann dich nicht in diese Aktivität aufnehmen.",
+      "SELF_OLDER": "{host} nutzt ein neueres Harmony. Deine Instanz braucht ein Update, um dieser Aktivität beizutreten.",
+      "RATE_LIMITED": "Zu viele Versuche. Warte eine Minute und versuch es erneut."
     },
     "admin": {
       "tab": "Aktivitäten",
@@ -11194,11 +11202,17 @@
         "PACKAGE_CHANGED": "Das Paket unter dieser Adresse hat sich seit der Vorschau geändert. Zeige die Vorschau erneut.",
         "FETCH_FAILED": "Das Paket konnte nicht heruntergeladen werden.",
         "BAD_URL": "Verwende eine https://-Adresse."
-      }
+      },
+      "federatedTitle": "Spieler anderer Instanzen",
+      "federatedOn": "An. Leute anderer Instanzen treten Aktivitäten hier bei, und deine Mitglieder treten Aktivitäten bei, die anderswo gehostet werden. Setze ALLOW_FEDERATED_ACTIVITIES=false in federation.env, um es auszuschalten.",
+      "federatedOff": "Aus. Setze ALLOW_FEDERATED_ACTIVITIES=true in federation.env, um es einzuschalten.",
+      "federatedUnread": "Das Föderations-Backend hat nicht geantwortet."
     },
     "thirdParty": "Drittanbieter",
     "desktopOnly": "Nur Computer",
-    "thirdPartyNotice": "Aktivität eines Drittanbieters, von dieser Instanz installiert. Harmony fragt innerhalb einer Aktivität nie nach deinem Passwort."
+    "thirdPartyNotice": "Aktivität eines Drittanbieters, von dieser Instanz installiert. Harmony fragt innerhalb einer Aktivität nie nach deinem Passwort.",
+    "hostedOn": "Gehostet auf {host}",
+    "hostedOnNotice": "Gehostet auf {host}. Diese Instanz überträgt das Spiel und sieht deine IP-Adresse, während du spielst."
   },
   "adminVoiceIce": {
     "title": "Peer-to-Peer-Anrufe: STUN und TURN",

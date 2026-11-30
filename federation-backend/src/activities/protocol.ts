@@ -19,6 +19,9 @@ export const RATE_BYTES_PER_SECOND = 1024 * 1024
 export const RATE_BYTES_BURST = 4 * 1024 * 1024
 export const RELAY_FRAME_MAX_BYTES = 300 * 1024
 
+/** Prefix of a ticket (tickets.ts): a relay token minted for a player of another instance. */
+export const TICKET_PREFIX = 'hat1.'
+
 export type SessionContext = 'direct' | 'group' | 'channel' | 'voice'
 
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json }
@@ -37,6 +40,11 @@ export interface MemberInfo {
   /** Display name as stored, custom emojis as :shortcodes:. */
   name: string
   username: string
+  /** ActivityPub actor id; null when the profile has none. */
+  actor: string | null
+  /** Domain of the member's instance. */
+  instance: string | null
+  /** Absolute URL. */
   avatarUrl: string | null
   nameEmojis: NameEmoji[]
   joinedAt: number

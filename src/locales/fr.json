@@ -11124,7 +11124,7 @@
       "ACTIVITY_CONTEXT_UNSUPPORTED": "Cette activité ne peut pas s’exécuter ici.",
       "ACTIVITY_RATE_LIMITED": "Vous avez lancé beaucoup d’activités. Réessayez dans quelques minutes.",
       "NOT_FOUND": "Vous ne pouvez pas jouer ici.",
-      "SERVER_NOT_LOCAL": "Les activités ne fonctionnent que sur les serveurs hébergés par cette instance.",
+      "SERVER_NOT_LOCAL": "L’instance qui héberge ce serveur ne peut pas lancer d’activités.",
       "CHANNEL_TYPE": "Les activités fonctionnent dans les salons textuels et vocaux.",
       "NOT_IN_CALL": "Rejoignez l’appel pour jouer.",
       "CANNOT_SEND": "Vous ne pouvez pas envoyer de messages dans ce salon.",
@@ -11135,7 +11135,15 @@
       "ENDED": "Cette activité est terminée.",
       "FULL": "Cette activité est complète.",
       "UNSUPPORTED_VERSION": "Mettez Harmony à jour pour jouer à cette activité.",
-      "UNKNOWN": "Un problème est survenu avec l’activité."
+      "UNKNOWN": "Un problème est survenu avec l’activité.",
+      "HOST_UNSUPPORTED": "L’instance qui héberge cette activité n’accepte pas encore de joueurs d’autres instances.",
+      "HOST_UNREACHABLE": "L’instance qui héberge cette activité est injoignable. Réessaie dans un instant.",
+      "FEDERATION_OFF": "Les activités avec d’autres instances sont désactivées.",
+      "APP_NOT_HERE": "{name} n’est pas proposée sur ton instance, tu ne peux donc pas la rejoindre.",
+      "APP_VERSION_DIFFERS": "{host} utilise {name} {version}, une autre version que ton instance. Les deux doivent avoir la même version pour jouer ensemble.",
+      "HOST_OLDER": "{host} utilise un Harmony plus ancien et ne peut pas t’accueillir dans cette activité.",
+      "SELF_OLDER": "{host} utilise un Harmony plus récent. Ton instance doit être mise à jour pour rejoindre cette activité.",
+      "RATE_LIMITED": "Trop de tentatives. Attends une minute puis réessaie."
     },
     "admin": {
       "tab": "Activités",
@@ -11194,11 +11202,17 @@
         "PACKAGE_CHANGED": "Le paquet à cette adresse a changé depuis l’aperçu. Refaites l’aperçu.",
         "FETCH_FAILED": "Le paquet n’a pas pu être téléchargé.",
         "BAD_URL": "Utilisez une adresse https://."
-      }
+      },
+      "federatedTitle": "Joueurs d’autres instances",
+      "federatedOn": "Activé. Des personnes d’autres instances rejoignent les activités d’ici, et tes membres rejoignent celles hébergées ailleurs. Mets ALLOW_FEDERATED_ACTIVITIES=false dans federation.env pour le désactiver.",
+      "federatedOff": "Désactivé. Mets ALLOW_FEDERATED_ACTIVITIES=true dans federation.env pour l’activer.",
+      "federatedUnread": "Le backend de fédération n’a pas répondu."
     },
     "thirdParty": "Tierce",
     "desktopOnly": "Ordinateur uniquement",
-    "thirdPartyNotice": "Activité tierce, installée par cette instance. Harmony ne vous demande jamais votre mot de passe dans une activité."
+    "thirdPartyNotice": "Activité tierce, installée par cette instance. Harmony ne vous demande jamais votre mot de passe dans une activité.",
+    "hostedOn": "Hébergée sur {host}",
+    "hostedOnNotice": "Hébergée sur {host}. Cette instance relaie la partie et voit ton adresse IP pendant que tu joues."
   },
   "adminVoiceIce": {
     "title": "Appels pair à pair : STUN et TURN",

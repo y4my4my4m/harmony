@@ -9,11 +9,18 @@
 accept_pending_follows_on_unlock	definer	trigger	service_role	trigger	trigger public.profiles AFTER UPDATE (accept_pending_follows_on_unlock_trigger)
 accept_server_rules	definer	jsonb	authenticated+service_role	client	rpc in src/services/ServerWelcomeService.ts
 account_move_refusal	invoker	text	service_role	client	called by begin_account_move, record_remote_account_move
-activity_context_kind	definer	text	service_role	client	called by activity_join_refusal, start_activity_session
-activity_join_refusal	definer	text	service_role	client	called by activity_session_admit, get_activity_session, get_activity_sessions, +1
-activity_session_admit	definer	jsonb	service_role	client	rpc in federation-backend/src/activities/relayDeps.ts
+activity_context_kind	definer	text	service_role	client	called by activity_join_refusal, activity_session_start
+activity_domain_blocked	definer	boolean	service_role	client	called by activity_join_refusal
+activity_join_refusal	definer	text	service_role	client	called by activity_session_admit, activity_session_start, get_activity_session, +1
+activity_notice_conversation	definer	uuid	service_role	client	rpc in federation-backend/src/activitypub/ActivityProcessor.ts
+activity_outbox_claim	definer	TABLE(session_id uuid, announced boolean)	service_role	client	rpc in federation-backend/src/activities/notices.ts
+activity_outbox_sent	definer	void	service_role	client	rpc in federation-backend/src/activities/notices.ts
+activity_session_admit	definer	jsonb	service_role	client	rpc in federation-backend/src/activities/federationRoutes.ts, federation-backend/src/activities/relayDeps.ts
+activity_session_federates	definer	boolean	service_role	client	called by activity_session_start
 activity_session_finish	definer	boolean	service_role	client	rpc in federation-backend/src/activities/relayDeps.ts
-activity_session_json	definer	jsonb	service_role	client	called by activity_session_admit, get_activity_session, get_activity_sessions, +1
+activity_session_json	definer	jsonb	service_role	client	called by activity_session_admit, activity_session_start, get_activity_session, +1
+activity_session_notice	definer	jsonb	service_role	client	rpc in federation-backend/src/activities/federation.ts
+activity_session_start	definer	jsonb	service_role	client	called by start_activity_session, start_activity_session_as
 activity_session_sync	definer	boolean	service_role	client	rpc in federation-backend/src/activities/relayDeps.ts
 add_bot_to_server	definer	uuid	authenticated+service_role	client	rpc in src/components/settings/ServerBotsSettings.vue, src/services/botProfileService.ts
 add_existing_posts_to_new_follower_timeline	definer	trigger	service_role	trigger	trigger public.follows AFTER INSERT/UPDATE (add_posts_to_new_follower_timeline)
@@ -282,7 +289,7 @@ can_see_sticker	definer	boolean	anon+authenticated+service_role	policy	policy pu
 can_send_to_topic	definer	boolean	authenticated+service_role	policy	policy realtime.messages INSERT on authenticated_users_can_send
 can_subscribe_to_topic	definer	boolean	anon+authenticated+service_role	policy	policy realtime.messages SELECT on authenticated_users_can_receive
 can_track_on_topic	definer	boolean	authenticated+service_role	policy	policy realtime.messages INSERT on authenticated_users_can_send
-can_view_channel	definer	boolean	service_role	client, policy, trigger	rpc in federation-backend/src/services/ServerDiscoveryService.ts
+can_view_channel	definer	boolean	service_role	client, policy, trigger	rpc in federation-backend/src/activities/federationRoutes.ts, federation-backend/src/services/ServerDiscoveryService.ts
 can_write_sticker_object	definer	boolean	authenticated+service_role	policy	policy storage.objects DELETE on Sticker writers delete stickers, storage.objects INSERT on Sticker writers upload stickers, storage.objects SELECT on Sticker writers read stickers
 cancel_device_pairing_request	definer	boolean	authenticated+service_role	client	rpc in src/services/encryption/DeviceIdentityService.ts
 cancel_my_account_redirect	definer	jsonb	authenticated+service_role	client	rpc in federation-backend/src/routes/accountMigration.ts
@@ -585,7 +592,7 @@ generate_discord_bridge_pairing_code	invoker	text	anon+authenticated+service_rol
 generate_livekit_token	definer	jsonb	service_role	service key	nothing references it
 generate_mfa_recovery_codes	definer	text[]	authenticated+service_role	client	rpc in src/services/AccountSecurityService.ts
 generate_unique_server_slug	definer	text	service_role	trigger	called by assign_server_slug
-get_activity_session	definer	jsonb	authenticated+service_role	client	rpc in src/services/playTogether/sessions.ts
+get_activity_session	definer	jsonb	authenticated+service_role	client	rpc in federation-backend/src/activities/federationRoutes.ts, src/services/playTogether/sessions.ts
 get_activity_sessions	definer	jsonb	authenticated+service_role	client	rpc in src/services/playTogether/sessions.ts
 get_activitypub_conversation_context	invoker	TABLE(ancestors jsonb, descendants jsonb)	anon+authenticated+service_role	client	rpc in src/services/ConversationService.ts
 get_activitypub_conversation_root	invoker	TABLE(root_id uuid)	anon+authenticated+service_role	client	rpc in src/services/ConversationService.ts
@@ -994,6 +1001,7 @@ queue_push_dismissal_on_read	definer	trigger	service_role	trigger	trigger public
 reaction_content_well_formed	invoker	boolean	-	trigger	called by check_reaction_emoji
 reaction_external_emoji_allowed	definer	boolean	-	trigger	called by check_reaction_emoji, enforce_reaction_external_emoji
 reap_activity_sessions	definer	integer	service_role	client	rpc in federation-backend/src/activities/relayDeps.ts
+receive_remote_activity_notice	definer	text	service_role	client	rpc in federation-backend/src/activities/remoteSessions.ts
 recompute_supporter_tier	definer	uuid	authenticated+service_role	client	rpc in federation-backend/src/routes/webhooks/donations.ts, src/services/FundingService.ts
 record_ai_emoji_generation	definer	trigger	service_role	trigger	trigger public.emojis AFTER INSERT (record_ai_emoji_generation)
 record_emoji_usage	invoker	void	anon+authenticated+service_role	client	rpc in src/services/emojiService.ts
@@ -1029,6 +1037,8 @@ regenerate_channel_webhook_token	definer	jsonb	authenticated+service_role	client
 regenerate_discord_bridge_pairing	definer	text	anon+authenticated+service_role	client	rpc in src/components/settings/discord-bridge/bridgeApi.ts
 register_recovery_key	definer	recovery_key_metadata	authenticated+service_role	client	rpc in src/services/encryption/MegolmMessageEncryptionService.ts
 rehost_emoji	definer	emojis	service_role	client	rpc in federation-backend/src/routes/adminEmojis.ts
+remote_activity_session_end	definer	boolean	service_role	client	rpc in federation-backend/src/activities/remoteSessions.ts
+remote_activity_session_json	definer	jsonb	service_role	client	called by activity_session_start, get_activity_session, get_activity_sessions
 remote_engagement_figure	invoker	integer	service_role	trigger	called by apply_remote_engagement_counts, update_post_reaction_counts, update_post_reblog_count, +1
 remove_activity_package	definer	boolean	service_role	client	rpc in federation-backend/src/activities/packageRoutes.ts
 remove_emoji	definer	void	authenticated+service_role	client	rpc in src/services/InstanceEmojiAdminService.ts, src/services/UserEmojiService.ts, src/services/emojiService.ts
@@ -1206,6 +1216,7 @@ staff_signup_daily	definer	TABLE(day date, signups integer, suspended integer, e
 staff_signup_groups	definer	TABLE(kind text, key text, label text, size integer, suspended integer, prior_count integer, first_at timestamp with time zone, last_at timestamp with time zone, member_ids uuid[], mail_hosts text[])	authenticated+service_role	client	rpc in src/services/SignupReviewService.ts
 stamp_post_federate_image_cap	definer	trigger	service_role	trigger	trigger public.posts BEFORE INSERT/UPDATE (posts_federate_image_cap)
 start_activity_session	definer	jsonb	authenticated+service_role	client	rpc in src/services/playTogether/sessions.ts
+start_activity_session_as	definer	jsonb	service_role	client	rpc in federation-backend/src/activities/federationRoutes.ts
 start_dm_call_message	definer	uuid	authenticated+service_role	client	rpc in src/services/DMCallSignaling.ts
 start_following_import	definer	jsonb	authenticated+service_role	client	rpc in src/services/AccountMigrationService.ts
 sticker_check_text	invoker	void	service_role	client	called by bridge_import_server_sticker, create_sticker, update_sticker

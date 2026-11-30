@@ -53,6 +53,6 @@ describe('auth config directory', () => {
 
   it('the e2e stack runs auth the same way', () => {
     expect(e2e.services.auth.command).toEqual(['auth', '--config-dir', '/etc/harmony-auth'])
-    expect(e2e.services.auth.volumes).toContain('./auth-config:/etc/harmony-auth:ro')
+    expect(e2e.services.auth.volumes).toContain('${E2E_AUTH_CONFIG_DIR:-./auth-config}:/etc/harmony-auth:ro')
   })
 })

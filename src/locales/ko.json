@@ -11124,7 +11124,7 @@
       "ACTIVITY_CONTEXT_UNSUPPORTED": "이 활동은 여기서 실행할 수 없습니다.",
       "ACTIVITY_RATE_LIMITED": "활동을 너무 많이 시작했습니다. 몇 분 후 다시 시도하세요.",
       "NOT_FOUND": "여기서는 플레이할 수 없습니다.",
-      "SERVER_NOT_LOCAL": "활동은 이 인스턴스가 호스팅하는 서버에서만 실행됩니다.",
+      "SERVER_NOT_LOCAL": "이 서버를 호스팅하는 인스턴스는 활동을 시작할 수 없습니다.",
       "CHANNEL_TYPE": "활동은 텍스트 및 음성 채널에서 실행됩니다.",
       "NOT_IN_CALL": "통화에 참여해 플레이하세요.",
       "CANNOT_SEND": "이 채널에서 메시지를 보낼 수 없습니다.",
@@ -11135,7 +11135,15 @@
       "ENDED": "해당 활동이 종료되었습니다.",
       "FULL": "이 활동은 인원이 가득 찼습니다.",
       "UNSUPPORTED_VERSION": "이 활동을 플레이하려면 Harmony를 업데이트하세요.",
-      "UNKNOWN": "활동에 문제가 발생했습니다."
+      "UNKNOWN": "활동에 문제가 발생했습니다.",
+      "HOST_UNSUPPORTED": "이 활동을 호스팅하는 인스턴스는 아직 다른 인스턴스의 플레이어를 받지 않습니다.",
+      "HOST_UNREACHABLE": "이 활동을 호스팅하는 인스턴스에 연결할 수 없습니다. 잠시 후 다시 시도하세요.",
+      "FEDERATION_OFF": "다른 인스턴스와의 활동이 꺼져 있습니다.",
+      "APP_NOT_HERE": "{name}은(는) 내 인스턴스에서 제공되지 않아 참여할 수 없습니다.",
+      "APP_VERSION_DIFFERS": "{host}은(는) {name} {version}을(를) 사용해 내 인스턴스와 버전이 다릅니다. 함께 플레이하려면 같은 버전이어야 합니다.",
+      "HOST_OLDER": "{host}은(는) 이전 Harmony를 사용해 이 활동에 참여시킬 수 없습니다.",
+      "SELF_OLDER": "{host}은(는) 최신 Harmony를 사용합니다. 이 활동에 참여하려면 내 인스턴스를 업데이트해야 합니다.",
+      "RATE_LIMITED": "시도가 너무 많습니다. 1분 후 다시 시도하세요."
     },
     "admin": {
       "tab": "활동",
@@ -11194,11 +11202,17 @@
         "PACKAGE_CHANGED": "미리 보기 이후 해당 주소의 패키지가 바뀌었습니다. 다시 미리 보기하세요.",
         "FETCH_FAILED": "패키지를 다운로드할 수 없습니다.",
         "BAD_URL": "https:// 주소를 사용하세요."
-      }
+      },
+      "federatedTitle": "다른 인스턴스의 플레이어",
+      "federatedOn": "켜짐. 다른 인스턴스의 사람들이 여기의 활동에 참여하고, 여기 멤버들도 다른 곳에서 호스팅하는 활동에 참여합니다. 끄려면 federation.env에 ALLOW_FEDERATED_ACTIVITIES=false를 설정하세요.",
+      "federatedOff": "꺼짐. 켜려면 federation.env에 ALLOW_FEDERATED_ACTIVITIES=true를 설정하세요.",
+      "federatedUnread": "페더레이션 백엔드가 응답하지 않았습니다."
     },
     "thirdParty": "서드파티",
     "desktopOnly": "컴퓨터 전용",
-    "thirdPartyNotice": "이 인스턴스가 설치한 서드파티 활동입니다. Harmony는 활동 안에서 비밀번호를 묻지 않습니다."
+    "thirdPartyNotice": "이 인스턴스가 설치한 서드파티 활동입니다. Harmony는 활동 안에서 비밀번호를 묻지 않습니다.",
+    "hostedOn": "{host}에서 호스팅",
+    "hostedOnNotice": "{host}에서 호스팅합니다. 플레이하는 동안 그 인스턴스가 게임을 중계하며 내 IP 주소를 볼 수 있습니다."
   },
   "adminVoiceIce": {
     "title": "P2P 통화: STUN과 TURN",

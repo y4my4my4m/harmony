@@ -11124,7 +11124,7 @@
       "ACTIVITY_CONTEXT_UNSUPPORTED": "此活动无法在此运行。",
       "ACTIVITY_RATE_LIMITED": "你开启的活动太多了，请几分钟后再试。",
       "NOT_FOUND": "你无法在此游玩。",
-      "SERVER_NOT_LOCAL": "活动只能在本实例托管的服务器上运行。",
+      "SERVER_NOT_LOCAL": "托管此服务器的实例无法启动活动。",
       "CHANNEL_TYPE": "活动可在文字频道和语音频道中运行。",
       "NOT_IN_CALL": "加入通话即可游玩。",
       "CANNOT_SEND": "你无法在此频道发送消息。",
@@ -11135,7 +11135,15 @@
       "ENDED": "该活动已结束。",
       "FULL": "此活动人数已满。",
       "UNSUPPORTED_VERSION": "请更新 Harmony 以游玩此活动。",
-      "UNKNOWN": "活动出现问题。"
+      "UNKNOWN": "活动出现问题。",
+      "HOST_UNSUPPORTED": "托管此活动的实例尚不接受其他实例的玩家。",
+      "HOST_UNREACHABLE": "无法连接托管此活动的实例。请稍后再试。",
+      "FEDERATION_OFF": "与其他实例的活动已关闭。",
+      "APP_NOT_HERE": "你的实例未提供 {name}，因此无法加入。",
+      "APP_VERSION_DIFFERS": "{host} 使用的是 {name} {version}，与你的实例版本不同。双方需要相同的版本才能一起玩。",
+      "HOST_OLDER": "{host} 使用的是较旧的 Harmony，无法让你加入此活动。",
+      "SELF_OLDER": "{host} 使用的是较新的 Harmony。你的实例需要更新才能加入此活动。",
+      "RATE_LIMITED": "尝试次数过多。请等一分钟再试。"
     },
     "admin": {
       "tab": "活动",
@@ -11194,11 +11202,17 @@
         "PACKAGE_CHANGED": "预览后该地址的软件包已更改。请重新预览。",
         "FETCH_FAILED": "无法下载软件包。",
         "BAD_URL": "请使用 https:// 地址。"
-      }
+      },
+      "federatedTitle": "来自其他实例的玩家",
+      "federatedOn": "开启。其他实例的人可以加入这里的活动，你的成员也可以加入其他地方托管的活动。在 federation.env 中设置 ALLOW_FEDERATED_ACTIVITIES=false 可关闭。",
+      "federatedOff": "关闭。在 federation.env 中设置 ALLOW_FEDERATED_ACTIVITIES=true 可开启。",
+      "federatedUnread": "联邦后端没有响应。"
     },
     "thirdParty": "第三方",
     "desktopOnly": "仅限电脑",
-    "thirdPartyNotice": "此第三方活动由本实例安装。Harmony 绝不会在活动内要求你输入密码。"
+    "thirdPartyNotice": "此第三方活动由本实例安装。Harmony 绝不会在活动内要求你输入密码。",
+    "hostedOn": "由 {host} 托管",
+    "hostedOnNotice": "由 {host} 托管。游戏期间，该实例负责转发游戏，并能看到你的 IP 地址。"
   },
   "adminVoiceIce": {
     "title": "点对点通话：STUN 与 TURN",

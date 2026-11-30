@@ -11124,7 +11124,7 @@
       "ACTIVITY_CONTEXT_UNSUPPORTED": "Esta actividad no puede ejecutarse aquí.",
       "ACTIVITY_RATE_LIMITED": "Has iniciado muchas actividades. Inténtalo de nuevo en unos minutos.",
       "NOT_FOUND": "No puedes jugar aquí.",
-      "SERVER_NOT_LOCAL": "Las actividades solo funcionan en servidores alojados en esta instancia.",
+      "SERVER_NOT_LOCAL": "La instancia que aloja este servidor no puede iniciar actividades.",
       "CHANNEL_TYPE": "Las actividades funcionan en canales de texto y de voz.",
       "NOT_IN_CALL": "Únete a la llamada para jugar.",
       "CANNOT_SEND": "No puedes enviar mensajes en este canal.",
@@ -11135,7 +11135,15 @@
       "ENDED": "Esa actividad ha terminado.",
       "FULL": "Esta actividad está llena.",
       "UNSUPPORTED_VERSION": "Actualiza Harmony para jugar a esta actividad.",
-      "UNKNOWN": "Algo salió mal con la actividad."
+      "UNKNOWN": "Algo salió mal con la actividad.",
+      "HOST_UNSUPPORTED": "La instancia que aloja esta actividad aún no acepta jugadores de otras instancias.",
+      "HOST_UNREACHABLE": "No se puede contactar con la instancia que aloja esta actividad. Inténtalo de nuevo en un momento.",
+      "FEDERATION_OFF": "Las actividades con otras instancias están desactivadas.",
+      "APP_NOT_HERE": "{name} no se ofrece en tu instancia, así que no puedes unirte.",
+      "APP_VERSION_DIFFERS": "{host} usa {name} {version}, otra versión que tu instancia. Ambas necesitan la misma versión para jugar juntas.",
+      "HOST_OLDER": "{host} usa un Harmony más antiguo y no puede admitirte en esta actividad.",
+      "SELF_OLDER": "{host} usa un Harmony más reciente. Tu instancia necesita una actualización para unirte a esta actividad.",
+      "RATE_LIMITED": "Demasiados intentos. Espera un minuto e inténtalo de nuevo."
     },
     "admin": {
       "tab": "Actividades",
@@ -11194,11 +11202,17 @@
         "PACKAGE_CHANGED": "El paquete de esa dirección cambió desde la vista previa. Vuelve a previsualizarlo.",
         "FETCH_FAILED": "No se pudo descargar el paquete.",
         "BAD_URL": "Usa una dirección https://."
-      }
+      },
+      "federatedTitle": "Jugadores de otras instancias",
+      "federatedOn": "Activado. Personas de otras instancias se unen a actividades aquí, y tus miembros se unen a actividades alojadas en otras. Pon ALLOW_FEDERATED_ACTIVITIES=false en federation.env para desactivarlo.",
+      "federatedOff": "Desactivado. Pon ALLOW_FEDERATED_ACTIVITIES=true en federation.env para activarlo.",
+      "federatedUnread": "El backend de federación no respondió."
     },
     "thirdParty": "De terceros",
     "desktopOnly": "Solo ordenador",
-    "thirdPartyNotice": "Actividad de terceros, instalada por esta instancia. Harmony nunca te pide la contraseña dentro de una actividad."
+    "thirdPartyNotice": "Actividad de terceros, instalada por esta instancia. Harmony nunca te pide la contraseña dentro de una actividad.",
+    "hostedOn": "Alojada en {host}",
+    "hostedOnNotice": "Alojada en {host}. Esa instancia transmite el juego y ve tu dirección IP mientras juegas."
   },
   "adminVoiceIce": {
     "title": "Llamadas punto a punto: STUN y TURN",

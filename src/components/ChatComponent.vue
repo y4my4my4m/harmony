@@ -397,7 +397,9 @@ import { useFileDragOverlay } from '@/composables/useFileDragOverlay';
     }
     const channel = serverChannelStore.channels.find(ch => ch.id === (props.channelId || serverChannelStore.currentChannelId));
     const serverId = serverChannelStore.currentServerId;
-    if (!channel || !serverId || Number(channel.type ?? 0) !== 0 || serverChannelStore.currentServer?.is_local_server === false
+    // A copy's channel starts on its server's instance (playTogether.start), which needs this one to have it.
+    if (!channel || !serverId || Number(channel.type ?? 0) !== 0
+      || (serverChannelStore.currentServer?.is_local_server === false && !hasCapability('federated-activities'))
       || !playTogether.appsFor('channel').length) return null;
     return { target: { kind: 'channel' as const, id: channel.id, serverId, voice: false }, type: null };
   });

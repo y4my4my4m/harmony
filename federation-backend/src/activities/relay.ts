@@ -1,8 +1,11 @@
 /**
  * Activity relay: one WebSocket per member of an activity session, game-agnostic.
  *
- * A connection opens with `hello` (token, session) within helloTimeoutMs. The token names a local
- * profile; activity_session_admit decides whether it may join. The relay then forwards what members
+ * A connection opens with `hello` (token, session) within helloTimeoutMs. The token is an access
+ * token of a local account, or a ticket (tickets.ts) naming a profile of another instance and one
+ * session; activity_session_admit decides whether it may join. An access token is taken only from a
+ * page of allowedOrigins or one that sends no Origin; a ticket from any page. Neither is a cookie,
+ * so the Origin of a socket admits nothing by itself. The relay then forwards what members
  * send and holds three things per session in memory: the shared state (host-written, sent to every
  * joiner), the host store (host-written, handed to whoever becomes host) and each member's public
  * state. Nothing is persisted beyond the database row: a restart of this process starts every
@@ -45,6 +48,7 @@ import {
   STORE_MAX_BYTES,
   STORE_MAX_KEYS,
   STORE_VALUE_MAX_BYTES,
+  TICKET_PREFIX,
   type ClientFrame,
   type EndReason,
   type Json,
@@ -77,19 +81,28 @@ export interface Admission {
     display_name: string | null
     avatar_url: string | null
     display_name_emojis?: unknown
+    federated_id?: string | null
+    domain?: string | null
+    is_local?: boolean
   }
   can_end?: boolean
 }
 
 export interface RelayDeps {
   /**
-   * Local profile of a valid access token, expiresAt in epoch ms; null for a refused one. Throws when
-   * the token cannot be checked.
+   * Profile of a valid access token or ticket, expiresAt in epoch ms; null for a refused one. A
+   * ticket also names the one session it opens. Throws when the token cannot be checked.
    */
-  verifyToken(token: string): Promise<{ profileId: string; expiresAt: number | null } | null>
+  verifyToken(token: string): Promise<Verified | null>
   admit(sessionId: string, profileId: string): Promise<Admission>
   sync(sessionId: string, members: string[], host: string | null): Promise<boolean>
   finish(sessionId: string, reason: EndReason): Promise<void>
+}
+
+export interface Verified {
+  profileId: string
+  expiresAt: number | null
+  session?: string
 }
 
 export interface RelayLog {
@@ -126,8 +139,11 @@ export interface RelayOptions {
   maxSessions: number
   /** Host store bytes across all sessions. */
   storeBudgetBytes: number
-  /** Browser origins allowed to open a socket; a request without Origin passes. */
+  /** Browser origins whose pages may use an access token; a socket without Origin passes. */
   allowedOrigins: string[] | null
+  /** This instance's domain and the origin root-relative avatar and emoji URLs resolve against. */
+  instanceDomain: string | null
+  publicOrigin: string | null
   clientIp: (req: IncomingMessage) => string
   now: () => number
   log: RelayLog
@@ -156,6 +172,8 @@ const DEFAULTS: RelayOptions = {
   maxSessions: 2_000,
   storeBudgetBytes: 256 * 1024 * 1024,
   allowedOrigins: null,
+  instanceDomain: null,
+  publicOrigin: null,
   clientIp: (req) => req.socket.remoteAddress ?? 'unknown',
   now: () => Date.now(),
   log: { info: () => {}, warn: () => {} },
@@ -267,6 +285,10 @@ interface Connection {
   closed: boolean
   /** Counted against the pending caps until hello. */
   pending: boolean
+  /** The socket's Origin is one of allowedOrigins, or it sent none. */
+  originAllowed: boolean
+  /** The session a ticket bound this connection to; null for an access token. */
+  ticketSession: string | null
 }
 
 interface Seen {
@@ -383,10 +405,7 @@ export class ActivityRelay {
 
   handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): void {
     const origin = req.headers.origin
-    if (origin && this.options.allowedOrigins && !this.options.allowedOrigins.includes(origin)) {
-      refuseUpgrade(socket, '403 Forbidden')
-      return
-    }
+    const originAllowed = !origin || !this.options.allowedOrigins || this.options.allowedOrigins.includes(origin)
     const ip = addressKey(this.options.clientIp(req))
     let bucket = this.upgrades.get(ip)
     if (!bucket) this.upgrades.set(ip, (bucket = new Bucket(this.options.upgradesPerSecond, this.options.upgradeBurst, this.options.now())))
@@ -399,7 +418,7 @@ export class ActivityRelay {
       refuseUpgrade(socket, '503 Service Unavailable', 'Retry-After: 10\r\n')
       return
     }
-    this.wss.handleUpgrade(req, socket, head, (ws) => this.accept(ws, ip))
+    this.wss.handleUpgrade(req, socket, head, (ws) => this.accept(ws, ip, originAllowed))
   }
 
   /** Sessions held in memory, for health and tests. */
@@ -420,7 +439,7 @@ export class ActivityRelay {
 
   /* -------------------------------------------------------------------------------------------- */
 
-  private accept(ws: WebSocket, ip: string): void {
+  private accept(ws: WebSocket, ip: string, originAllowed: boolean): void {
     const now = this.options.now()
     const conn: Connection = {
       ws,
@@ -440,6 +459,8 @@ export class ActivityRelay {
       tokenTimer: null,
       closed: false,
       pending: true,
+      originAllowed,
+      ticketSession: null,
     }
     this.connections.add(conn)
     this.perIp.set(ip, (this.perIp.get(ip) ?? 0) + 1)
@@ -579,15 +600,21 @@ export class ActivityRelay {
     this.settlePending(conn)
     // Claimed before the awaits: a second hello on this socket is refused above.
     conn.profileId = 'pending'
+    const ticket = frame.token.startsWith(TICKET_PREFIX)
+    if (!ticket && !conn.originAllowed) {
+      this.send(conn, { op: 'error', code: 'UNAUTHORIZED', fatal: true })
+      return this.closeConn(conn, CLOSE.UNAUTHORIZED, 'origin')
+    }
 
     const verified = await this.ask(conn, () => this.deps.verifyToken(frame.token))
     if (verified === undefined || this.gone(conn)) return
-    if (!verified) {
+    if (!verified || (verified.session ?? null) !== (ticket ? frame.session.toLowerCase() : null)) {
       this.send(conn, { op: 'error', code: 'UNAUTHORIZED', fatal: true })
       return this.closeConn(conn, CLOSE.UNAUTHORIZED, 'unauthorized')
     }
     conn.profileId = verified.profileId
     conn.token = frame.token
+    conn.ticketSession = verified.session ?? null
     this.armToken(conn, verified.expiresAt)
 
     const admission = await this.ask(conn, () => this.deps.admit(frame.session, verified.profileId))
@@ -622,8 +649,9 @@ export class ActivityRelay {
       id: profileId,
       name: admission.member.display_name || admission.member.username || 'Member',
       username: admission.member.username ?? '',
-      avatarUrl: admission.member.avatar_url,
-      nameEmojis: nameEmojis(admission.member.display_name_emojis),
+      ...this.memberOrigin(admission.member),
+      avatarUrl: this.absolute(admission.member.avatar_url),
+      nameEmojis: nameEmojis(admission.member.display_name_emojis).map((e) => ({ ...e, url: this.absolute(e.url) ?? e.url })),
       joinedAt: seen?.joinedAt ?? now,
       spectator,
       state: seen?.state ?? null,
@@ -667,14 +695,36 @@ export class ActivityRelay {
 
   private async reauth(conn: Connection, token: unknown): Promise<void> {
     if (!conn.member || typeof token !== 'string') return this.badFrame(conn, 'auth before hello')
+    if (!token.startsWith(TICKET_PREFIX) && !conn.originAllowed) {
+      this.send(conn, { op: 'error', code: 'UNAUTHORIZED', fatal: true })
+      return this.closeConn(conn, CLOSE.UNAUTHORIZED, 'origin')
+    }
     const verified = await this.ask(conn, () => this.deps.verifyToken(token))
     if (verified === undefined || this.gone(conn)) return
-    if (!verified || verified.profileId !== conn.member.id) {
+    if (!verified || verified.profileId !== conn.member.id
+      || (verified.session !== undefined && verified.session !== conn.session?.info.id.toLowerCase())) {
       this.send(conn, { op: 'error', code: 'UNAUTHORIZED', fatal: true })
       return this.closeConn(conn, CLOSE.UNAUTHORIZED, 'unauthorized')
     }
     conn.token = token
+    conn.ticketSession = verified.session ?? null
     this.armToken(conn, verified.expiresAt)
+  }
+
+  /** actor and instance of an admitted member: a remote profile's own, a local one's on this host. */
+  private memberOrigin(member: NonNullable<Admission['member']>): Pick<MemberInfo, 'actor' | 'instance'> {
+    const domain = this.options.instanceDomain
+    if (member.is_local === false) return { actor: member.federated_id ?? null, instance: member.domain ?? null }
+    return {
+      actor: member.federated_id ?? (domain && member.username ? `https://${domain}/users/${member.username}` : null),
+      instance: domain,
+    }
+  }
+
+  /** A root-relative URL against publicOrigin; any other passes unchanged. */
+  private absolute(url: string | null): string | null {
+    if (!url || !url.startsWith('/') || url.startsWith('//') || !this.options.publicOrigin) return url
+    return `${this.options.publicOrigin}${url}`
   }
 
   /** A dependency answer within depTimeoutMs; undefined (connection closed, 4013) otherwise. */
@@ -870,11 +920,11 @@ export class ActivityRelay {
   }
 
   private async readmitMember(session: Session, id: string, conn: Connection): Promise<void> {
-    let verified: Awaited<ReturnType<RelayDeps['verifyToken']>> | null = null
+    let verified: Verified | null = null
     let admission: Admission | null = null
     try {
       verified = conn.token ? await within(this.deps.verifyToken(conn.token), this.options.depTimeoutMs) : null
-      if (verified && verified.profileId === id) {
+      if (verified && verified.profileId === id && (verified.session ?? null) === conn.ticketSession) {
         admission = await within(this.deps.admit(session.info.id, id), this.options.depTimeoutMs)
       }
     } catch {
@@ -887,7 +937,7 @@ export class ActivityRelay {
       return
     }
     if (session.ended || session.conns.get(id) !== conn) return
-    if (!verified || verified.profileId !== id) {
+    if (!verified || verified.profileId !== id || (verified.session ?? null) !== conn.ticketSession) {
       this.send(conn, { op: 'error', code: 'UNAUTHORIZED', fatal: true })
       this.removeMember(session, id, 'removed')
       this.closeConn(conn, CLOSE.UNAUTHORIZED, 'unauthorized')

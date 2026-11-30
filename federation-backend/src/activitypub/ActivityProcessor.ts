@@ -48,6 +48,8 @@ import {
 import { HARMONY_WELCOME, parseGroupWelcome } from './groupWelcome.js';
 import { hostFlagsOf } from './channelFlags.js';
 import { audienceOf, authorActorUrl, recipientsOf, visibilityOf } from './audience.js';
+import { hasActivitySession, logNoticeOutcome, receiveActivityNotice } from '../activities/noticeInbound.js';
+import { profileIdsOfActors, storeRemoteSession } from '../activities/remoteSessions.js';
 import { CopyMirrorService } from '../services/CopyMirrorService.js';
 import {
   authorizeChannelWrite,
@@ -774,6 +776,12 @@ export class ActivityProcessor {
   private static async processCreate(activity: any, options: { skipSpamGuard?: boolean; audience?: string } = {}): Promise<void> {
     const object = asNoteObject(activity.object);
     const supabase = getSupabaseClient();
+
+    // A session notice of an activity another instance hosts (activities/noticeInbound.ts).
+    if (object?.type === 'Note' && hasActivitySession(object)) {
+      await this.processActivityNotice(activity, object);
+      return;
+    }
 
     logger.info(`processCreate: object.type=${object?.type}, id=${object?.id?.substring?.(0, 80)}`);
 
@@ -1616,6 +1624,11 @@ export class ActivityProcessor {
     const object = activity.object;
     const supabase = getSupabaseClient();
     const actorUrl = normalizeActor(activity.actor);
+
+    if (object?.type === 'Note' && hasActivitySession(object)) {
+      await this.processActivityNotice(activity, object);
+      return;
+    }
 
     // Bot accounts are `Service` (Mastodon) or `Application`; Group is a
     // Harmony server and handled below.
@@ -4034,6 +4047,34 @@ export class ActivityProcessor {
       logger.debug(`Collection totals of ${actorUrl} not read: ${err}`));
 
     return savedProfile;
+  }
+
+  /** A host's notice of an activity session (activities/noticeInbound.ts). */
+  private static async processActivityNotice(activity: any, object: any): Promise<void> {
+    const actorUrl = normalizeActor(activity.actor);
+    const outcome = await receiveActivityNotice({ ...activity, actor: actorUrl }, object, {
+      enabled: async () => config.ALLOW_FEDERATED_ACTIVITIES,
+      groupRefusal: (url, channelId) => this.groupChannelPostRefusal(url, channelId),
+      remoteProfile: async (url) => {
+        if (urlHost(url) === config.INSTANCE_DOMAIN.toLowerCase()) {
+          const [id] = await profileIdsOfActors([url]);
+          return id ? { id } : null;
+        }
+        const profile = await this.ensureRemoteUser(url);
+        return profile?.id ? { id: profile.id } : null;
+      },
+      localRecipients: async (urls) => (await resolveRecipients(urls)).filter((r) => r.local).map((r) => r.id),
+      allowing: (senderId, ids) => this.dmRecipientsAllowing(senderId, ids),
+      conversation: async (senderId, locals, remoteConversation, group) => {
+        const { data, error } = await getSupabaseClient().rpc('activity_notice_conversation', {
+          p_author: senderId, p_locals: locals, p_remote_conversation: remoteConversation, p_group: group,
+        });
+        if (error) logger.warn(`activity_notice_conversation: ${error.message}`);
+        return (data as string | null) ?? null;
+      },
+      store: storeRemoteSession,
+    });
+    logNoticeOutcome(object, actorUrl, outcome);
   }
 
   /**

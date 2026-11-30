@@ -284,6 +284,57 @@ jobs:
         if: always()
         run: npm run e2e:down
 
+  # Journeys across two instances (e2e/pair): a.test on the journey stack, b.test on a second
+  # one, both federation backends and a TLS gateway between them. Their specs skip in E2E
+  # Journeys, where the pair is down.
+  e2e-pair:
+    name: E2E Across Instances
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      # Ports as in e2e-stack; the second stack takes 54490 and 56490-56491, the backends 54701-54702.
+      - name: Reserve the stack ports
+        run: sudo sysctl -w net.ipv4.ip_local_reserved_ports=54480-56480
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: ".nvmrc"
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            federation-backend/package-lock.json
+
+      - run: npm ci
+
+      - run: npm ci
+        working-directory: federation-backend
+
+      - run: npm run e2e:up
+      - run: npm run e2e:seed
+      - run: bash e2e/pair/pair.sh up
+
+      - run: npx playwright test --project=journeys e2e/specs/play-together-federated.spec.ts
+        env:
+          CI: true
+
+      - name: Keep the report when a journey fails
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: playwright-report-pair
+          path: |
+            playwright-report/
+            test-results/
+          retention-days: 7
+
+      - name: Tear the pair and the stack down
+        if: always()
+        run: |
+          bash e2e/pair/pair.sh down
+          npm run e2e:down
+
   # iPhone, iPad and foldable layouts (e2e/specs/ios-*.spec.ts) in WebKit, the engine of the
   # iOS app and every iOS browser. A job of its own: after the Chrome journeys (31 min on
   # 2026-10-20) the WebKit install ran E2E Journeys past its 40 min limit.
@@ -415,6 +466,7 @@ jobs:
       - e2e-stack
       - e2e-journeys
       - e2e-webkit
+      - e2e-pair
       - federation-roundtrip
       - docs
       - self-host-stack
@@ -443,6 +495,7 @@ jobs:
           check "e2e-stack"              "${{ needs.e2e-stack.result }}"
           check "e2e-journeys"           "${{ needs.e2e-journeys.result }}"
           check "e2e-webkit"             "${{ needs.e2e-webkit.result }}"
+          check "e2e-pair"               "${{ needs.e2e-pair.result }}"
           check "federation-roundtrip"   "${{ needs.federation-roundtrip.result }}"
           check "docs"                   "${{ needs.docs.result }}"
           check "self-host-stack"        "${{ needs.self-host-stack.result }}"

@@ -75,6 +75,10 @@ export const CAPABILITIES = [
   // voice_ice_servers names the instance's STUN and TURN servers (20261124100002). An app on an older
   // instance broadcasts its signals itself.
   'signal-relay',
+  // Activity sessions with players of other instances: remote_activity_sessions in
+  // get_activity_sessions and get_activity_session, POST /activities/remote/ticket and
+  // /activities/remote/start (20261130100001). /instance-info's federatedActivities is the switch.
+  'federated-activities',
 ] as const;
 
 export type Capability = (typeof CAPABILITIES)[number];

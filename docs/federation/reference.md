@@ -260,6 +260,8 @@ A receiver reads whether a server is public from `harmony:public`. Without it, `
 | `GET /api/federation/invites/<code>` | JSON preview of a server invite (see [Invites](#invites)) |
 | `GET /oembed?url=<post or invite URL>` | oEmbed for posts and invites |
 | `POST /api/livekit/federated-token` | LiveKit token for a federated direct-message call (see [Voice](#voice)) |
+| `POST /api/federation/activities/ticket` | Ticket to this instance's activity relay, for a player of another instance (see [Play together](#play-together)) |
+| `POST /api/federation/activities/start` | Starts an activity in a channel of a server hosted here, for a member of another instance (see [Play together](#play-together)) |
 
 Except `featured`, collections requested without a page parameter answer with `totalItems` and `first`. Account collections page with `?cursor=start&limit=<n>` (default 20, at most 100) and link `next` by cursor. Post and server collections page with `?page=<n>`.
 
@@ -389,6 +391,7 @@ Social activities:
 | `Create` | The same vote `Note`, `inReplyTo` the poll's message id, the message's UUID in place of the post's | A vote on a chat poll another instance holds (see [Polls in messages](#polls-in-messages)); final | The holder alone: the server's `Group` inbox for a channel poll, the author's inbox for a direct message poll |
 | `Update` | `Question`: the poll's message id with its counts and end | Votes change the counts of a direct message poll held here, or it ends | Each remote participant |
 | `Create` | `Note`, `directMessage: true` | A direct message | Each remote participant |
+| `Create` / `Update` | `Note`, `directMessage: true`, with `harmony:system` and `harmony:activitySession` | An activity starts in a direct or group conversation here, its players change, or it ends (see [Play together](#play-together)) | Each remote participant on Harmony or on software not yet known |
 | `Create` | `Note` with `metadata.type: "group_invite"` | A remote account is added to a group direct message | That account |
 | `Update` / `Remove` | Group conversation | A group direct message is renamed or its icon changes / a participant leaves | Remote participants |
 | `Like` / `Undo` | Message id | A reaction on a direct message | Remote participants |
@@ -404,6 +407,7 @@ Chat-server activities:
 | `Remove` | Group | The member's account, `target` `/servers/<uuid>/members`; `harmony:reason` `federation_closed`, `kick` or `ban`, a kick's or ban's reason as `summary`, `published` the time of the removal | Federation is turned off for the server, or a member from another instance is kicked or banned | The member's inbox |
 | `Create` / `Update` | Message author | Channel message `Note` | A message is sent or edited | Host: each instance whose accepted members can all view the channel. Member: the Group inbox |
 | `Create` | Group | System notice `Note` | A member joins, leaves, is kicked or is banned | Each instance whose accepted members can all view the channel |
+| `Create` / `Update` | Group | System notice `Note` with `harmony:activitySession` | An activity starts in a channel here, its players change, or it ends (see [Play together](#play-together)) | Each instance whose accepted members can all view the channel |
 | `Delete` | `https://<sending domain>/servers/<uuid>` | Message id | A message is deleted | As `Create` |
 | `Like` / `Undo` | Reactor | Message id | A reaction is added or removed | Host: each instance whose accepted members can all view the channel. Member: the Group inbox |
 | `Announce` | Group | A member's `Create`, `Update` or `Delete` of a message, a reaction, or the `Undo` of one, embedded unchanged | The host accepted it on the Group inbox | Each other member instance whose accepted members can all view the channel, at its copy's inbox |
@@ -631,7 +635,7 @@ A join, leave, kick, ban, thread, or channel encryption notice has no author. Th
 }
 ```
 
-`harmony:system.type` is one of `member_join`, `member_leave`, `member_kick`, `member_ban`, `thread_created`, `channel_encryption_enabled`, `channel_encryption_disabled`, `channel_voice_encryption_enabled` and `channel_voice_encryption_disabled`. `subject` is the member the notice is about, `actor` the member who acted; `actorName` names an actor without an actor id (a bot or a relayed Discord member); `reason` is a kick's or ban's reason; `thread` and `threadName` name a thread. `content` is English text for readers without the extension.
+`harmony:system.type` is one of `member_join`, `member_leave`, `member_kick`, `member_ban`, `thread_created`, `channel_encryption_enabled`, `channel_encryption_disabled`, `channel_voice_encryption_enabled` and `channel_voice_encryption_disabled`; on a `Note` carrying `harmony:activitySession` it is `activity_started` or `activity_ended` (see [Play together](#play-together)). `subject` is the member the notice is about, `actor` the member who acted; `actorName` names an actor without an actor id (a bot or a relayed Discord member); `reason` is a kick's or ban's reason; `thread` and `threadName` name a thread. `content` is English text for readers without the extension.
 
 The channel collection serves every notice. Join, leave, kick and ban notices are also delivered live as the Group's `Create`, with `harmony:serverId` and `harmony:channelName` on the `Note`. A receiver honours `harmony:system` only on a `Note` attributed to, or a `Create` sent by, the Group hosting the channel, never relayed; it stores the notice as a system row and resolves the actor ids to its own accounts. A `Note` from a host before 1.8.11 is attributed to the member and has no `harmony:system`.
 
@@ -825,6 +829,62 @@ A move and a disconnect are delivered once and retried for a short while, since 
 
 A receiver accepts them only from the Group of a server it mirrors (`servers.ap_id`, exact, the signing key the Group's), for an account of its own that is an accepted member of its copy, naming voice channels of that copy. It refuses anything else and stores nothing. It tells the member's client as the host tells its own: a move or disconnect as `voice:moved` on the member's user channel, a state stored in the copy, where the copy's rosters and the member's controls read it. Harmony before 1.8.4 ignores them.
 
+## Play together
+
+Play together sessions (games such as DrawinPhone) run on one instance, the host: a channel's on the instance of its server, a direct or group conversation's on the instance of its starter. Players of other instances connect to the host's relay, a WebSocket, with a ticket their own instance asks the host for. Every player runs their own instance's copy of the app; no instance sends another code.
+
+**The session object.** Notices, ticket answers and start answers carry `harmony:activitySession`:
+
+```json
+{
+  "type": "harmony:ActivitySession",
+  "id": "https://chat.example.com/activities/sessions/<session>",
+  "v": 1,
+  "app": { "id": "drawinphone", "name": "DrawinPhone", "builtin": true, "version": null, "entrySha256": null, "minPlayers": 2, "maxPlayers": 16 },
+  "context": "channel",
+  "status": "active",
+  "startedAt": "2026-12-01T10:00:00.000Z",
+  "startedBy": "https://chat.example.com/users/alice",
+  "players": ["https://chat.example.com/users/alice", "https://other.example/users/bob"],
+  "playerCount": 2,
+  "relay": { "url": "wss://chat.example.com/api/federation/activities/socket", "versions": [1] },
+  "web": "https://chat.example.com"
+}
+```
+
+`id` holds the session's UUID, the same on every instance. `context` is `direct`, `group`, `channel` or `voice`. `app.version` and `app.entrySha256` (hex SHA-256 of its script) are an installed package's, `null` on a built-in. `players` names at most 16 actors connected now; `playerCount` counts them all. An ended session has `status: "ended"`, `endedAt`, `durationSeconds`, `played` (at most 16 actors) and `playedCount`, and no players. `relay.versions` lists the relay protocol versions the host speaks. `web` is the origin of the host's web app, whose `/activities/index.json` names the version of each built-in. A receiver takes the object only when `id` and `relay.url` are on the sender's host; it takes `web` only on that host, a subdomain or a parent domain of it.
+
+**Notices.** The host sends the session's system row as a `Note` with `id` `https://<host>/messages/<uuid>` (kept across instances), `harmony:system` `{ type: "activity_started" | "activity_ended", actor: <starter> }` and the session object, `content` English text ("started DrawinPhone", "played DrawinPhone"). The start goes out as a `Create`, every later notice as an `Update` of the same `Note`: player changes at most every 20 seconds, a refresh every 5 minutes, the end at once.
+
+- **Channel:** attributed to and sent by the server's `Group`, with `context`, `harmony:serverId`, `harmony:serverName` and `harmony:channelName`, to each instance whose accepted members can all view the channel. A receiver takes it only from the `Group` hosting the channel, never relayed.
+- **Direct and group conversations:** attributed to and sent by the starter, as a direct message `Note` (`directMessage`, `to`, `conversation`, and for a group `harmony:conversationType` and `harmony:conversationId`), to each remote participant on Harmony or on software not yet known. A receiver takes it only from the starter, into a conversation it already holds with a local recipient who takes direct messages from the starter; it never opens a conversation.
+
+A session id stays bound to the host, conversation or channel of its first notice; a newer start from the same host in the same place ends the older one. A receiver counts a session unheard of for 12 minutes as ended. Harmony before 1.9.9 drops a channel notice (its `harmony:system` type is unknown there) and shows a direct one as a message of the starter.
+
+**Tickets.** `POST /api/federation/activities/ticket`, signed by the player's actor (draft-cavage or RFC 9421; `actor` must be the signer):
+
+```json
+{ "v": 1, "actor": "https://other.example/users/bob", "session": "<session>", "relay": [1] }
+```
+
+The host admits the player as it admits its own members (participant of the conversation; in a channel member, view, **Send Messages**, not timed out, in the call for a voice channel), and refuses a suspended account, a blocked instance and, in a channel, a server with federation off. The answer:
+
+```json
+{ "v": 1, "ticket": "hat1.<payload>.<mac>", "expiresAt": 1764583200000,
+  "activitySession": { "…": "the session object" },
+  "notice": { "id": "https://chat.example.com/messages/<message>", "published": "2026-12-01T10:00:00.000Z" } }
+```
+
+The ticket is opaque to the player's instance. It opens that session for that player for 10 minutes and can be used again until then; the client sends it in the relay's `hello` and a fresh one in `auth` every 5 minutes. The relay checks every connected player again every 30 seconds.
+
+**Starts.** `POST /api/federation/activities/start`, signed the same way, `{ "v": 1, "actor", "channel": "https://<host>/servers/<server>/channels/<channel>", "app": "<app id>", "relay": [1] }`, starts the app in a text or voice channel of a server hosted there, as the host's profile of the actor. The answer is a ticket answer plus `existing: true` when a session already ran there. A member of another instance starts at most 6 sessions in 10 minutes, and members of one instance at most 30 together. Direct and group conversations are never started on another instance.
+
+**Errors.** `{ "error": <code> }`: 400 `BAD_REQUEST`, `UNSUPPORTED_VERSION` (no relay or federation version in common); 401 `SIGNATURE`; 403 `FEDERATION_OFF`, `NOT_FOUND`, `ENDED`, `CANNOT_SEND`, `MEMBER_TIMED_OUT`, `NOT_IN_CALL`, `CHANNEL_TYPE`, `ACTIVITY_APP_UNAVAILABLE`, `ACTIVITY_CONTEXT_UNSUPPORTED`; 429 `RATE_LIMITED` (20 a minute per actor, 600 per instance), `ACTIVITY_RATE_LIMITED`. A host before 1.9.9 answers 404.
+
+**Apps.** A player's instance plays a built-in of the same id when its version equals the host's (or the host's catalog does not name it), and an installed package only when it holds one of the same id and entry SHA-256. The relay names each member by `actor` and `instance` beside its id on the host.
+
+With `ALLOW_FEDERATED_ACTIVITIES=false`, an instance refuses tickets and starts (`FEDERATION_OFF`), removes connected players of other instances at the next check, asks no other instance for tickets and sends and takes no notices.
+
 ## Extension properties
 
 Harmony's extension properties and types share one namespace, `https://mony.lol/ns#`, bound to the prefix `harmony` in an inline `@context` entry of every document and activity that carries them. Harmony does not serve it as a JSON-LD document, and reads its extension properties by their compact `harmony:` names, not by JSON-LD expansion.
@@ -865,6 +925,7 @@ Harmony before 1.8.12 binds the prefix to `https://har.mony.lol/ns#` in `Person`
 | `harmony:voiceMessage` | Channel message `Note` | `{ duration, waveform }` of a voice message |
 | `harmony:sticker` | Direct message `Note` | The message's sticker; see [Stickers](#stickers) |
 | `harmony:system` | System notice `Note` | `{ type, subject, actor, actorName, reason, thread, threadName }`; see [System notice Note](#system-notice-note) |
+| `harmony:activitySession`, `harmony:ActivitySession` | System notice `Note`, direct message `Note` | A play together session; see [Play together](#play-together) |
 | `harmony:author` | Bot, webhook and bridged message `Note` | `{ kind, id, name, icon, source, bridgeId }`; see [Bot, webhook and bridged message Note](#bot-webhook-and-bridged-message-note) |
 | `harmony:conversationType`, `harmony:conversationId` | Direct message `Note`, group conversation object | `"group"`; the sender's conversation UUID |
 | `harmony:updateType` | Group conversation `Update` | `name`, `icon` or `icon_removed` |

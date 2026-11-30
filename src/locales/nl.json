@@ -11124,7 +11124,7 @@
       "ACTIVITY_CONTEXT_UNSUPPORTED": "Deze activiteit kan hier niet draaien.",
       "ACTIVITY_RATE_LIMITED": "Je hebt veel activiteiten gestart. Probeer het over een paar minuten opnieuw.",
       "NOT_FOUND": "Je kunt hier niet spelen.",
-      "SERVER_NOT_LOCAL": "Activiteiten draaien alleen op servers die deze instance host.",
+      "SERVER_NOT_LOCAL": "De instantie die deze server host, kan geen activiteiten starten.",
       "CHANNEL_TYPE": "Activiteiten draaien in tekst- en spraakkanalen.",
       "NOT_IN_CALL": "Neem deel aan het gesprek om te spelen.",
       "CANNOT_SEND": "Je kunt in dit kanaal geen berichten versturen.",
@@ -11135,7 +11135,15 @@
       "ENDED": "Die activiteit is beëindigd.",
       "FULL": "Deze activiteit is vol.",
       "UNSUPPORTED_VERSION": "Werk Harmony bij om deze activiteit te spelen.",
-      "UNKNOWN": "Er ging iets mis met de activiteit."
+      "UNKNOWN": "Er ging iets mis met de activiteit.",
+      "HOST_UNSUPPORTED": "De instantie die deze activiteit host, neemt nog geen spelers van andere instanties aan.",
+      "HOST_UNREACHABLE": "De instantie die deze activiteit host, is niet bereikbaar. Probeer het zo opnieuw.",
+      "FEDERATION_OFF": "Activiteiten met andere instanties staan uit.",
+      "APP_NOT_HERE": "{name} wordt niet aangeboden op jouw instantie, dus je kunt niet meedoen.",
+      "APP_VERSION_DIFFERS": "{host} gebruikt {name} {version}, een andere versie dan jouw instantie. Beide hebben dezelfde versie nodig om samen te spelen.",
+      "HOST_OLDER": "{host} gebruikt een oudere Harmony en kan je niet toelaten tot deze activiteit.",
+      "SELF_OLDER": "{host} gebruikt een nieuwere Harmony. Jouw instantie heeft een update nodig om mee te doen.",
+      "RATE_LIMITED": "Te veel pogingen. Wacht een minuut en probeer het opnieuw."
     },
     "admin": {
       "tab": "Activiteiten",
@@ -11194,11 +11202,17 @@
         "PACKAGE_CHANGED": "Het pakket op dat adres is gewijzigd sinds het voorbeeld. Bekijk het voorbeeld opnieuw.",
         "FETCH_FAILED": "Het pakket kon niet worden gedownload.",
         "BAD_URL": "Gebruik een https://-adres."
-      }
+      },
+      "federatedTitle": "Spelers van andere instanties",
+      "federatedOn": "Aan. Mensen van andere instanties doen hier mee aan activiteiten, en jouw leden doen mee aan activiteiten die elders gehost worden. Zet ALLOW_FEDERATED_ACTIVITIES=false in federation.env om het uit te zetten.",
+      "federatedOff": "Uit. Zet ALLOW_FEDERATED_ACTIVITIES=true in federation.env om het aan te zetten.",
+      "federatedUnread": "De federatie-backend gaf geen antwoord."
     },
     "thirdParty": "Van derden",
     "desktopOnly": "Alleen computer",
-    "thirdPartyNotice": "Activiteit van derden, geïnstalleerd door deze instance. Harmony vraagt nooit om je wachtwoord in een activiteit."
+    "thirdPartyNotice": "Activiteit van derden, geïnstalleerd door deze instance. Harmony vraagt nooit om je wachtwoord in een activiteit.",
+    "hostedOn": "Gehost op {host}",
+    "hostedOnNotice": "Gehost op {host}. Die instantie draagt het spel en ziet je IP-adres terwijl je speelt."
   },
   "adminVoiceIce": {
     "title": "Peer-to-peer-gesprekken: STUN en TURN",

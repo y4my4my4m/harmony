@@ -657,6 +657,14 @@ See [Push notifications](/self-host/push).
 
 See [Voice and video](/self-host/voice).
 
+### Activities
+
+| Variable | Default | What it does |
+|---|---|---|
+| `ALLOW_FEDERATED_ACTIVITIES` | `true` | Play together with people on other instances: their joining and starting activities here, and members here joining activities hosted elsewhere. **Admin** → **Activities** shows the state |
+
+See [Activities](/self-host/activities).
+
 ### GIFs and AI emoji
 
 | Variable | Default | What it does |

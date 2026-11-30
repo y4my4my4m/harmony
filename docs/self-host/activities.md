@@ -31,7 +31,8 @@ Three paths serve activities. The bundled Caddy proxy (`self-host/Caddyfile`) ca
 | --- | --- | --- |
 | `/activities/index.json`, `/activities/<id>/…` | web container | The catalog and the built scripts. The catalog carries `Access-Control-Allow-Origin: *` for the desktop and mobile apps, and `Cache-Control: no-cache`; scripts are named by content hash and cached for a year. |
 | `/api/federation/activities/frame/<id>` | federation backend | The sandboxed document each activity runs in. |
-| `/api/federation/activities/socket` | federation backend | The relay, a WebSocket. |
+| `/api/federation/activities/socket` | federation backend | The relay, a WebSocket. Players of other instances connect to it from their own instance's web app. |
+| `/api/federation/activities/ticket`, `/start`, `/remote/ticket`, `/remote/start` | federation backend | Sessions with players of other instances (below). |
 | `/api/federation/activities/pkg/<id>/<sha256>.<ext>` | federation backend | Installed packages' scripts and icons, served sandboxed and cached for a year. |
 
 Behind your own nginx, the relay needs a location that passes the WebSocket upgrade, ahead of the general `/api/federation/` location:
@@ -59,7 +60,7 @@ The frame names the web app as its only script source: the backend reads it from
 - An activity is one script. The loader adds it and then a policy that takes no other, from its own folder or any host, in the frame and in every document nested in it.
 - The loader removes WebRTC (`RTCPeerConnection`), which no policy covers, from the frame before the activity runs. A nested document would have its own, and runs no script.
 - Players talk through the relay in the federation backend. The Harmony client holds the account's token and forwards what the activity sends after checking its size and rate; the activity never sees a token.
-- The relay admits only accounts of this instance that belong to the conversation or channel (and, in a voice channel, are in the call). In a text channel a player needs **Send Messages** there, and a member timed out in the server cannot play in its channels. Every 30 seconds it checks each member's token and membership again and removes those who signed out, left or lost the permission. While GoTrue or the database does not answer, members stay connected for three checks; after that they are disconnected, and their clients reconnect on their own. It limits each connection to 40 messages a second and 1 MB a second, counting a message once per recipient, and holds no game data after a session ends.
+- The relay admits accounts that belong to the conversation or channel (and, in a voice channel, are in the call): this instance's on their access token, other instances' on a ticket (below). In a text channel a player needs **Send Messages** there, and a member timed out in the server cannot play in its channels. Every 30 seconds it checks each member's token and membership again and removes those who signed out, left or lost the permission. While GoTrue or the database does not answer, members stay connected for three checks; after that they are disconnected, and their clients reconnect on their own. It limits each connection to 40 messages a second and 1 MB a second, counting a message once per recipient, and holds no game data after a session ends.
 - The relay counts its per-address limits by IPv4 address or IPv6 /64, limits sockets that have not yet signed in to 8 per address and 256 in all, and closes a slow reader once 128 MB are queued for sending across all connections.
 - A frame that navigates itself to another page is detached at once (Harmony's loader reports the document leaving) and receives nothing further.
 - The loader removes the desktop app's message ports (`window.chrome`, `window.webkit`) from the frame before the activity runs.
@@ -75,6 +76,17 @@ What the sandbox cannot stop:
 - Browsers apply none to a frame navigating itself, and Chromium none to `prerender` links: the address of that request reaches the site it names, carrying whatever the activity puts in it, and that site sees the player's IP address. The activity reads no answer. Harmony detaches a frame that navigated after that load, not before it.
 
 Enable activities you trust, as you would install a bot.
+
+## Players from other instances
+
+People on other Harmony instances (1.9.9 and later) play here, and members here play in sessions other instances host. **Admin** → **Activities** shows whether this is on; `ALLOW_FEDERATED_ACTIVITIES=false` in `federation.env` turns it off (see [Configuration](/self-host/configuration#activities)). Off, this instance gives no tickets, starts nothing for other instances, removes their players within 30 seconds, asks no other instance for anything and sends and takes no session notices. The instance federation switches apply as to everything else.
+
+- **Who hosts.** A channel's session runs on the instance of its server; a member of a copy here starts one through that instance. A DM's or group's runs on the instance of its starter.
+- **Tickets.** A player's instance asks the host for a ticket in a request signed as the player. The host admits the player as it admits its own members, plus: not suspended, instance not blocked, and in a channel the server's federation on. A ticket opens one session for one person for 10 minutes; the player's instance asks again every 5. A kick, ban, timeout or lost permission removes the player within 30 seconds.
+- **Notices.** The host sends a session's start, its player changes (at most every 20 seconds) and its end to the instances of the people who can join: in a channel as the server's notice, in a DM as a direct message of the starter. A notice never opens a conversation. An instance unheard of for 12 minutes counts its session as ended.
+- **No code from other instances.** A player runs their own instance's copy of the activity, never the host's. A built-in plays across instances at the same version; an installed package only where both instances installed the same file (same SHA-256). An instance does not offer a package because another one did.
+- **Addresses.** A player connects straight to the host's relay, which sees their IP address as the host's LiveKit does in a call. Nothing is relayed through the player's instance.
+- **Limits.** 20 tickets a minute per player and 600 per instance; starts by members of one other instance count 30 in 10 minutes, on top of each person's 6.
 
 ## Limits
 
