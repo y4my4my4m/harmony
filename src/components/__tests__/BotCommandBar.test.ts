@@ -1,7 +1,8 @@
 /**
  * The options bar of a bot slash command: one labelled field per option type, required ones
  * marked, values checked as the server checks them, Enter sends, Escape and the close button
- * leave, and a refusal of the invoke shows inside the bar.
+ * leave, and a refusal of the invoke shows inside the bar. An empty optional field never chooses
+ * a value: its member list opens on typing, ArrowDown or a click, and Enter sends.
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -22,13 +23,11 @@ vi.mock('@/services/botCommandService', async (importOriginal) => ({
 }))
 
 const MEMBER = '33333333-3333-4333-8333-333333333333'
+const OTHER = '44444444-4444-4444-8444-444444444444'
+const THIRD = '55555555-5555-4555-8555-555555555555'
+const people = vi.hoisted(() => ({ list: [] as Array<{ id: string; username: string; displayName: string; avatarUrl: string }> }))
 vi.mock('@/services/userDataService', () => ({
-  userDataService: {
-    getUsersInContext: () => [
-      { id: MEMBER, username: 'alice', displayName: 'Alice', avatarUrl: '' },
-      { id: 'discord:99', username: 'bridged', displayName: 'Bridged', avatarUrl: '' },
-    ],
-  },
+  userDataService: { getUsersInContext: () => people.list },
 }))
 vi.mock('@/services/RoleService', () => ({
   roleService: { getRolesForServer: vi.fn(async () => [{ id: 'role-1', name: 'crew' }]) },
@@ -79,9 +78,19 @@ async function render(options: BotCommandOption[], fullName?: string) {
 const field = (wrapper: VueWrapper, name: string) => wrapper.find(`[data-testid="bot-command-option-${name}"]`)
 const press = (wrapper: VueWrapper, name: string, key: string) =>
   field(wrapper, name).trigger('keydown', { key })
+const list = (wrapper: VueWrapper) => wrapper.find('[role="listbox"]')
+/** Display name of the entry aria-activedescendant points at. */
+const highlighted = (wrapper: VueWrapper, name: string) => {
+  const id = field(wrapper, name).attributes('aria-activedescendant')
+  return id ? wrapper.find(`[id="${id}"] .bot-command-member-name`).text() : null
+}
+
+const ALICE = { id: MEMBER, username: 'alice', displayName: 'Alice', avatarUrl: '' }
+const BRIDGED = { id: 'discord:99', username: 'bridged', displayName: 'Bridged', avatarUrl: '' }
 
 beforeEach(() => {
   setActivePinia(createPinia())
+  people.list = [ALICE, BRIDGED]
   invoke.mockReset()
   store.addInvoked.mockReset()
   store.addLocalFailure.mockReset()
@@ -269,5 +278,204 @@ describe('BotCommandBar', () => {
     await flushPromises()
     expect(store.addLocalFailure).toHaveBeenCalledWith(expect.objectContaining({ error: 'offline', commandName: 'weather' }))
     expect(wrapper.emitted('close')).toHaveLength(1)
+  })
+})
+
+describe('BotCommandBar with every required option filled', () => {
+  const WHO: BotCommandOption = { type: BotOptionType.USER, name: 'who' }
+
+  beforeEach(() => {
+    people.list = [
+      ALICE,
+      { id: OTHER, username: 'alicia', displayName: 'Alicia', avatarUrl: '' },
+      { id: THIRD, username: 'bob', displayName: 'Bob', avatarUrl: '' },
+    ]
+    invoke.mockResolvedValue({ id: 'i-1', respond_in_ms: 5000, expires_in_ms: 900000 })
+  })
+
+  it.each<[string, BotCommandOption]>([
+    ['member', WHO],
+    ['channel', { type: BotOptionType.CHANNEL, name: 'where' }],
+    ['role', { type: BotOptionType.ROLE, name: 'role' }],
+    ['text', { type: BotOptionType.STRING, name: 'note' }],
+    ['choice', { type: BotOptionType.STRING, name: 'unit', choices: [{ name: 'Celsius', value: 'c' }] }],
+    ['whole number', { type: BotOptionType.INTEGER, name: 'days', min_value: 1 }],
+    ['number', { type: BotOptionType.NUMBER, name: 'lat' }],
+    ['true or false', { type: BotOptionType.BOOLEAN, name: 'metric' }],
+  ])('the first Enter sends from an untouched optional %s field', async (_type, option) => {
+    const wrapper = await render([option])
+    const input = field(wrapper, option.name)
+    expect(document.activeElement).toBe(input.element)
+    await press(wrapper, option.name, 'Enter')
+    await flushPromises()
+    expect(invoke).toHaveBeenCalledTimes(1)
+    expect(invoke.mock.calls[0][0].options).toEqual({})
+    expect(wrapper.emitted('invoked')).toEqual([['i-1']])
+  })
+
+  it('the member list of an optional field stays closed while the field has only the focus', async () => {
+    const wrapper = await render([WHO, { type: BotOptionType.STRING, name: 'note' }])
+    expect(document.activeElement).toBe(field(wrapper, 'who').element)
+    expect(list(wrapper).isVisible()).toBe(false)
+    expect(field(wrapper, 'who').attributes('aria-expanded')).toBe('false')
+    expect(field(wrapper, 'who').attributes('aria-activedescendant')).toBeUndefined()
+    // Tab leaves the field.
+    const tab = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+    field(wrapper, 'who').element.dispatchEvent(tab)
+    expect(tab.defaultPrevented).toBe(false)
+    expect((field(wrapper, 'who').element as HTMLInputElement).value).toBe('')
+  })
+
+  it('Enter sends from an empty optional member field after a required one was filled', async () => {
+    const wrapper = await render([{ type: BotOptionType.STRING, name: 'city', required: true }, WHO])
+    await field(wrapper, 'city').setValue('Tokyo')
+    ;(field(wrapper, 'who').element as HTMLElement).focus()
+    await press(wrapper, 'who', 'Enter')
+    await flushPromises()
+    expect(invoke.mock.calls.map(([call]) => call.options)).toEqual([{ city: 'Tokyo' }])
+  })
+
+  it('with a required option empty Enter in an optional member field moves to the required one', async () => {
+    const wrapper = await render([WHO, { type: BotOptionType.STRING, name: 'city', required: true }])
+    await press(wrapper, 'who', 'Enter')
+    await flushPromises()
+    expect(invoke).not.toHaveBeenCalled()
+    expect(document.activeElement).toBe(field(wrapper, 'city').element)
+    expect((field(wrapper, 'who').element as HTMLInputElement).value).toBe('')
+  })
+
+  it('typing filters with the first match highlighted; Enter picks it and the next Enter sends', async () => {
+    const wrapper = await render([WHO])
+    await field(wrapper, 'who').setValue('ali')
+    expect(list(wrapper).isVisible()).toBe(true)
+    expect(field(wrapper, 'who').attributes('aria-expanded')).toBe('true')
+    expect(wrapper.findAll('[role="option"]')).toHaveLength(2)
+    expect(highlighted(wrapper, 'who')).toBe('Alice')
+    await press(wrapper, 'who', 'ArrowDown')
+    expect(highlighted(wrapper, 'who')).toBe('Alicia')
+    await press(wrapper, 'who', 'ArrowDown')
+    expect(highlighted(wrapper, 'who')).toBe('Alicia')
+    await press(wrapper, 'who', 'ArrowUp')
+    expect(highlighted(wrapper, 'who')).toBe('Alice')
+    await press(wrapper, 'who', 'ArrowDown')
+    await press(wrapper, 'who', 'Enter')
+    expect(invoke).not.toHaveBeenCalled()
+    expect((field(wrapper, 'who').element as HTMLInputElement).value).toBe('Alicia')
+    expect(list(wrapper).isVisible()).toBe(false)
+    await press(wrapper, 'who', 'Enter')
+    await flushPromises()
+    expect(invoke.mock.calls.map(([call]) => call.options)).toEqual([{ who: OTHER }])
+  })
+
+  it('a field emptied again highlights nothing, and Enter sends without it', async () => {
+    const wrapper = await render([WHO])
+    await field(wrapper, 'who').setValue('ali')
+    await field(wrapper, 'who').setValue('')
+    expect(highlighted(wrapper, 'who')).toBeNull()
+    await press(wrapper, 'who', 'Enter')
+    await flushPromises()
+    expect(invoke.mock.calls.map(([call]) => call.options)).toEqual([{}])
+  })
+
+  it('ArrowDown opens the list on its first entry, the arrows move and Enter picks', async () => {
+    const wrapper = await render([WHO])
+    await press(wrapper, 'who', 'ArrowDown')
+    expect(list(wrapper).isVisible()).toBe(true)
+    expect(highlighted(wrapper, 'who')).toBe('Alice')
+    await press(wrapper, 'who', 'ArrowDown')
+    await press(wrapper, 'who', 'ArrowDown')
+    expect(highlighted(wrapper, 'who')).toBe('Bob')
+    expect(wrapper.findAll('[role="option"]').map((o) => o.attributes('aria-selected'))).toEqual(['false', 'false', 'true'])
+    await press(wrapper, 'who', 'Enter')
+    await press(wrapper, 'who', 'Enter')
+    await flushPromises()
+    expect(invoke.mock.calls.map(([call]) => call.options)).toEqual([{ who: THIRD }])
+  })
+
+  it('a click or a tap opens the list without a highlight: Enter sends, an entry clicked is picked', async () => {
+    const wrapper = await render([WHO])
+    await field(wrapper, 'who').trigger('click')
+    expect(list(wrapper).isVisible()).toBe(true)
+    expect(highlighted(wrapper, 'who')).toBeNull()
+    await press(wrapper, 'who', 'ArrowUp')
+    expect(highlighted(wrapper, 'who')).toBe('Bob')
+    // A click on the field keeps an open list as it is.
+    await field(wrapper, 'who').trigger('click')
+    expect(highlighted(wrapper, 'who')).toBe('Bob')
+    await press(wrapper, 'who', 'Escape')
+    expect(list(wrapper).isVisible()).toBe(false)
+    expect(wrapper.emitted('close')).toBeUndefined()
+
+    await field(wrapper, 'who').trigger('click')
+    await press(wrapper, 'who', 'Enter')
+    await flushPromises()
+    expect(invoke.mock.calls.map(([call]) => call.options)).toEqual([{}])
+
+    await wrapper.findAll('[role="option"]')[1].trigger('click')
+    expect((field(wrapper, 'who').element as HTMLInputElement).value).toBe('Alicia')
+    await wrapper.find('form').trigger('submit')
+    await flushPromises()
+    expect(invoke.mock.calls.map(([call]) => call.options)).toEqual([{}, { who: OTHER }])
+  })
+
+  it('a list opening under a resting pointer keeps its highlight; a moving one takes it', async () => {
+    const wrapper = await render([WHO])
+    await field(wrapper, 'who').setValue('ali')
+    const second = wrapper.findAll('[role="option"]')[1]
+    await second.trigger('mouseenter')
+    expect(highlighted(wrapper, 'who')).toBe('Alice')
+    await second.trigger('mousemove')
+    expect(highlighted(wrapper, 'who')).toBe('Alicia')
+  })
+
+  it('the arrows reopen the list of a picked member, and Enter picks the highlighted one', async () => {
+    people.list = [ALICE, { ...ALICE, id: OTHER, username: 'alice2' }]
+    const wrapper = await render([WHO])
+    await field(wrapper, 'who').setValue('ali')
+    await press(wrapper, 'who', 'Enter')
+    await press(wrapper, 'who', 'ArrowDown')
+    await press(wrapper, 'who', 'ArrowDown')
+    await press(wrapper, 'who', 'Enter')
+    expect(list(wrapper).isVisible()).toBe(false)
+    expect(invoke).not.toHaveBeenCalled()
+    await press(wrapper, 'who', 'Enter')
+    await flushPromises()
+    expect(invoke.mock.calls.map(([call]) => call.options)).toEqual([{ who: OTHER }])
+  })
+
+  it('a required member field opens its list on focus', async () => {
+    const wrapper = await render([{ ...WHO, required: true }])
+    expect(document.activeElement).toBe(field(wrapper, 'who').element)
+    expect(list(wrapper).isVisible()).toBe(true)
+    expect(highlighted(wrapper, 'who')).toBe('Alice')
+  })
+
+  it('text typed but not picked opens the list again on focus', async () => {
+    const wrapper = await render([WHO])
+    const who = field(wrapper, 'who')
+    await who.setValue('bo')
+    ;(who.element as HTMLElement).blur()
+    await flushPromises()
+    expect(list(wrapper).isVisible()).toBe(false)
+    ;(who.element as HTMLElement).focus()
+    await flushPromises()
+    expect(list(wrapper).isVisible()).toBe(true)
+    expect(highlighted(wrapper, 'who')).toBe('Bob')
+  })
+
+  it('Enter on the close button does not send', async () => {
+    const wrapper = await render([WHO])
+    await wrapper.find('[data-testid="bot-command-close"]').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    expect(invoke).not.toHaveBeenCalled()
+  })
+
+  it('a click (Space) flips a switch and Enter sends what it shows', async () => {
+    const wrapper = await render([{ type: BotOptionType.BOOLEAN, name: 'metric' }])
+    await field(wrapper, 'metric').trigger('click')
+    expect(field(wrapper, 'metric').attributes('aria-checked')).toBe('true')
+    await press(wrapper, 'metric', 'Enter')
+    await flushPromises()
+    expect(invoke.mock.calls.map(([call]) => call.options)).toEqual([{ metric: true }])
   })
 })

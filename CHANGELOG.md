@@ -209,6 +209,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - **Bots mention members of other instances by their own account.** A bot that named such a member as a
   local one sent other instances a link to whoever has that username here, or to nobody, and the member
   got no notification. The server fills in the username and instance of every account a bot mentions.
+- **A bot command whose options are all optional runs on the first Enter**, as on Discord. The member
+  list of an optional option opened by itself over the command's name, and Enter chose its first
+  entry; on a true or false option Enter flipped the switch. The list now opens when you type, press
+  the down arrow, or click or tap the field, and Space flips a switch.
 
 ## [1.9.8] - 2026-11-25
 
