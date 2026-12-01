@@ -1,5 +1,9 @@
-/** Rows of one tick are read together, once, and only those with custom emojis are kept. */
+/**
+ * Rows of one tick are read together, once, and only those with custom emojis are kept. A full
+ * cache drops the rows least recently used, and a row dropped while shown is read again.
+ */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { effectScope, watchEffect } from 'vue'
 
 const mocks = vi.hoisted(() => ({ calls: [] as { table: string; ids: string[]; filters: unknown[] }[], answer: (_table: string, _ids: string[]): { data: unknown; error: unknown } => ({ data: [], error: null }) }))
 vi.mock('@/supabase', () => ({
@@ -73,6 +77,31 @@ describe('previewContent', () => {
     for (let i = 0; i < 95; i++) requestPreviewContent('message', `m${i}`)
     await settle()
     expect(mocks.calls.map((call) => call.ids.length)).toEqual([40, 40, 15])
+  })
+
+  it('drops the least recently used rows when full, not every row', async () => {
+    for (let i = 0; i < 1000; i++) requestPreviewContent('message', `m${i}`)
+    await settle()
+    expect(previewContent('message', 'm0')).toEqual(content)
+    for (let i = 1000; i < 1010; i++) requestPreviewContent('message', `m${i}`)
+    await settle()
+    expect(previewContent('message', 'm0')).toEqual(content)
+    expect(previewContent('message', 'm1')).toBeNull()
+    expect(previewContent('message', 'm10')).toBeNull()
+    expect(previewContent('message', 'm11')).toEqual(content)
+    expect(previewContent('message', 'm1009')).toEqual(content)
+  })
+
+  it('reads a shown row again once it is dropped', async () => {
+    const scope = effectScope()
+    scope.run(() => watchEffect(() => requestPreviewContent('message', 'm0')))
+    await settle()
+    expect(previewContent('message', 'm0')).toEqual(content)
+    for (let i = 1; i <= 1000; i++) requestPreviewContent('message', `m${i}`)
+    await settle()
+    expect(mocks.calls.filter((call) => call.ids.includes('m0'))).toHaveLength(2)
+    expect(previewContent('message', 'm0')).toEqual(content)
+    scope.stop()
   })
 
   it('asks again after a failed read', async () => {

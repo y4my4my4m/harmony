@@ -100,7 +100,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, ref, watchEffect } from 'vue'
 import { bridgedMentionPlainText } from '@/utils/bridgedMentions'
 import { useI18n } from 'vue-i18n'
 import { debug } from '@/utils/debug'
@@ -237,7 +237,11 @@ const source = computed<{ kind: PreviewKind; id: string } | null>(() => {
   const id = post ? v.post?.id ?? v.post_id : v.message?.id ?? v.message_id
   return typeof id === 'string' ? { kind: post ? 'post' : 'message', id } : null
 })
-watch(source, (row) => { if (row) requestPreviewContent(row.kind, row.id) }, { immediate: true })
+// Also runs when the row leaves the content cache, which reads it again.
+watchEffect(() => {
+  const row = source.value
+  if (row) requestPreviewContent(row.kind, row.id)
+})
 const previewRuns = computed(() => {
   const content = source.value && previewContent(source.value.kind, source.value.id)
   if (content) return cutRuns(messagePreviewRuns(content), PREVIEW_CHARS)

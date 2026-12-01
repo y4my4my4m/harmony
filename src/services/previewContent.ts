@@ -14,21 +14,33 @@ export type PreviewKind = 'message' | 'post'
 const TABLES: Record<PreviewKind, 'messages' | 'posts'> = { message: 'messages', post: 'posts' }
 /** Ids per read; keeps the id list of the request URL short. */
 const READ_CHUNK = 40
+/** Rows kept; the least recently read or stored go first. */
 const MAX_KEPT = 1000
 
 // Null: read, without custom emojis, deleted or not readable.
 const rows = shallowReactive(new Map<string, MessagePart[] | null>())
+// Keys of `rows`, least recent first. Not reactive: previewContent updates it while rendering.
+const recency = new Set<string>()
 const pending: Record<PreviewKind, Set<string>> = { message: new Set(), post: new Set() }
 const reading = new Set<string>()
 let timer: ReturnType<typeof setTimeout> | null = null
 
 const keyOf = (kind: PreviewKind, id: string) => `${kind}:${id}`
 
-/** The content of a row with custom emojis, once requestPreviewContent has read it. */
-export function previewContent(kind: PreviewKind, id: string): MessagePart[] | null {
-  return rows.get(keyOf(kind, id)) ?? null
+const touch = (key: string) => {
+  recency.delete(key)
+  recency.add(key)
 }
 
+/** The content of a row with custom emojis, once requestPreviewContent has read it. */
+export function previewContent(kind: PreviewKind, id: string): MessagePart[] | null {
+  const key = keyOf(kind, id)
+  if (!rows.has(key)) return null
+  touch(key)
+  return rows.get(key) ?? null
+}
+
+/** Reads a row not held. Reactive: within an effect, an eviction of the row runs the effect again. */
 export function requestPreviewContent(kind: PreviewKind, id: string): void {
   const key = keyOf(kind, id)
   if (rows.has(key) || reading.has(key) || pending[kind].has(id)) return
@@ -57,17 +69,24 @@ async function read(kind: PreviewKind, ids: string[]): Promise<void> {
     debug.warn('[previewContent] read failed:', error.message)
     return
   }
-  if (rows.size + ids.length > MAX_KEPT) rows.clear()
   const found = new Map(((data ?? []) as unknown as { id: string; content: unknown }[]).map((row) => [row.id, row.content]))
   for (const id of ids) {
     const content = found.get(id)
-    rows.set(keyOf(kind, id), Array.isArray(content) ? (content as MessagePart[]) : null)
+    const key = keyOf(kind, id)
+    rows.set(key, Array.isArray(content) ? (content as MessagePart[]) : null)
+    touch(key)
+  }
+  for (const key of recency) {
+    if (rows.size <= MAX_KEPT) break
+    recency.delete(key)
+    rows.delete(key)
   }
 }
 
 /** Forgets every row. Tests only. */
 export function resetPreviewContent(): void {
   rows.clear()
+  recency.clear()
   pending.message.clear()
   pending.post.clear()
   reading.clear()
