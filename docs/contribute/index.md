@@ -174,7 +174,7 @@ Windows and macOS use the system webview. On Linux the app runs on the Chromium 
 
 - Install the build dependencies listed in the `apt-get install` step of [`.github/workflows/release.yml`](https://github.com/y4my4my4m/harmony/blob/master/.github/workflows/release.yml) (Ubuntu 24.04 package names). `cmake` and `ninja-build` build CEF's C++ wrapper.
 - The first build downloads the CEF distribution into the cargo target directory, where `cargo clean` removes it. Set `CEF_PATH` to a persistent directory to download it there once and reuse it.
-- `src-tauri/linux/package.sh` turns the deb from `npx tauri build --bundles deb` into the AppImage, and `src-tauri/linux/smoke-test.sh` starts a build under Xvfb and fails when it exits early, Chromium logs `FATAL`, or its main thread stays busy while idle.
+- `src-tauri/linux/package.sh` turns the deb from `npx tauri build --bundles deb` into the AppImage, and `src-tauri/linux/smoke-test.sh` starts a build under Xvfb and fails when it exits early, Chromium logs `FATAL`, or its main thread stays busy while idle. `SMOKE_CLASS=harmony` also fails it when no window has that X11 class.
 
 ## Build the Android app
 

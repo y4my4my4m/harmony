@@ -3,10 +3,12 @@
 # profile, then fails when the app exits early, logs a Chromium FATAL, or its main
 # thread is busier than SMOKE_MAX_CPU percent of a core (default 15) over the 20 s
 # after a 30 s startup. SMOKE_SANDBOX=on|off also fails when Chromium's sandbox
-# state differs.
+# state differs. SMOKE_CLASS=<name> also fails when no window has that X11 class
+# (WM_CLASS instance), which a desktop matches against the entry's StartupWMClass.
 #
 # Usage: smoke-test.sh <Harmony_x.y.z_amd64.AppImage | /usr/bin/harmony>
-# Needs: xvfb-run (xvfb, xauth), dbus-run-session (dbus).
+# Needs: xvfb-run (xvfb, xauth), dbus-run-session (dbus); xwininfo (x11-utils) for
+# SMOKE_CLASS.
 set -eu
 
 app=$1
@@ -90,12 +92,25 @@ for pid in $(tree); do
   esac
 done
 
+# Instance names of every window on the display; only the app runs on it.
+classes=
+if command -v xwininfo >/dev/null 2>&1; then
+  classes=$(xwininfo -root -tree | sed -n 's/.*: ("\([^"]*\)" "[^"]*") .*/\1/p' | grep . | sort -u | tr '\n' ' ')
+elif [ -n "${SMOKE_CLASS:-}" ]; then
+  fail "SMOKE_CLASS needs xwininfo"
+fi
+
 echo "browser process $main: $(tr '\0' ' ' <"/proc/$main/cmdline" | cut -c1-120)"
 echo "main thread: ${cpu}% of one core over 20 s (limit ${max_cpu}%)"
 echo "sandbox: $sandbox"
+echo "window classes: ${classes:-none}"
 grep -h "running without Chromium's sandbox" "$work/app.log" || true
 if grep -q FATAL "$work/app.log"; then fail "Chromium logged FATAL"; fi
 awk -v c="$cpu" -v m="$max_cpu" 'BEGIN { exit !(c <= m) }' || fail "main thread is not idle"
 [ -z "${SMOKE_SANDBOX:-}" ] || [ "$SMOKE_SANDBOX" = "$sandbox" ] ||
   fail "sandbox is $sandbox, expected $SMOKE_SANDBOX"
+[ -z "${SMOKE_CLASS:-}" ] || case " $classes" in
+  *" $SMOKE_CLASS "*) ;;
+  *) fail "no window of class $SMOKE_CLASS" ;;
+esac
 echo "smoke test passed"

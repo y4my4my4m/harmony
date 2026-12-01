@@ -172,6 +172,9 @@ pub fn run() {
   let context = tauri::generate_context!();
 
   #[cfg(target_os = "linux")]
+  runtime::set_program_name();
+
+  #[cfg(target_os = "linux")]
   if runtime::hand_off_to_running_instance(&context.config().identifier) {
     return;
   }

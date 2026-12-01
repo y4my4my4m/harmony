@@ -193,6 +193,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   changes. `harmony doctor` names edited tracked files. An update from 1.9.8 or older still
   stops on such an edit; see
   [Local changes stop an update](https://docs.mony.lol/self-host/troubleshooting#local-changes).
+- **Linux desktops match the Harmony window to its launcher.** The window carried no X11 class, so
+  a taskbar could not tell it belonged to the Harmony entry. (#223, ZaneH)
 
 ## [1.9.8] - 2026-11-25
 
