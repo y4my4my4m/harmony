@@ -56,5 +56,5 @@ export function buildEphemeralEmojiFromGif(gif: Gif): Emoji {
  */
 export function registerEphemeralEmoji(emoji: Emoji): void {
   const cache = useEmojiCacheStore()
-  cache.addPersonalEmoji(KLIPY_EPHEMERAL_GROUP, 'Recent', emoji)
+  cache.addPersonalEmoji(KLIPY_EPHEMERAL_GROUP, emoji, 'Recent')
 }

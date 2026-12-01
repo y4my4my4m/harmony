@@ -4,10 +4,13 @@ import { setActivePinia, createPinia } from 'pinia'
 import { useEmojiCacheStore, PERSONAL_EMOJI_GROUPS } from '@/stores/useEmojiCache'
 import { useProfileStore } from '@/stores/useProfile'
 import { useInstanceSettingsStore } from '@/stores/useInstanceSettings'
-import { waitForInitialLocale } from '@/i18n'
+import { getLocale, setLocale, waitForInitialLocale } from '@/i18n'
 
 const ROWS: Record<string, object[]> = {
-  user: [{ id: 'u1', name: 'mine', url: 'https://x/mine.png', server_id: null, scope: 'user', uploader: 'me' }],
+  user: [
+    { id: 'u1', name: 'mine', url: 'https://x/mine.png', server_id: null, scope: 'user', uploader: 'me' },
+    { id: 'a1', name: 'robot', url: 'https://x/robot.png', server_id: null, scope: 'user', uploader: 'me', is_ai_generated: true },
+  ],
   instance: [{ id: 'i1', name: 'inst', url: 'https://x/inst.png', server_id: null, scope: 'instance' }],
 }
 
@@ -102,5 +105,30 @@ describe('useEmojiCache personal group labels', () => {
     await nextTick()
     expect(group(PERSONAL_EMOJI_GROUPS.instance)).toMatchObject({ server_name: 'Spacify Emoji', server_icon: 'https://spacify.cloud/icon.png' })
     expect(store.serverCaches.get(PERSONAL_EMOJI_GROUPS.instance)?.serverName).toBe('Spacify Emoji')
+  })
+
+  it('group names follow a language switch, a generated emoji added after it included', async () => {
+    const before = getLocale()
+    try {
+      const store = useEmojiCacheStore()
+      await store.loadPersonalEmojis('me')
+      expect(group(PERSONAL_EMOJI_GROUPS.ai)).toMatchObject({ server_name: 'AI Generated' })
+
+      await setLocale('fr')
+      await nextTick()
+      expect(group(PERSONAL_EMOJI_GROUPS.ai).server_name).toBe('Générés par IA')
+      expect(group(PERSONAL_EMOJI_GROUPS.user).server_name).toBe('Mes emojis')
+      expect(group(PERSONAL_EMOJI_GROUPS.instance).server_name).toBe('Emojis de Harmony')
+
+      store.addPersonalEmoji(PERSONAL_EMOJI_GROUPS.ai, { id: 'a2', name: 'fresh', url: 'https://x/fresh.png', created_at: new Date() })
+      expect(group(PERSONAL_EMOJI_GROUPS.ai).server_name).toBe('Générés par IA')
+      expect(group(PERSONAL_EMOJI_GROUPS.ai).emojis.map((e) => e.name)).toEqual(['fresh', 'robot'])
+
+      await setLocale('de')
+      await nextTick()
+      expect(group(PERSONAL_EMOJI_GROUPS.ai).server_name).toBe('KI-generiert')
+    } finally {
+      await setLocale(before)
+    }
   })
 })

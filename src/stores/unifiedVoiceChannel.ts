@@ -95,6 +95,7 @@ interface RecentSpeaker {
 interface VoiceChannelState {
   currentChannelId: string | null;
   currentServerId: string | null;
+  /** Null when unknown; the fallback label is translated where it shows. */
   currentChannelName: string | null;
   dmOtherUserId: string | null;
   isConnected: boolean;
@@ -485,9 +486,9 @@ export const useUnifiedVoiceChannelStore = defineStore('unifiedVoiceChannel', {
         const channel = serverChannelStore.channels.find((c: any) => c.id === channelId);
         this.optimisticChannelId = channelId;
         this.optimisticServerId = serverId;
-        this.optimisticChannelName = channel?.name || 'Voice Channel';
+        this.optimisticChannelName = channel?.name || null;
         this.isConnecting = true;
-        if (serverId !== 'dm') voiceAnnouncer.connecting(this.optimisticChannelName);
+        if (serverId !== 'dm') voiceAnnouncer.connecting(this.optimisticChannelName || i18n.global.t('voice.voiceChannel'));
         // Library download overlaps the presence and token round trips.
         webrtcManager.preloadTransport();
 
@@ -688,7 +689,7 @@ export const useUnifiedVoiceChannelStore = defineStore('unifiedVoiceChannel', {
         }
       } else {
         this.dmOtherUserId = null;
-        this.currentChannelName = (serverChannelStore as any).getChannelNameById?.(channelId) || 'Voice Channel';
+        this.currentChannelName = (serverChannelStore as any).getChannelNameById?.(channelId) || null;
       }
       // Cancelled while DM presence was awaited: the transport is gone.
       if (abortSignal?.aborted) {
@@ -852,7 +853,7 @@ export const useUnifiedVoiceChannelStore = defineStore('unifiedVoiceChannel', {
             this.currentChannelId = channelId;
             this.currentServerId = serverId;
             const channel = serverChannelStore.channels.find((c: any) => c.id === channelId);
-            this.currentChannelName = channel ? channel.name : i18n.global.t('voice.voiceChannel');
+            this.currentChannelName = channel?.name || null;
             this.isConnected = true;
             this.isConnecting = false;
             this.connectionAbortController = null;
@@ -2297,7 +2298,7 @@ export const useUnifiedVoiceChannelStore = defineStore('unifiedVoiceChannel', {
     /** Join sound and "Connected to X", once the transport is up. */
     announceConnected(): void {
       useThemeStore().playAudio('voice_connect');
-      voiceAnnouncer.connected(this.currentChannelName || 'Voice Channel');
+      voiceAnnouncer.connected(this.currentChannelName || i18n.global.t('voice.voiceChannel'));
     },
 
     /**
