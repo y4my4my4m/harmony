@@ -26,7 +26,7 @@ export const GIF_DOCK_LONG_PRESS_MS = 450
 const LEAVE_GRACE_MS = 80
 /** Finger travel that turns a hold into a scroll. */
 const LONG_PRESS_SLOP_PX = 10
-/** The click a touch release produces after a long-press is swallowed within this window. */
+/** The click a touch release produces after a long-press is swallowed within this window, or until the next press. */
 const CLICK_SWALLOW_MS = 700
 /** Interval of the check that ends a magnification nothing holds any more. */
 const LIVE_CHECK_MS = 250
@@ -142,7 +142,13 @@ export function useGifDock(options: GifDockOptions) {
     settleSoon()
   }
 
+  // A press starts a new gesture: no click of an earlier long-press release follows it.
+  const disarmClickSwallow = () => {
+    swallowClickUntil = 0
+  }
+
   const onPointerDown = (event: PointerEvent) => {
+    disarmClickSwallow()
     if (event.pointerType !== 'touch' || !event.isPrimary) return
     pointerSeen = false
     const id = (event.target as HTMLElement | null)?.closest?.('.inline-gif-item')?.querySelector(`[${TILE_ATTR}]`)?.getAttribute(TILE_ATTR)
@@ -202,6 +208,7 @@ export function useGifDock(options: GifDockOptions) {
     onPointerenter: onPointerMove,
     onPointermove: onPointerMove,
     onPointerleave: onPointerLeave,
+    onPointerdown: disarmClickSwallow,
     onClickCapture,
   }
 

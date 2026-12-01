@@ -64,7 +64,6 @@
           </template>
         </div>
         <span v-else-if="entry.item.kind === 'attribution'" class="gif-dock-slot gif-dock-attribution" :style="entry.style">KLIPY</span>
-        <span v-else class="gif-dock-slot" :style="entry.style"></span>
       </template>
     </div>
   </Teleport>
@@ -101,6 +100,12 @@ const emit = defineEmits<{
   (e: 'wheel', event: WheelEvent): void
   /** True from the first magnified frame until the strip is back to rest. */
   (e: 'active', active: boolean): void
+  /**
+   * Horizontal move of each ad from its place in the strip to its place in the spread row, CSS px,
+   * and whether the move eases. Empty at rest. The strip's own ad moves: its iframe reloads when
+   * cloned or reparented.
+   */
+  (e: 'adShift', shifts: Record<string, number>, eased: boolean): void
 }>()
 
 /** Dwell on a result before its full rendition loads, so a sweep along the strip loads none. */
@@ -265,6 +270,18 @@ const rendered = computed(() => {
   })
   return out
 })
+
+const adShifts = computed<Record<string, number>>(() => {
+  const all = boxes.value
+  const out: Record<string, number> = {}
+  if (!all) return out
+  laidOut.value.forEach((e, index) => {
+    if (e.item.kind === 'ad') out[e.item.id] = all[index].left - e.rect.left
+  })
+  return out
+})
+
+watch([adShifts, easing], ([shifts, eased]) => emit('adShift', shifts, eased))
 
 /** Position of the focus within `rendered`. */
 const focusRendered = computed(() => rendered.value.findIndex((r) => r.index === focusIndex.value))

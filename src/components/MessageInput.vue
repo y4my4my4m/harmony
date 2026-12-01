@@ -1164,6 +1164,8 @@ const inlineMediaType = computed<GifMediaType | null>(() => {
         richEditorRef.value.clear();
       }
       emit('sendGif', gif);
+      // The strip unmounts with the focused result; focus returns to the composer.
+      nextTick(() => richEditorRef.value?.focus());
     };
 
     const toggleGiphy = () => {

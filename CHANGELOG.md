@@ -218,6 +218,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   list of an optional option opened by itself over the command's name, and Enter chose its first
   entry; on a true or false option Enter flipped the switch. The list now opens when you type, press
   the down arrow, or click or tap the field, and Space flips a switch.
+- After sending a GIF, sticker, clip or meme from the results above the message box (`/gif` and the
+  like), what you typed next went nowhere until you clicked the message box again. Typing now goes
+  on in the message box, as in Discord.
 
 ## [1.9.8] - 2026-11-25
 

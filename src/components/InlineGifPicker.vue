@@ -22,14 +22,16 @@
       @keydown="onGridKeydown"
     >
       <template v-for="item in items" :key="item.id">
-        <GifAdSlot
-          v-if="item.kind === 'ad'"
-          :data-dock-item="item.id"
-          layout="inline"
-          :content="item.content"
-          :width="item.width"
-          :height="item.height"
-        />
+        <!-- The box keeps the ad's place in the strip for the magnification to measure; the ad moves within it. -->
+        <div v-if="item.kind === 'ad'" class="inline-gif-ad" :data-dock-item="item.id">
+          <GifAdSlot
+            layout="inline"
+            :content="item.content"
+            :width="item.width"
+            :height="item.height"
+            :style="adStyle(item.id)"
+          />
+        </div>
         <div
           v-else
           class="inline-gif-item"
@@ -97,12 +99,13 @@
       @select="selectById"
       @wheel="onGridWheel"
       @active="onDockActive"
+      @ad-shift="onAdShift"
     />
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, watch, onMounted, onUnmounted, computed } from 'vue';
+import { ref, shallowRef, watch, onMounted, onUnmounted, computed } from 'vue';
 import { useLayoutState } from '@/composables/useLayoutState';
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue';
 import EmptyState from '@/components/common/EmptyState.vue';
@@ -273,6 +276,17 @@ const onDockActive = (active: boolean) => {
     v.pause?.();
     v.currentTime = 0;
   });
+};
+
+// KLIPY's ads stay on screen while the strip magnifies, beside the spread results.
+const adShift = shallowRef<{ shifts: Record<string, number>; eased: boolean }>({ shifts: {}, eased: false });
+const onAdShift = (shifts: Record<string, number>, eased: boolean) => {
+  adShift.value = { shifts, eased };
+};
+const adStyle = (id: string) => {
+  const { shifts, eased } = adShift.value;
+  if (!(id in shifts)) return undefined;
+  return { transform: `translateX(${shifts[id]}px)`, transition: eased ? 'transform 0.14s ease-out' : 'none' };
 };
 
 const selectById = (id: string) => {
@@ -468,8 +482,12 @@ onUnmounted(() => {
   filter: brightness(1.1);
 }
 
-.inline-gif-grid.docked > * {
+.inline-gif-grid.docked > :not(.inline-gif-ad) {
   opacity: 0;
+}
+
+.inline-gif-ad {
+  flex: 0 0 auto;
 }
 
 .inline-gif-pick {

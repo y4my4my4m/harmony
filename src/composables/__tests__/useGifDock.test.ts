@@ -123,6 +123,33 @@ describe('useGifDock', () => {
     expect(later.preventDefault).not.toHaveBeenCalled()
   })
 
+  it('picks on a tap right after a long-press whose release sent no click', () => {
+    const t = tile('g4')
+    strip().onPointerdown(pointer('touch', { target: t.img }))
+    vi.advanceTimersByTime(GIF_DOCK_LONG_PRESS_MS)
+    strip().onPointerup(pointer('touch'))
+    expect(dock.state.value).toBeNull()
+
+    vi.advanceTimersByTime(100)
+    strip().onPointerdown(pointer('touch', { target: t.img, pointerId: 2 }))
+    strip().onPointerup(pointer('touch', { pointerId: 2 }))
+    const tap = { preventDefault: vi.fn(), stopPropagation: vi.fn() } as unknown as MouseEvent
+    strip().onClickCapture(tap)
+    expect(tap.preventDefault).not.toHaveBeenCalled()
+    expect(tap.stopPropagation).not.toHaveBeenCalled()
+  })
+
+  it('picks on a press of a magnified tile right after a long-press release', () => {
+    const t = tile('g4')
+    strip().onPointerdown(pointer('touch', { target: t.img }))
+    vi.advanceTimersByTime(GIF_DOCK_LONG_PRESS_MS)
+    strip().onPointerup(pointer('touch'))
+    dock.tileListeners.onPointerdown(pointer('mouse'))
+    const click = { preventDefault: vi.fn(), stopPropagation: vi.fn() } as unknown as MouseEvent
+    dock.tileListeners.onClickCapture(click)
+    expect(click.preventDefault).not.toHaveBeenCalled()
+  })
+
   it('leaves a short tap as a pick and a dragging finger as a scroll', () => {
     const t = tile('g1')
     strip().onPointerdown(pointer('touch', { target: t.img }))
