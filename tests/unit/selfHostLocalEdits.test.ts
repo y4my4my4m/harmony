@@ -230,7 +230,7 @@ describe('local_edits_to_override on the shipped Compose files', () => {
   const render = () => lib('compose_render')
 
   it.skipIf(!HAS_COMPOSE).each([
-    ['an S3 setting on storage', (y: string) => y.replace(/^( {6}- REGION=.*\n)/m, '$1      - TUS_ALLOW_S3_TAGS=false\n')],
+    ['an S3 setting on storage', (y: string) => y.replace(/^( {6}- REGION=.*\n)/m, '$1      - GLOBAL_S3_PROTOCOL=https\n')],
     ['an imgproxy limit', (y: string) => y.replace('IMGPROXY_MAX_SRC_RESOLUTION: 50', 'IMGPROXY_MAX_SRC_RESOLUTION: 80')],
     ['a sign-in provider on auth', (y: string) => y.replace(/^( {6}GOTRUE_SECURITY_SB_FORWARDED_FOR_ENABLED: .*\n)/m, '$1      GOTRUE_EXTERNAL_GITLAB_ENABLED: "true"\n')],
     ['the auth command', (y: string) => y.replace(/command: \["auth", "--config-dir", "\/etc\/harmony-auth"\]/, 'command: ["auth"]')],
