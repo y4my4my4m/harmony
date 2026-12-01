@@ -98,9 +98,9 @@ describe('previewContent', () => {
     await settle()
     expect(previewContent('message', 'm0')).toEqual(content)
     for (let i = 1; i <= 1000; i++) requestPreviewContent('message', `m${i}`)
-    await settle()
-    expect(mocks.calls.filter((call) => call.ids.includes('m0'))).toHaveLength(2)
-    expect(previewContent('message', 'm0')).toEqual(content)
+    // The eviction re-runs the effect through Vue's scheduler, then the batched read: no fixed delay covers a busy run.
+    await vi.waitFor(() => expect(mocks.calls.filter((call) => call.ids.includes('m0'))).toHaveLength(2))
+    await vi.waitFor(() => expect(previewContent('message', 'm0')).toEqual(content))
     scope.stop()
   })
 
