@@ -97,6 +97,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   [OAuth sign-in](docs/self-host/oauth.md) gains a Dex section, with the YunoHost `dex` app, and
   the compose override that gives the sign-in service a provider's public address when its name
   resolves to a LAN address on the server. (#179, doesnm)
+- **NixOS package.** `nix run github:y4my4my4m/harmony` runs the desktop app on NixOS and on Nix on
+  other x86-64 Linux systems, and the flake's overlay installs it. It is the release's Linux build
+  set up for the Nix store, with Chromium's sandbox on, and it moves to each release within a day
+  of publication. **Launch at startup** starts the profile's `harmony`, so it survives updates.
+  (#223, ZaneH)
 
 ### Changed
 

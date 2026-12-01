@@ -149,12 +149,47 @@ The desktop app runs Harmony in its own window, with a tray icon, system notific
 | Windows (64-bit) | Installer, `.exe` |
 | macOS 11 or later (Intel and Apple silicon) | `.dmg` |
 | Linux (x86-64) | `.AppImage` or `.deb` |
+| NixOS (x86-64) | The project's flake, see [NixOS](#nixos) |
 
 Download the file for your system from the [GitHub releases](https://github.com/y4my4my4m/harmony/releases) page.
 
 ::: warning macOS first launch
 The macOS build is not notarized by Apple. The first time you open it, right-click the app and choose **Open**.
 :::
+
+### NixOS
+
+On NixOS, or with Nix on another x86-64 Linux system, Harmony comes from the project's flake. The package is the released `.deb` build, set up for the Nix store.
+
+To run it once without installing:
+
+```bash
+nix run github:y4my4my4m/harmony
+```
+
+To install it on NixOS, add the flake as an input and apply its overlay. Harmony is then built against your system's own nixpkgs, so its libraries match your graphics drivers:
+
+```nix
+{
+  inputs.harmony.url = "github:y4my4my4m/harmony";
+
+  outputs = { nixpkgs, harmony, ... }: {
+    nixosConfigurations.my-host = nixpkgs.lib.nixosSystem {
+      modules = [
+        ({ pkgs, ... }: {
+          nixpkgs.overlays = [ harmony.overlays.default ];
+          environment.systemPackages = [ pkgs.harmony ];
+        })
+      ];
+    };
+  };
+}
+```
+
+Without flakes, `nix-build nix` in a checkout of the repository builds the same package.
+
+- Chromium's sandbox uses unprivileged user namespaces, which NixOS allows by default. With them turned off, Harmony runs without that sandbox.
+- **Launch at startup** starts the `harmony` command of your system or user profile, so it keeps working across updates. Under `nix run` it records that one version.
 
 ### Connect to your instance
 
@@ -178,7 +213,7 @@ The app checks for updates 20 seconds after it starts and every 6 hours after th
 
 **User settings** → **Advanced** → **Updates** shows your version, has **Check for updates**, and a **Download updates automatically** switch. With it off, Harmony still checks and asks before downloading.
 
-On Linux, only the AppImage updates itself. Update a `.deb` install by installing the newer `.deb`.
+On Linux, only the AppImage updates itself. Update a `.deb` install by installing the newer `.deb`. A Nix install updates like the rest of your system: update the `harmony` flake input and rebuild. The flake moves to a new release within a day of its publication.
 
 ### Desktop settings
 

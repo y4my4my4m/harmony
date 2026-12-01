@@ -437,13 +437,14 @@ async function restartToUpdate() {
   }
 }
 
-// Native autostart (tauri-plugin-autostart), invoked directly; the JS guest
-// package is not needed for three one-line commands.
+// Native autostart (tauri-plugin-autostart), invoked directly; the JS guest package is not
+// needed for one-line commands. Enabling is the app's own command: a packaged install names
+// the launcher its login entry starts (src-tauri/src/autostart.rs).
 const launchAtLogin = ref(false)
 async function onLaunchAtLoginChange() {
   try {
     const { invoke } = await import('@tauri-apps/api/core')
-    await invoke(launchAtLogin.value ? 'plugin:autostart|enable' : 'plugin:autostart|disable')
+    await invoke(launchAtLogin.value ? 'autostart_enable' : 'plugin:autostart|disable')
   } catch (error) {
     debug.error('Failed to toggle launch at startup:', error)
     launchAtLogin.value = !launchAtLogin.value

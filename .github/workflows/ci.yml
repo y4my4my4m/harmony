@@ -30,7 +30,7 @@ jobs:
           CI: true
 
       - name: Release script tests
-        run: node --test scripts/github-release.test.mjs
+        run: node --test scripts/github-release.test.mjs scripts/nix-pin.test.mjs
 
   federation-tests:
     name: Federation Tests
