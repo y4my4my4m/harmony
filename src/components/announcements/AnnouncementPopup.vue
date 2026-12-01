@@ -35,13 +35,13 @@
               <h3 class="announcement-title">{{ announcement.title }}</h3>
               <span v-if="announcement.is_pinned" class="pin-badge">{{ $t('a11y.announcements.pinned') }}</span>
             </div>
-            <div class="announcement-content" v-html="sanitizeContent(announcement.content)"></div>
             <img
               v-if="announcement.image_url"
               :src="announcement.image_url"
               class="announcement-image"
               alt=""
             />
+            <div class="announcement-content" v-html="sanitizeContent(announcement.content)"></div>
             <div class="card-footer">
               <span class="announcement-date">{{ formatDate(announcement.created_at) }}</span>
               <span v-if="announcement.author_id || announcement.author_display_name" class="announcement-author">

@@ -102,6 +102,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Naming a Matrix room no longer reserves it: the bridge that joins and binds it has it.
 - **The app icon has a transparent background on Linux and in the macOS menu bar.** The launcher,
   window and tray icon were the mascot on a white square. (#223, ZaneH)
+- **An announcement's image shows above its text**, under the title, in the pop-up and in
+  **Settings** → **Announcements**. It was below the text.
 
 ### Fixed
 

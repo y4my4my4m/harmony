@@ -93,11 +93,6 @@
           </div>
         </div>
 
-        <div
-          class="announcement-content"
-          v-html="sanitizeContent(announcement.content)"
-        ></div>
-
         <img
           v-if="announcement.image_url"
           :src="announcement.image_url"
@@ -105,6 +100,11 @@
           alt=""
           loading="lazy"
         />
+
+        <div
+          class="announcement-content"
+          v-html="sanitizeContent(announcement.content)"
+        ></div>
 
         <div class="card-footer">
           <span class="meta-date" :title="absoluteDate(announcement.created_at)">
