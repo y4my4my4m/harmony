@@ -507,7 +507,10 @@ Authelia (4.39 and later) do. The sign-in service reads only one of the two:
 
 Without `--id-token`, `add-provider` stores the provider with the endpoints
 of its discovery document; a document without `userinfo_endpoint` gives an
-ID token provider. Harmony 1.9.1 to 1.9.7 added every `--issuer` provider as
+ID token provider. So does Amazon Cognito
+(`https://cognito-idp.REGION.amazonaws.com/POOL`): its userinfo sends
+`email_verified` as text, which the sign-in service cannot read, and its ID
+token carries the address. `--userinfo` is refused for it. Harmony 1.9.1 to 1.9.7 added every `--issuer` provider as
 an ID token one, and they stay that way while they work. `harmony auth
 providers` shows each one under **ADDRESS FROM**.
 
@@ -666,6 +669,7 @@ UPDATE public.instance_config
 | The provider's page says the redirect URI is invalid | The redirect URI registered with the provider differs | Register `https://db.chat.example.com/auth/v1/callback` exactly |
 | Back on Harmony: `failed to verify ID token`, with `unsupported` algorithm | An ID token provider signs with HS256 | `harmony auth add-provider ID --userinfo`, or give the client an RSA, EC or Ed25519 signing key (Authentik: **Signing Key**) |
 | Back on Harmony: `Error getting user email from external provider`, and `harmony auth providers` says `ID token` | The provider keeps the address for userinfo (Better Auth, Authelia 4.39+) | `harmony auth add-provider ID --userinfo` |
+| Back on Harmony: `Error getting user profile from external provider`, and `harmony logs auth` says `cannot unmarshal string into Go struct field Claims.email_verified` | The provider's userinfo sends `email_verified` as text, as Amazon Cognito does | `harmony auth add-provider ID --issuer URL --id-token` (Cognito needs no `--id-token`); it asks for the client secret |
 | Back on Harmony: `Error getting user email from external provider`, from a userinfo provider | No address from the provider | Grant the `email` scope or map an email claim; or re-add with `--email-optional` |
 | Back on Harmony: `Unverified email with custom:ID` | The provider sent `email_verified: false` and the instance confirms addresses by email | The person confirms through the email they received, or the provider marks addresses verified |
 | Back on Harmony: `This instance is not taking new accounts.` or `This instance takes new accounts by invitation only.` | Registration is `closed` or `invite`, and the provider follows it | `harmony auth sign-up ID --open` or `--domains`, or invite the person first |

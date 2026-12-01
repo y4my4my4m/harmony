@@ -256,8 +256,9 @@ exec)
 		# $state/reads: what the auth service ends up with; else what the options ask.
 		reads="$(cat "$state/reads" 2>/dev/null || { [ "$claims" = id_token ] && echo id_token || echo userinfo; })"
 		nou="$(cat "$state/no_userinfo" 2>/dev/null || echo false)"
+		cog="$(cat "$state/cognito" 2>/dev/null || echo false)"
 		if grep -qxF "$id" "$state/providers"; then c=false; else c=true; echo "$id" >> "$state/providers"; fi
-		echo "{\"ok\":true,\"id\":\"$id\",\"name\":\"Authentik\",\"reads\":\"$reads\",\"replaced\":false,\"noUserinfo\":$nou,\"created\":$c}" ;;
+		echo "{\"ok\":true,\"id\":\"$id\",\"name\":\"Authentik\",\"reads\":\"$reads\",\"replaced\":false,\"noUserinfo\":$nou,\"cognito\":$cog,\"created\":$c}" ;;
 	*'const known = (await gotrueProviders()).some'*)
 		printf 'remove %s auth=%s\n' "$id" "$running" >> "$state/events"
 		if grep -qxF "$id" "$state/providers"; then
@@ -389,6 +390,12 @@ describe('harmony auth and account linking', () => {
     writeFileSync(join(state, 'no_userinfo'), 'true')
     r = add()
     expect(r.stdout).toContain('The discovery document names no userinfo endpoint')
+    expect(r.stdout).not.toContain('add-provider authentik --userinfo')
+
+    writeFileSync(join(state, 'no_userinfo'), 'false')
+    writeFileSync(join(state, 'cognito'), 'true')
+    r = add()
+    expect(r.stdout).toContain("Amazon Cognito's userinfo sends email_verified as text")
     expect(r.stdout).not.toContain('add-provider authentik --userinfo')
   })
 

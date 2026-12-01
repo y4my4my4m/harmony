@@ -27,7 +27,8 @@
 # takes E2E_PORT + 1000 to + 1012), on a network of 198.18.0.0/15 (E2E_IDP_SUBNET, default one
 # /24 per E2E_PORT modulo 512). Its config, CA and certificate are generated into e2e/idp/.
 # e2e/idp-userinfo.mjs, a provider that sends the address from userinfo only, shares dex's
-# network namespace and certificate on E2E_IDP_USERINFO_PORT, default E2E_IDP_PORT + 1.
+# network namespace and certificate on E2E_IDP_USERINFO_PORT, default E2E_IDP_PORT + 1. It also
+# answers as Amazon Cognito under IDP_COGNITO_HOST, a name only the stack network resolves.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -51,6 +52,8 @@ IDP_HOST="idp.e2e.test"
 IDP_ISSUER="https://$IDP_HOST:$IDP_PORT/dex"
 IDP_USERINFO_PORT="${E2E_IDP_USERINFO_PORT:-$((IDP_PORT + 1))}"
 IDP_USERINFO_ISSUER="https://$IDP_HOST:$IDP_USERINFO_PORT/api/auth"
+IDP_COGNITO_HOST="cognito-idp.e2e-test-1.amazonaws.com"
+IDP_COGNITO_ISSUER="https://$IDP_COGNITO_HOST:$IDP_USERINFO_PORT/e2e-test-1_Pool"
 
 # Throwaway values; the database publishes no port.
 DB_PASSWORD="e2e-local-postgres"
@@ -65,6 +68,7 @@ IDP_LINK_EMAIL="oidc-link@e2e.harmony.local"
 IDP_APART_EMAIL="oidc-apart@e2e.harmony.local"
 IDP_USERINFO_NEW_EMAIL="userinfo-new@e2e.harmony.local"
 IDP_USERINFO_SWITCH_EMAIL="userinfo-switch@e2e.harmony.local"
+IDP_COGNITO_EMAIL="cognito-new@e2e.harmony.local"
 
 log()  { printf '\033[36m==>\033[0m %s\n' "$*"; }
 ok()   { printf '\033[32mok \033[0m %s\n' "$*"; }
@@ -136,6 +140,9 @@ E2E_IDP_USERINFO_PORT=$IDP_USERINFO_PORT
 E2E_IDP_USERINFO_ISSUER=$IDP_USERINFO_ISSUER
 E2E_IDP_USERINFO_NEW_EMAIL=$IDP_USERINFO_NEW_EMAIL
 E2E_IDP_USERINFO_SWITCH_EMAIL=$IDP_USERINFO_SWITCH_EMAIL
+E2E_IDP_COGNITO_HOST=$IDP_COGNITO_HOST
+E2E_IDP_COGNITO_ISSUER=$IDP_COGNITO_ISSUER
+E2E_IDP_COGNITO_EMAIL=$IDP_COGNITO_EMAIL
 
 # GoTrue runs as this user and watches E2E_AUTH_CONFIG_DIR, where the writer leaves 0600 files.
 E2E_UID=$(id -u)
@@ -146,8 +153,8 @@ EOF
   ok "wrote e2e/stack.env"
 }
 
-# dex config, a throwaway CA and the certificate for IDP_HOST. dex runs as uid 1001, so
-# the key is world-readable.
+# dex config, a throwaway CA and the certificate for IDP_HOST and IDP_COGNITO_HOST. dex
+# runs as uid 1001, so the key is world-readable.
 write_idp() {
   rm -rf "$IDP_DIR"
   mkdir -p "$IDP_DIR"
@@ -157,7 +164,7 @@ write_idp() {
   openssl req -newkey rsa:2048 -nodes -subj "/CN=$IDP_HOST" \
     -keyout "$IDP_DIR/idp.key" -out "$IDP_DIR/idp.csr" >/dev/null 2>&1 ||
     die "openssl could not create the IdP key"
-  printf 'subjectAltName=DNS:%s\nextendedKeyUsage=serverAuth\n' "$IDP_HOST" >"$IDP_DIR/idp.ext"
+  printf 'subjectAltName=DNS:%s,DNS:%s\nextendedKeyUsage=serverAuth\n' "$IDP_HOST" "$IDP_COGNITO_HOST" >"$IDP_DIR/idp.ext"
   openssl x509 -req -in "$IDP_DIR/idp.csr" -CA "$IDP_DIR/ca.pem" -CAkey "$IDP_DIR/ca.key" \
     -CAcreateserial -days 2 -extfile "$IDP_DIR/idp.ext" -out "$IDP_DIR/idp.pem" >/dev/null 2>&1 ||
     die "openssl could not sign the IdP certificate"

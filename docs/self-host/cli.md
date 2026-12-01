@@ -561,7 +561,7 @@ endpoints: the auth service reads each person from userinfo
 | `--name N` | Button text: **Continue with N**. Required for a new provider |
 | `--issuer URL` | OIDC: the issuer, exactly as the provider's discovery document states it. Endpoints come from `URL/.well-known/openid-configuration` |
 | `--discovery-url URL` | OIDC: the discovery document lives elsewhere |
-| `--id-token` | With `--issuer`: the auth service reads the person from the ID token instead of userinfo |
+| `--id-token` | With `--issuer`: the auth service reads the person from the ID token instead of userinfo. Amazon Cognito issuers need no option: their userinfo cannot be read, so they always read the ID token, and `--userinfo` is refused |
 | `--userinfo` | Switches a provider that reads the ID token to userinfo; needs the client secret |
 | `--authorize-url`, `--token-url`, `--userinfo-url` | OAuth 2.0 without discovery: all three for a new provider |
 | `--client-id C` | Client ID the provider issued. Required for a new provider |

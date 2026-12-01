@@ -63,6 +63,10 @@
 # and creates it again under the same identifier (GoTrue cannot change a type in place),
 # which needs the client secret, and restores the old one when the new one is refused.
 #
+# Amazon Cognito's userinfo sends email_verified as a string, which GoTrue cannot decode
+# (provider.Claims.EmailVerified is a bool), and its ID token carries the address: a
+# Cognito issuer always takes the OIDC type, and --userinfo is refused for it.
+#
 # A new provider is kept apart: PROVIDER_LINKING_DOMAINS in supabase/.env gains
 # custom:ID=custom:ID (linking.sh), so its first sign-in never joins an existing
 # account by address. GoTrue reads that value at start: a change recreates the auth
@@ -84,7 +88,7 @@ set -euo pipefail
 # shellcheck source=lib.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
 
-usage() { sed -n '2,71p' "${BASH_SOURCE[0]}"; }
+usage() { sed -n '2,75p' "${BASH_SOURCE[0]}"; }
 
 # Node program run in federation-server. PARAMS is a JSON object whose values
 # are base64, so any byte of a password survives the trip.
@@ -348,6 +352,16 @@ async function discover(issuer, discoveryUrl) {
   return doc;
 }
 
+// Amazon Cognito user pool issuers, original and updated (federation endpoints, Cognito
+// developer guide).
+function isCognito(issuer) {
+  try {
+    return /^(issuer-)?cognito-idp\.[a-z0-9-]+\.amazonaws\.com$/.test(new URL(issuer).hostname);
+  } catch {
+    return false;
+  }
+}
+
 const READS = { oidc: "ID token", oauth2: "userinfo" };
 const FROM = { oidc: "from the ID token", oauth2: "from userinfo" };
 '
@@ -380,6 +394,7 @@ const existing = (await gotrueProviders()).find((p) => p.identifier === id);
 let type = "";
 let fromIssuer = false;
 let noUserinfo = false;
+let cognito = false;
 if (source === "endpoints") {
   type = "oauth2";
   if (arg("authorize_url")) body.authorization_url = arg("authorize_url");
@@ -395,8 +410,12 @@ if (source === "endpoints") {
   if (!issuer && claims === "id_token" && existing?.provider_type === "oauth2") {
     fail(`${id} reads userinfo and keeps no issuer: give --issuer with --id-token`);
   }
+  cognito = isCognito(issuer || existing?.issuer);
+  if (cognito && claims === "userinfo") {
+    fail("the userinfo of Amazon Cognito sends email_verified as text, which the auth service cannot read: leave --userinfo out");
+  }
   if (issuer) {
-    const reads = claims || (existing?.provider_type === "oidc" ? "id_token" : "userinfo");
+    const reads = claims || (cognito || existing?.provider_type === "oidc" ? "id_token" : "userinfo");
     if (reads === "userinfo") {
       const doc = await discover(issuer, discoveryUrl);
       if (doc.userinfo_endpoint) {
@@ -479,7 +498,7 @@ const icon = arg("icon_set") === "1" ? arg("icon") : before?.icon || "";
 const entry = icon ? { id, name: provider.name, icon } : { id, name: provider.name };
 await saveShown(before ? shown.map((s) => (s.id === id ? entry : s)) : [...shown, entry]);
 out({ ok: true, id, name: provider.name, reads: provider.provider_type === "oidc" ? "id_token" : "userinfo",
-      replaced: !!existing && existing.provider_type !== provider.provider_type, noUserinfo, created: !existing });
+      replaced: !!existing && existing.provider_type !== provider.provider_type, noUserinfo, cognito, created: !existing });
 '
 
 NODE_PROVIDER_EXISTS='
@@ -927,19 +946,21 @@ auth_add_provider() {
 	else
 		ok "Sign-in provider $id ($(json_field "$res" name)) updated"
 	fi
-	say_reads "$id" "$(json_field "$res" reads)" "$claims" "$(json_field "$res" noUserinfo)"
+	say_reads "$id" "$(json_field "$res" reads)" "$claims" "$(json_field "$res" noUserinfo)" "$(json_field "$res" cognito)"
 	say_linking "$id" "$want"
 	show_callback
 }
 
-# say_reads ID READS CLAIMS NO_USERINFO: where the provider's address and name come from.
+# say_reads ID READS CLAIMS NO_USERINFO COGNITO: where the provider's address and name come from.
 say_reads() {
 	if [[ "$2" == userinfo ]]; then
 		ok "Address and name: from the provider's userinfo endpoint"
 		return
 	fi
 	ok "Address and name: from the ID token"
-	if [[ "$4" == true ]]; then
+	if [[ "$5" == true ]]; then
+		info "Amazon Cognito's userinfo sends email_verified as text, which the auth service cannot read"
+	elif [[ "$4" == true ]]; then
 		info "The discovery document names no userinfo endpoint"
 	elif [[ -z "$3" ]]; then
 		info "A provider that sends the address from userinfo only ends sign-ins with 'Error getting user email from external provider': harmony auth add-provider ${1#custom:} --userinfo"

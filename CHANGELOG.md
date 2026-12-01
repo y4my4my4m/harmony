@@ -171,6 +171,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   tab, the "All the changes" link of a release announcement included. The rule covers every outside
   link that names no window of its own; in the desktop and mobile apps such a link opens in the
   default browser.
+- **Sign-in through Amazon Cognito.** A Cognito provider added on 1.9.8 with
+  `harmony auth add-provider --issuer` ended every sign-in with "Error getting user profile from
+  external provider": Cognito's userinfo sends `email_verified` as text, which the sign-in service
+  cannot read. `add-provider` now has it read Cognito's ID token. A Cognito provider added on 1.9.8 is
+  repaired by the same `add-provider --issuer` command, which asks for the client secret again;
+  those added before work as they are. For another provider that does the same, `--id-token`.
 
 ## [1.9.8] - 2026-11-25
 
