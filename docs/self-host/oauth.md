@@ -313,7 +313,8 @@ both; the admin panel lists them but cannot change them.
   (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`) or link-local address.
   It checks when you add the provider and again at sign-in. A provider on
   the same machine or LAN needs a DNS name that resolves to a public address
-  from inside the `auth` container.
+  from inside the `auth` container; see
+  [A provider on the same machine or LAN](#a-provider-on-the-same-machine-or-lan).
 - **A userinfo endpoint** that answers with `sub` and `email`. OIDC
   providers have one; see [ID token or userinfo](#id-token-or-userinfo).
 - **An email address**, unless you add the provider with `--email-optional`.
@@ -396,9 +397,76 @@ Authentik's `email` scope sends `email_verified`; see
 [First sign-in and existing accounts](#first-sign-in-and-existing-accounts)
 for when it matters.
 
+### Dex
+
+Dex keeps its clients in its own configuration. Add Harmony under
+`staticClients`, with the redirect URI from
+[step 1](#1-register-harmony-with-the-provider):
+
+```yaml
+staticClients:
+- id: harmony
+  name: Harmony
+  secret: <a long random string>
+  redirectURIs:
+  - https://db.chat.example.com/auth/v1/callback
+```
+
+```bash
+harmony auth add-provider dex --name Dex \
+  --issuer https://sso.example.com/dex \
+  --client-id harmony
+```
+
+The issuer is the address Dex is served at, path included, without a
+trailing slash. With the LDAP connector, Dex's `email` scope sends
+`email_verified: true`; see
+[First sign-in and existing accounts](#first-sign-in-and-existing-accounts)
+for when it matters.
+
+**YunoHost's `dex` app** registers the client when it is installed:
+
+```bash
+yunohost app install dex -a "domain=sso.example.com&path=/dex&oidc_name=harmony&oidc_secret=<a long random string>&oidc_callback=db.chat.example.com/auth/v1/callback"
+```
+
+`oidc_callback` is the redirect URI without `https://`; the app adds the
+scheme. The issuer is then `https://sso.example.com/dex`. That app sends a
+name and an address, no `preferred_username` and no picture: the username of
+a first sign-in is the part of the address before `@`, and the display name
+is the directory's name. Checked with Dex 2.46.1 as packaged by YunoHost.
+
+### A provider on the same machine or LAN
+
+A provider that shares the server or its network often has a name that is
+public from outside and resolves to a LAN address from inside the `auth`
+container. The sign-in service then refuses it with
+`URL cannot resolve to private network addresses`. Give the `auth` container
+the provider's public address in `self-host/docker-compose.override.yml`:
+
+```yaml
+services:
+  auth:
+    extra_hosts:
+      - "sso.example.com:203.0.113.10"
+```
+
+```bash
+cd self-host && docker compose up -d auth
+```
+
+Docker Compose reads that file with `docker-compose.yml` on every command,
+`harmony update` included, so the entry stays when the container is made
+again. A line added to a running container's `/etc/hosts` does not. An
+install whose `self-host/.env` sets `COMPOSE_FILE` (`HARMONY_BUILD=1`) lists
+its files there: add `docker-compose.override.yml` to that list.
+
+The public address has to answer from the server itself. On a home network
+that needs NAT loopback (hairpin NAT) on the router.
+
 ### Any other OIDC provider
 
-Keycloak, Zitadel, Better Auth's OAuth provider, Dex, Kanidm and the like
+Keycloak, Zitadel, Better Auth's OAuth provider, Kanidm and the like
 work the same way. The issuer is the `issuer` value of the provider's
 discovery document; check it before adding:
 
@@ -588,7 +656,7 @@ UPDATE public.instance_config
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| `URL cannot resolve to private network addresses` or `URL cannot point to localhost or loopback addresses` | The provider's host resolves to a LAN, loopback or link-local address from the `auth` container | Use a DNS name that resolves to a public address |
+| `URL cannot resolve to private network addresses` or `URL cannot point to localhost or loopback addresses` | The provider's host resolves to a LAN, loopback or link-local address from the `auth` container | Use a DNS name that resolves to a public address, or give the container that address: [A provider on the same machine or LAN](#a-provider-on-the-same-machine-or-lan) |
 | `oidc: issuer mismatch, expected A got B` | `--issuer` differs from the discovery document's `issuer`, often by a trailing `/` | Pass B exactly |
 | `the discovery document of ISSUER names no userinfo_endpoint` | `--userinfo` for a provider without userinfo | Use `--id-token` |
 | `switching custom:ID to read from userinfo makes it again and needs the client secret` | `--userinfo` or `--id-token` changes what the provider reads | Give the secret (prompt, `--client-secret-file` or `HARMONY_OAUTH_CLIENT_SECRET`) |

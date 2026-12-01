@@ -93,6 +93,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   Role, `@everyone` and `@here` mentions add no one. (#203, ROODAY)
 - **Search in View all threads finds any thread of the channel by name**, also one older than the
   50 most recently active threads the list opens with.
+- **Docs: sign-in through Dex, and a provider on the same machine or LAN.**
+  [OAuth sign-in](docs/self-host/oauth.md) gains a Dex section, with the YunoHost `dex` app, and
+  the compose override that gives the sign-in service a provider's public address when its name
+  resolves to a LAN address on the server. (#179, doesnm)
 
 ### Changed
 
