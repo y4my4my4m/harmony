@@ -12,18 +12,26 @@ Report security issues through the process in SECURITY.md, not here.
 
 ## Open defects
 
-### L21 - A DM participant can appear in a call as someone else
+### L21 - Apps before 1.9.9 can show a DM participant in a call as someone else
 
-Who is in a direct-message call comes from Realtime presence on `dm-call:<conversation>`, and
-Realtime lets a client choose its own presence key. A participant of the conversation can therefore
-show another participant as joined. Presence decides nothing else: rings stop only on answers the
-database names (`send_signal`), and call signals carry a database-set sender. Only participants of
-that conversation can do this.
+Since 1.9.9 the server records who is in a direct-message call: `dm_call_participants`, written only
+by `join_dm_call`, `heartbeat_dm_call` and `leave_dm_call` as the caller's own profile, swept 60 s
+after a member's last heartbeat, with each change broadcast as `call-membership` on
+`dm-call:<conversation>`. 1.9.9 clients read nothing else. Apps before 1.9.9 still read membership
+from Realtime presence on that channel, whose key the client chooses, and 1.9.9 clients still track
+presence there for them, so `can_track_on_topic` still admits `dm-call:`. To such an app, a
+participant of the conversation can therefore appear as another participant in the call. Presence
+decides nothing else: rings stop only on answers the database names (`send_signal`), call signals
+carry a database-set sender, and only participants of that conversation can do this.
 
-The fix replaces presence with membership the server records: a participants table, join, heartbeat
-and leave RPCs, a sweep for crashed clients, and a trigger that broadcasts changes. About two to three
-days, with slower crash detection (about a minute instead of seconds) as its cost. Planned for 1.9.9
-(`ROADMAP.md`, Next).
+1.9.9 clients count a member without a row only when the database named it as a ring's caller or
+an answer's sender, and only while its presence key stays (or 30 s after that ring or answer until
+it shows), so an older app's member is listed. A participant tracking presence under such a member's
+key keeps it listed after it has gone, until its leave signal; it cannot list anyone the database
+never named.
+
+Presence tracking on `dm-call:` is dropped in the release after 1.9.9, and `can_track_on_topic`
+stops admitting it (`ROADMAP.md`, Next).
 
 ---
 

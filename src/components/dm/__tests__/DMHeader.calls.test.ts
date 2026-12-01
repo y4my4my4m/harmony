@@ -4,7 +4,7 @@
  * answer that lands while the caller's own join is in flight. A busy answer
  * ends a direct call. A refused call never asks to switch calls or leaves the
  * caller's current channel. As a receiver, a caller's ring timeout shows
- * nothing. Join does not join a call nobody is present in any more.
+ * nothing. Join does not join a call nobody is in any more.
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
@@ -38,8 +38,11 @@ const rt = vi.hoisted(() => {
   for (const m of ['select', 'eq', 'is', 'in', 'upsert', 'update', 'insert']) query[m] = () => query
   query.maybeSingle = async () => ({ data: null, error: null })
   query.single = async () => ({ data: null, error: null })
+  // dm_call_participants rows the call channel reads once subscribed.
+  const rows: any[] = []
+  const members = { select: () => ({ eq: async () => ({ data: [...rows], error: null }) }) }
   const rpcResult = async (name: string) => ({ data: name === 'start_dm_call_message' ? 'msg-1' : 1, error: null })
-  return { channels, make, query, rpcResult, rpc: vi.fn(rpcResult) }
+  return { channels, make, query, rows, members, rpcResult, rpc: vi.fn(rpcResult) }
 })
 
 vi.mock('@/stores/playTogether', () => ({
@@ -53,7 +56,7 @@ vi.mock('@/supabase', () => ({
   supabase: {
     channel: (topic: string) => rt.make(topic),
     rpc: rt.rpc,
-    from: () => rt.query,
+    from: (table: string) => (table === 'dm_call_participants' ? rt.members : rt.query),
   },
 }))
 
@@ -193,6 +196,7 @@ const mountHeader = () => {
 beforeEach(() => {
   dmCallSignaling.cleanup()
   rt.channels.length = 0
+  rt.rows.length = 0
   rt.rpc.mockReset().mockImplementation(rt.rpcResult)
   playAudio.mockClear()
   Object.values(toast).forEach((fn) => fn.mockClear())
@@ -547,19 +551,19 @@ describe('DMHeader outgoing call', () => {
 })
 
 describe('DMHeader Join', () => {
-  const present = () => [{ callType: 'voice', joinedAt: new Date().toISOString(), isCaller: true, systemMessageId: null }]
+  const member = (profileId: string) => ({
+    profile_id: profileId, call_type: 'voice', is_caller: true, system_message_id: null, joined_at: new Date().toISOString(),
+  })
 
   it('Join on a call everyone has left does not join, says the call ended and goes', async () => {
+    rt.rows.push(member('them'))
     const header = mountHeader()
     await settle()
     const channel = rt.channels.find((c) => c.topic === `dm-call:${CONV}`)
-    channel.presenceState.mockReturnValue({ them: present() })
-    channel.handlers['presence:sync']()
-    await settle()
     expect(header.find('.join-call-btn').exists()).toBe(true)
 
-    channel.presenceState.mockReturnValue({})
-    channel.handlers['presence:sync']()
+    rt.rows.length = 0
+    channel.handlers['broadcast:call-membership']({ payload: { type: 'left', conversationId: CONV, profileId: 'them', reason: 'timeout' } })
     await header.find('.join-call-btn').trigger('click')
     await settle()
 

@@ -79,6 +79,10 @@ export const CAPABILITIES = [
   // get_activity_sessions and get_activity_session, POST /activities/remote/ticket and
   // /activities/remote/start (20261130100001). /instance-info's federatedActivities is the switch.
   'federated-activities',
+  // Direct-message call membership recorded by the database: dm_call_participants, join_dm_call,
+  // heartbeat_dm_call, leave_dm_call and the call-membership broadcast on dm-call:<conversation>
+  // (20261201100001). An app on an older instance reads membership from presence.
+  'dm-call-membership',
 ] as const;
 
 export type Capability = (typeof CAPABILITIES)[number];

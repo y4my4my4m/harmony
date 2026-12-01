@@ -1,7 +1,8 @@
 /**
  * CallJoinButton.vue, the Join of a "started a call" message. It is offered
  * while the message's call is tracked and joins through useDMCallJoin: a call
- * whose presence is gone is not joined, reads "Call ended" and loses its Join.
+ * whose members are gone (dm_call_participants) is not joined, reads "Call ended"
+ * and loses its Join.
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
@@ -32,11 +33,14 @@ const rt = vi.hoisted(() => {
     channels.push(channel)
     return channel
   }
-  return { channels, make, rpc: vi.fn(async () => ({ data: null, error: null })) }
+  // dm_call_participants rows the call channel reads once subscribed.
+  const rows: any[] = []
+  const from = vi.fn(() => ({ select: () => ({ eq: async () => ({ data: [...rows], error: null }) }) }))
+  return { channels, make, rows, from, rpc: vi.fn(async () => ({ data: null, error: null })) }
 })
 
 vi.mock('@/supabase', () => ({
-  supabase: { channel: (topic: string) => rt.make(topic), rpc: rt.rpc },
+  supabase: { channel: (topic: string) => rt.make(topic), rpc: rt.rpc, from: rt.from },
 }))
 vi.mock('@/services/AuthContextService', () => ({
   authContextService: { getCurrentProfileId: async () => 'me' },
@@ -71,7 +75,9 @@ import { dmCallSignaling } from '@/services/DMCallSignaling'
 const settle = async () => {
   for (let i = 0; i < 8; i++) await new Promise((r) => setTimeout(r, 0))
 }
-const present = () => [{ callType: 'voice', joinedAt: new Date().toISOString(), isCaller: true, systemMessageId: 'msg-1' }]
+const member = (profileId: string) => ({
+  profile_id: profileId, call_type: 'voice', is_caller: true, system_message_id: 'msg-1', joined_at: new Date().toISOString(),
+})
 const callChannel = () => rt.channels.find((c) => c.topic === `dm-call:${CONV}`)
 // A join sent either way: send_signal (signal-relay) or the client broadcast an older instance takes.
 const joins = (channel: any) => [
@@ -95,6 +101,7 @@ const mountButton = (messageId = 'msg-1') => {
 beforeEach(() => {
   dmCallSignaling.cleanup()
   rt.channels.length = 0
+  rt.rows.length = 0
   rt.rpc.mockClear()
   Object.values(toast).forEach((fn) => fn.mockClear())
   listener.dismissIncomingCall.mockClear()
@@ -121,16 +128,17 @@ describe('call message Join', () => {
     expect(mountButton('msg-0').find('.call-join-btn').exists()).toBe(false)
   })
 
-  it('Join on a call nobody is present in any more does not join, says the call ended and goes', async () => {
+  it('Join on a call nobody is in any more does not join, says the call ended and goes', async () => {
     answeredCall()
     const w = mountButton()
+    // Answered over 30 s ago; one read of the call's members holds nobody.
+    const now = Date.now()
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now + 31000)
     await w.find('.call-join-btn').trigger('click')
     await settle()
-
-    // One presence check on the call topic, which shows nobody.
+    clock.mockRestore()
     const channel = callChannel()
-    channel.handlers['presence:sync']()
-    await settle()
+    expect(rt.from).toHaveBeenCalledWith('dm_call_participants')
 
     expect(voice.joinVoiceChannel).not.toHaveBeenCalled()
     expect(joins(channel)).toEqual([])
@@ -142,14 +150,11 @@ describe('call message Join', () => {
 
   it('Join on a live call joins through the shared join', async () => {
     answeredCall()
+    rt.rows.push(member('them'))
     const w = mountButton()
     await w.find('.call-join-btn').trigger('click')
     await settle()
-
     const channel = callChannel()
-    channel.presenceState.mockReturnValue({ them: present() })
-    channel.handlers['presence:sync']()
-    await settle()
 
     expect(listener.dismissIncomingCall).toHaveBeenCalledWith(CONV)
     expect(callSwitch.leaveCurrentCallFor).toHaveBeenCalledWith(`dm-${CONV}`)

@@ -315,6 +315,12 @@ test.beforeAll(async () => {
   if (parts.error) throw new Error(`participants: ${parts.error.message}`)
 })
 
+// A context closed mid-call sends no leave (no pagehide): its DM call row stays until the sweep
+// finds it unseen for 60 s, and the next test would find that call live.
+test.afterEach(async () => {
+  if (conversation) await sql(`DELETE FROM public.dm_call_participants WHERE conversation_id = '${conversation}'`)
+})
+
 test.afterAll(async () => {
   if (iceSnapshot.length) await admin.from('instance_config').upsert(iceSnapshot, { onConflict: 'config_key' })
   if (conversation) await admin.from('conversations').delete().eq('id', conversation)

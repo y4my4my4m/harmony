@@ -38,8 +38,8 @@ import { userStorage } from '@/utils/userScopedStorage';
 import { grantsFromRolePermissions, type VoiceGrants } from '@/services/voice/voiceGrants';
 import { useVoiceModerationStore } from './voiceModeration';
 
-// Upper bound, ms, on waiting for DM call presence before the call counts as connected.
-const DM_PRESENCE_WAIT_MS = 5000;
+// Upper bound, ms, on waiting for DM call membership before the call counts as connected.
+const DM_MEMBERSHIP_WAIT_MS = 5000;
 
 let voiceSessionHeartbeat: ReturnType<typeof setInterval> | null = null;
 const VOICE_SESSION_HEARTBEAT_MS = 2000;
@@ -663,9 +663,9 @@ export const useUnifiedVoiceChannelStore = defineStore('unifiedVoiceChannel', {
           || conv?.other_user?.username
           || 'DM Call';
 
-        // Realtime presence announces membership for local calls only;
-        // federated participants live on another instance. Presence expires
-        // with the socket, so a refresh or crash leaves no ghost call.
+        // Membership is recorded for local calls only; federated participants
+        // live on another instance. A closing page leaves it, and the database
+        // sweeps a crashed client's row 60 s after its last heartbeat.
         if (!federatedMatch) {
           try {
             const { authContextService } = await import('@/services/AuthContextService');
@@ -673,18 +673,18 @@ export const useUnifiedVoiceChannelStore = defineStore('unifiedVoiceChannel', {
             if (profileId) {
               const activeCall = dmCallSignaling.getActiveCall(conversationId);
               // Bounded: an unreachable realtime service would otherwise hold a connected
-              // call in "connecting". Tracking carries on in the background.
+              // call in "connecting". The announcement carries on in the background.
               await Promise.race([
-                dmCallSignaling.trackCallPresence(conversationId, {
+                dmCallSignaling.announceInCall(conversationId, {
                   callType: activeCall?.callType ?? 'voice',
                   isCaller: activeCall?.callerId === profileId,
                   systemMessageId: activeCall?.systemMessageId ?? null,
                 }),
-                new Promise<void>((resolve) => setTimeout(resolve, DM_PRESENCE_WAIT_MS)),
+                new Promise<void>((resolve) => setTimeout(resolve, DM_MEMBERSHIP_WAIT_MS)),
               ]);
             }
           } catch (e) {
-            debug.warn('Failed to track DM call presence:', e);
+            debug.warn('Failed to announce DM call membership:', e);
           }
         }
       } else {

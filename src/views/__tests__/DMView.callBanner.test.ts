@@ -1,7 +1,7 @@
 /**
  * DMView.vue call banner. Join is the conversation list's join: a call nobody
- * is present in any more is not joined, reads "Call ended" and the banner
- * goes; a live call is joined through useDMCallJoin.
+ * is in any more is not joined, reads "Call ended" and the banner goes; a live
+ * call is joined through useDMCallJoin.
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
@@ -32,7 +32,10 @@ const rt = vi.hoisted(() => {
     channels.push(channel)
     return channel
   }
-  return { channels, make, rpc: vi.fn(async () => ({ data: null, error: null })) }
+  // dm_call_participants rows the call channel reads once subscribed.
+  const rows: any[] = []
+  const from = () => ({ select: () => ({ eq: async () => ({ data: [...rows], error: null }) }) })
+  return { channels, make, rows, from, rpc: vi.fn(async () => ({ data: null, error: null })) }
 })
 
 vi.mock('@/stores/playTogether', () => ({
@@ -43,7 +46,7 @@ vi.mock('@/stores/playTogether', () => ({
   }),
 }))
 vi.mock('@/supabase', () => ({
-  supabase: { channel: (topic: string) => rt.make(topic), rpc: rt.rpc },
+  supabase: { channel: (topic: string) => rt.make(topic), rpc: rt.rpc, from: rt.from },
 }))
 vi.mock('@/services/AuthContextService', () => ({
   authContextService: { getCurrentProfileId: async () => 'me' },
@@ -143,19 +146,19 @@ import { dmCallSignaling } from '@/services/DMCallSignaling'
 const settle = async () => {
   for (let i = 0; i < 8; i++) await new Promise((r) => setTimeout(r, 0))
 }
-const present = () => [{ callType: 'voice', joinedAt: new Date().toISOString(), isCaller: true, systemMessageId: null }]
+const member = (profileId: string) => ({
+  profile_id: profileId, call_type: 'voice', is_caller: true, system_message_id: null, joined_at: new Date().toISOString(),
+})
 
 let wrapper: VueWrapper | null = null
 let offHeader: (() => void) | null = null
 
-// DMHeader holds the conversation's call channel; presence finds the call.
+// DMHeader holds the conversation's call channel; its members' rows find the call.
 const openCall = async () => {
+  rt.rows.push(member('them'))
   offHeader = dmCallSignaling.subscribeToConversation(CONV, () => {})
   await settle()
-  const channel = rt.channels.find((c) => c.topic === `dm-call:${CONV}`)
-  channel.presenceState.mockReturnValue({ them: present() })
-  channel.handlers['presence:sync']()
-  return channel
+  return rt.channels.find((c) => c.topic === `dm-call:${CONV}`)
 }
 
 const mountView = async () => {
@@ -167,6 +170,7 @@ const mountView = async () => {
 beforeEach(() => {
   dmCallSignaling.cleanup()
   rt.channels.length = 0
+  rt.rows.length = 0
   rt.rpc.mockClear()
   Object.values(toast).forEach((fn) => fn.mockClear())
   listener.dismissIncomingCall.mockClear()
@@ -191,9 +195,9 @@ describe('DMView call banner', () => {
     const w = await mountView()
     expect(w.find('.dm-call-banner').exists()).toBe(true)
 
-    // Presence emptied; the call awaits its empty-presence grace.
-    channel.presenceState.mockReturnValue({})
-    channel.handlers['presence:sync']()
+    // The last member left; the call awaits its empty-membership grace.
+    rt.rows.length = 0
+    channel.handlers['broadcast:call-membership']({ payload: { type: 'left', conversationId: CONV, profileId: 'them', reason: 'left' } })
     await nextTick()
     expect(w.find('.dm-call-banner').exists()).toBe(true)
 
@@ -205,6 +209,15 @@ describe('DMView call banner', () => {
     expect(callSwitch.leaveCurrentCallFor).not.toHaveBeenCalled()
     expect(toast.info).toHaveBeenCalledWith('Call ended')
     expect(w.find('.dm-call-banner').exists()).toBe(false)
+  })
+
+  it('an answer relayed to the conversation updates the count at once', async () => {
+    await openCall()
+    const w = await mountView()
+    expect(w.findAll('.call-banner-avatar')).toHaveLength(1)
+    dmCallSignaling.handleRemoteSignal({ type: 'join', callerId: 'other', callType: 'voice', timestamp: 1, conversationId: CONV })
+    await nextTick()
+    expect(w.findAll('.call-banner-avatar')).toHaveLength(2)
   })
 
   it('Join on a live call joins through the shared join', async () => {

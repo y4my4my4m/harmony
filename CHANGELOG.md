@@ -230,6 +230,15 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   like), what you typed next went nowhere until you clicked the message box again. Typing now goes
   on in the message box, as in Discord.
 
+### Security
+
+- **Who is in a direct-message call is what the server recorded.** A call listed its members from
+  what each app said about itself, so a member of the conversation could list another member as in
+  the call. The server now records each member who joins and leaves; an app that closes leaves at
+  once, and one that stops answering, such as a crashed one, is out within about a minute. A member
+  on an app older than 1.9.9 counts once the server has passed on their call or their answer, for
+  as long as their app stays connected; older apps list members their own way until they update.
+
 ## [1.9.8] - 2026-11-25
 
 ### Added

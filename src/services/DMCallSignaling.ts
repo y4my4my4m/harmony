@@ -1,27 +1,38 @@
 /**
  * DM Call Signaling Service
  *
- * Call membership derives from Supabase Realtime presence on the
- * per-conversation channel: participants track themselves while connected to
- * the call's voice room, so a refresh or crash drops them automatically and
- * every client converges on the same participant set. Broadcasts carry only
- * transient UX: ringing, accept, decline, cancel.
+ * Call membership is recorded by the database (20261201100001_dm_call_membership.sql): a client
+ * connected to the call's voice room holds a dm_call_participants row through join_dm_call,
+ * heartbeat_dm_call every HEARTBEAT_MS and leave_dm_call, and pg_cron deletes a row unseen for
+ * 60 s. Each row change is broadcast as call-membership on dm-call:{conversationId}; a client
+ * reads the rows when it opens that channel and applies the broadcasts from then on. Call
+ * signals carry only transient UX: ringing, accept, decline, cancel.
+ *
+ * Apps before 1.9.9 read membership from Realtime presence on the same channel, whose key the
+ * client chooses. This client tracks presence for them. It never adds a member from presence:
+ * on an instance with dm-call-membership, a member without a row counts only when the database
+ * named it as a ring's caller (ring_dm_call) or an answer's sender (send_signal), and only while
+ * its presence stays, or LEGACY_PRESENCE_WAIT_MS after that ring or answer until it shows; its
+ * row, once it has one, decides instead. On an instance without dm-call-membership, presence is
+ * all there is.
  *
  * Every topic is a private channel: dm-call:{conversationId} admits active
  * participants (can_subscribe_to_topic / can_send_to_topic). A ring goes to the
  * receiver's own dm-calls:{profileId} through the ring_dm_call RPC, which sets
  * callerId server-side; no client sends on another user's topic.
  *
- * Federated calls run over ActivityPub voice extensions and have no presence -
+ * Federated calls run over ActivityPub voice extensions and hold no membership here -
  * the remote party lives on another instance. The caller's LiveKit hosts the
  * room; the callee's token comes back from its own instance on accept.
  */
 
 import { ref } from 'vue'
 import { apiUrl } from '@/services/instanceConfig';
-import { supabase } from '@/supabase'
+import { SUPABASE_ANON_KEY, SUPABASE_URL, supabase } from '@/supabase'
 import type { PostgrestError, RealtimeChannel } from '@supabase/supabase-js'
 import { authContextService } from './AuthContextService'
+import { hasCapability } from './instanceCapabilities'
+import { currentMemberToken } from './realtimeMemberToken'
 import { debug } from '@/utils/debug'
 import { resolveHarmonyBaseUrl } from '@/utils/discordBridgeSetup'
 import { ChannelCloseBackoff } from '@/utils/realtimeRefusal'
@@ -76,7 +87,7 @@ export interface ActiveCall {
   callType: 'voice' | 'video'
   callerId: string
   receiverIds: string[] // who was called (for sending cancel/timeout notifications)
-  participants: string[] // user IDs currently in call (presence-derived)
+  participants: string[] // profile IDs currently in the call (membership-derived)
   allParticipants: string[] // everyone who ever joined (for the ended message)
   startedAt: Date
   ringing: boolean // still waiting for the first answer
@@ -90,12 +101,54 @@ export interface ActiveCall {
   roomName?: string
 }
 
-/** Presence payload tracked by each participant while connected to the call. */
+/**
+ * A member's call state: the presence payload each participant tracks while connected to the
+ * call (the shape apps before 1.9.9 read), and a dm_call_participants row as this client holds it.
+ */
 interface CallPresenceMeta {
   callType: 'voice' | 'video'
   joinedAt: string
   isCaller: boolean
   systemMessageId: string | null
+}
+
+/** call-membership broadcast on dm-call:{conversationId} (dm_call_participant_announce). */
+interface MembershipEvent {
+  type: 'joined' | 'updated' | 'left'
+  conversationId: string
+  profileId: string
+  callType?: 'voice' | 'video'
+  isCaller?: boolean
+  systemMessageId?: string
+  joinedAt?: string
+  reason?: 'left' | 'removed' | 'timeout'
+}
+
+interface ParticipantRow {
+  profile_id: string
+  call_type: 'voice' | 'video'
+  is_caller: boolean
+  system_message_id: string | null
+  joined_at: string
+}
+
+/** This client in a call: the meta it announces, its profile once resolved, and its join_dm_call in flight. */
+interface OwnMembership {
+  meta: CallPresenceMeta
+  profileId: string | null
+  joined: Promise<void> | null
+}
+
+interface CallMember {
+  id: string
+  meta: CallPresenceMeta | null
+}
+
+/** A member without a row, named by a database-relayed ring or answer (Date.now() ms). */
+interface LegacyMember {
+  since: number
+  present: boolean
+  expiry: number
 }
 
 export interface FederatedCallInfo {
@@ -126,19 +179,28 @@ class DMCallSignalingService {
   private channelSetup: Map<string, Promise<RealtimeChannel>> = new Map()
   private activeCalls: Map<string, ActiveCall> = new Map()
   private listeners: Map<string, Set<(signal: CallSignal) => void>> = new Map()
-  // Presence meta tracked per conversation; set while in the call.
-  private trackedPresence: Map<string, CallPresenceMeta> = new Map()
-  // Debounce for "presence empty -> call over" so a reconnect blip does not end a live call.
+  // This client's membership per conversation; set while in the call.
+  private ownMembership: Map<string, OwnMembership> = new Map()
+  private heartbeats: Map<string, number> = new Map()
+  // dm_call_participants rows of open channels, kept by call-membership broadcasts.
+  private recordedMembers: Map<string, Map<string, CallPresenceMeta>> = new Map()
+  // Broadcasts held while a channel's rows are read; applied after them, in order.
+  private membershipBuffers: Map<string, { channel: RealtimeChannel; events: MembershipEvent[] }> = new Map()
+  // Members of apps before 1.9.9, which record no row, per conversation.
+  private legacyMembers: Map<string, Map<string, LegacyMember>> = new Map()
+  // This client's profile, the presence key of its call channels.
+  private selfProfileId: string | null = null
+  // Debounce for "membership empty -> call over" so a rejoin does not end a live call.
   private emptyGraceTimers: Map<string, number> = new Map()
   // Callee-side watchdogs bounding a ring whose caller vanished.
   private ringWatchdogs: Map<string, number> = new Map()
   // Conversations whose channel stays open until the call ends (followCall).
   private followedCalls: Set<string> = new Set()
-  // Open channels that have delivered a presence sync; presenceState() is current.
-  private presenceSynced: Set<string> = new Set()
-  private presenceWaiters: Map<string, Set<() => void>> = new Map()
+  // Open channels whose membership is current: rows read, or, without them, a presence sync.
+  private membershipSynced: Set<string> = new Set()
+  private membershipWaiters: Map<string, Set<() => void>> = new Map()
   // In-flight isCallLive checks per conversation; each holds the channel.
-  private presenceProbes: Map<string, number> = new Map()
+  private membershipProbes: Map<string, number> = new Map()
   private ringTimeoutHandlers: Set<(conversationId: string) => void> = new Set()
   // Channels this client removed: their CLOSED is no server close.
   private releasedChannels = new WeakSet<RealtimeChannel>()
@@ -160,6 +222,7 @@ class DMCallSignalingService {
 
   private deleteActiveCall(conversationId: string) {
     this.clearRingWatchdog(conversationId)
+    this.forgetLegacyMembers(conversationId)
     this.activeCalls.delete(conversationId)
     this.bumpVersion()
     if (this.followedCalls.delete(conversationId)) this.releaseChannelIfUnused(conversationId)
@@ -170,12 +233,25 @@ class DMCallSignalingService {
   // this only fires when that client died.
   private readonly RING_WATCHDOG_MS = 45000
   private readonly EMPTY_CALL_GRACE_MS = 5000
-  // Bounds subscribe plus the first presence sync of a channel opened to check liveness.
-  private readonly PRESENCE_PROBE_MS = 3000
+  // Bounds subscribe plus the membership read of a channel opened to check liveness.
+  private readonly MEMBERSHIP_PROBE_MS = 3000
+  // A third of the sweep's 60 s: one lost heartbeat keeps the row.
+  private readonly HEARTBEAT_MS = 20000
+  // A 1.9.8 app tracks presence once its voice join connects, bounded by its own 5 s wait.
+  private readonly LEGACY_PRESENCE_WAIT_MS = 30000
+
+  constructor() {
+    if (typeof window !== 'undefined') window.addEventListener('pagehide', () => this.leaveOnPageHide())
+  }
+
+  /** dm_call_participants exists on the instance: membership is its rows, not presence. */
+  private recordsMembership(): boolean {
+    return hasCapability('dm-call-membership')
+  }
 
   // CHANNEL LIFECYCLE
-  // One channel per conversation, shared by signal listeners (DMHeader) and
-  // presence tracking. Released when neither needs it.
+  // One channel per conversation, shared by signal listeners (DMHeader),
+  // membership and presence tracking. Released when none needs it.
 
   private ensureChannel(conversationId: string): Promise<RealtimeChannel> {
     let setup = this.channelSetup.get(conversationId)
@@ -195,6 +271,7 @@ class DMCallSignalingService {
     // Presence key is the profile id; participant identity is profile ids throughout.
     const profileId = await authContextService.getCurrentProfileId().catch(() => null)
     if (generation !== this.generation) throw new Error('Call channels closed')
+    if (profileId) this.selfProfileId = profileId
 
     // realtime-js keeps one channel per topic and the first config wins, so
     // this is the only place the topic is opened.
@@ -212,14 +289,20 @@ class DMCallSignalingService {
           callType: signal.callType
         })
         // An answer stops the caller's ring timer whether or not a listener is
-        // mounted; presence confirms it only once the answerer has connected.
+        // mounted; membership confirms it only once the answerer has connected.
         if (signal.type === 'accept' || signal.type === 'join') this.handleRemoteSignal(signal)
         this.listeners.get(conversationId)?.forEach(listener => listener(signal))
       })
+      .on('broadcast', { event: 'call-membership' }, (payload) => {
+        this.receiveMembership(conversationId, payload.payload as MembershipEvent)
+      })
       .on('presence', { event: 'sync' }, () => {
-        this.syncFromPresence(conversationId)
-        this.presenceSynced.add(conversationId)
-        this.presenceWaiters.get(conversationId)?.forEach(resolve => resolve())
+        if (this.recordsMembership()) {
+          this.applyLegacyPresence(conversationId)
+          return
+        }
+        this.applyMembership(conversationId)
+        this.markMembershipSynced(conversationId)
       })
 
     this.openingChannels.add(channel)
@@ -244,19 +327,21 @@ class DMCallSignalingService {
     if (generation !== this.generation) throw new Error('Call channels closed')
 
     this.channels.set(conversationId, channel)
+    // Subscribed first: a broadcast sent while the rows are read is held, not lost.
+    if (this.recordsMembership()) void this.loadMembership(conversationId, channel)
 
     // track() may have been requested while the channel was connecting.
-    const pendingMeta = this.trackedPresence.get(conversationId)
-    if (pendingMeta) {
-      await channel.track(pendingMeta)
+    const own = this.ownMembership.get(conversationId)
+    if (own) {
+      await channel.track(own.meta)
     }
 
     return channel
   }
 
   private channelNeeded(conversationId: string): boolean {
-    return (this.listeners.get(conversationId)?.size ?? 0) > 0 || this.trackedPresence.has(conversationId)
-      || this.followedCalls.has(conversationId) || this.presenceProbes.has(conversationId)
+    return (this.listeners.get(conversationId)?.size ?? 0) > 0 || this.ownMembership.has(conversationId)
+      || this.followedCalls.has(conversationId) || this.membershipProbes.has(conversationId)
   }
 
   private closeBackoff(conversationId: string): ChannelCloseBackoff {
@@ -271,7 +356,7 @@ class DMCallSignalingService {
   /**
    * A server close (events limit, expired token, channel process stop) ends a channel for good in
    * realtime-js. A topic still needed is opened again after a backoff, as openRebuildingChannel
-   * does; createChannel tracks this client's presence on it again.
+   * does; createChannel reads the rows and tracks this client's presence on it again.
    */
   private handleChannelClosed(conversationId: string, channel: RealtimeChannel): void {
     if (this.releasedChannels.has(channel)) return
@@ -279,7 +364,7 @@ class DMCallSignalingService {
     if (current && current !== channel) return
     this.channels.delete(conversationId)
     this.channelSetup.delete(conversationId)
-    this.presenceSynced.delete(conversationId)
+    this.forgetMembership(conversationId)
     if (!this.channelNeeded(conversationId) || this.rebuildTimers.has(conversationId)) return
     const delay = this.closeBackoff(conversationId).next()
     debug.warn(`Call channel dm-call:${conversationId} closed by the server; reopening in ${Math.round(delay)} ms`)
@@ -308,7 +393,9 @@ class DMCallSignalingService {
     }
     this.channels.delete(conversationId)
     this.channelSetup.delete(conversationId)
-    this.presenceSynced.delete(conversationId)
+    this.forgetMembership(conversationId)
+    // Presence bounds them; without the channel there is none to read.
+    this.forgetLegacyMembers(conversationId)
 
     const graceTimer = this.emptyGraceTimers.get(conversationId)
     if (graceTimer) {
@@ -340,28 +427,56 @@ class DMCallSignalingService {
     }
   }
 
-  // PRESENCE
+  // MEMBERSHIP
 
   /**
    * Announce this client as an active call participant. Called once the DM's
-   * voice connection is established. Presence expires when the socket dies
-   * (refresh, crash), which is what keeps call state truthful.
+   * voice connection is established. Records a dm_call_participants row, held by
+   * heartbeats until withdrawFromCall or a closing page, and tracks the same meta
+   * as presence for apps before 1.9.9.
    */
-  async trackCallPresence(conversationId: string, meta: Omit<CallPresenceMeta, 'joinedAt'>): Promise<void> {
+  async announceInCall(conversationId: string, meta: Omit<CallPresenceMeta, 'joinedAt'>): Promise<void> {
     const fullMeta: CallPresenceMeta = { ...meta, joinedAt: new Date().toISOString() }
-    this.trackedPresence.set(conversationId, fullMeta)
+    const own: OwnMembership = { meta: fullMeta, profileId: null, joined: null }
+    this.ownMembership.set(conversationId, own)
 
-    try {
-      const channel = await this.ensureChannel(conversationId)
-      await channel.track(fullMeta)
-      debug.log('Tracking call presence for conversation:', conversationId)
-    } catch (error) {
-      debug.error('Failed to track call presence:', error)
+    const tracked = this.ensureChannel(conversationId)
+      .then(channel => channel.track(fullMeta))
+      .then(() => debug.log('Tracking call presence for conversation:', conversationId))
+      .catch(error => debug.error('Failed to track call presence:', error))
+    if (!this.recordsMembership()) {
+      await tracked
+      return
     }
+
+    const { generation } = this
+    own.profileId = await authContextService.getCurrentProfileId().catch(() => null)
+    if (generation !== this.generation || this.ownMembership.get(conversationId) !== own) return
+    if (own.profileId) this.selfProfileId = own.profileId
+    own.joined = this.recordJoin(conversationId, own)
+    this.startHeartbeat(conversationId)
+    await Promise.all([tracked, own.joined])
+    this.applyMembership(conversationId)
   }
 
-  async untrackCallPresence(conversationId: string): Promise<void> {
-    if (!this.trackedPresence.delete(conversationId)) return
+  /** Ends this client's membership: the row goes (leave_dm_call), then the presence. */
+  async withdrawFromCall(conversationId: string): Promise<void> {
+    const own = this.ownMembership.get(conversationId)
+    if (!own) return
+    this.ownMembership.delete(conversationId)
+    this.stopHeartbeat(conversationId)
+
+    if (this.recordsMembership()) {
+      // A join still in flight would land after the leave and hold the row until the sweep.
+      await own.joined
+      try {
+        const { error } = await supabase.rpc('leave_dm_call', { p_conversation_id: conversationId })
+        if (error) debug.warn('leave_dm_call failed:', error.message)
+      } catch (error) {
+        debug.warn('leave_dm_call failed:', error)
+      }
+      if (own.profileId) this.recordedMembers.get(conversationId)?.delete(own.profileId)
+    }
 
     const channel = this.channels.get(conversationId)
     if (channel) {
@@ -374,19 +489,257 @@ class DMCallSignalingService {
     this.releaseChannelIfUnused(conversationId)
   }
 
-  /**
-   * Reconcile local call state with the channel's presence set, which is
-   * authoritative for who is connected. Federated calls have no presence.
-   */
-  private syncFromPresence(conversationId: string): void {
-    const channel = this.channels.get(conversationId)
-    if (!channel) return
+  private async recordJoin(conversationId: string, own: OwnMembership): Promise<void> {
+    try {
+      const { error } = await supabase.rpc('join_dm_call', {
+        p_conversation_id: conversationId,
+        p_call_type: own.meta.callType,
+        p_system_message_id: own.meta.systemMessageId,
+      })
+      if (error) debug.warn('join_dm_call failed:', error.message)
+    } catch (error) {
+      debug.warn('join_dm_call failed:', error)
+    }
+  }
 
+  private startHeartbeat(conversationId: string): void {
+    this.stopHeartbeat(conversationId)
+    const timer = window.setInterval(() => void this.heartbeat(conversationId), this.HEARTBEAT_MS)
+    this.heartbeats.set(conversationId, timer)
+  }
+
+  private stopHeartbeat(conversationId: string): void {
+    const timer = this.heartbeats.get(conversationId)
+    if (timer) clearInterval(timer)
+    this.heartbeats.delete(conversationId)
+  }
+
+  /** false from heartbeat_dm_call: the row is gone (swept, or the join failed); it is joined again. */
+  private async heartbeat(conversationId: string): Promise<void> {
+    const own = this.ownMembership.get(conversationId)
+    if (!own) return
+    try {
+      const { data, error } = await supabase.rpc('heartbeat_dm_call', { p_conversation_id: conversationId })
+      if (error) {
+        debug.warn('heartbeat_dm_call failed:', error.message)
+        return
+      }
+      if (data !== false || this.ownMembership.get(conversationId) !== own) return
+      own.joined = this.recordJoin(conversationId, own)
+      await own.joined
+    } catch (error) {
+      debug.warn('heartbeat_dm_call failed:', error)
+    }
+  }
+
+  /**
+   * A closing page leaves its calls with a keepalive leave_dm_call, with the token Realtime holds:
+   * supabase.rpc waits for auth-js's lock, which an unloading page never gets. A page that does not
+   * close (back/forward cache) leaves through the transport's connection-lost.
+   */
+  private leaveOnPageHide(): void {
+    if (this.ownMembership.size === 0 || !this.recordsMembership()) return
+    const token = currentMemberToken()
+    for (const conversationId of this.ownMembership.keys()) {
+      this.stopHeartbeat(conversationId)
+      if (!token) continue
+      try {
+        void fetch(`${SUPABASE_URL}/rest/v1/rpc/leave_dm_call`, {
+          method: 'POST',
+          keepalive: true,
+          headers: { apikey: SUPABASE_ANON_KEY, Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ p_conversation_id: conversationId }),
+        }).catch(() => {})
+      } catch {
+        // sweep_stale_dm_call_participants removes the row 60 s after the last heartbeat.
+      }
+    }
+  }
+
+  /**
+   * Reads the conversation's rows into recordedMembers once its channel is subscribed. Broadcasts
+   * arriving meanwhile are held and applied after the rows: Realtime delivers one topic's
+   * broadcasts in commit order, so replaying them over the read is exact.
+   */
+  private async loadMembership(conversationId: string, channel: RealtimeChannel): Promise<void> {
+    if (this.membershipBuffers.get(conversationId)?.channel === channel) return
+    const buffer = { channel, events: [] as MembershipEvent[] }
+    this.membershipBuffers.set(conversationId, buffer)
+    let rows: ParticipantRow[] | null = null
+    try {
+      const { data, error } = await supabase
+        .from('dm_call_participants')
+        .select('profile_id, call_type, is_caller, system_message_id, joined_at')
+        .eq('conversation_id', conversationId)
+      if (error) debug.warn('Reading call members failed:', conversationId, error.message)
+      else rows = (data ?? []) as ParticipantRow[]
+    } catch (error) {
+      debug.warn('Reading call members failed:', conversationId, error)
+    }
+    // Superseded by a newer channel's read, or forgotten with the channel.
+    if (this.membershipBuffers.get(conversationId) !== buffer) return
+    this.membershipBuffers.delete(conversationId)
+    if (!rows || this.channels.get(conversationId) !== channel) return
+
+    this.recordedMembers.set(conversationId, new Map(rows.map(row => [row.profile_id, {
+      callType: row.call_type,
+      joinedAt: row.joined_at,
+      isCaller: row.is_caller,
+      systemMessageId: row.system_message_id,
+    }])))
+    for (const event of buffer.events) this.applyMembershipEvent(conversationId, event)
+    this.membershipSynced.add(conversationId)
+    this.applyMembership(conversationId)
+    this.markMembershipSynced(conversationId)
+  }
+
+  private receiveMembership(conversationId: string, event: MembershipEvent): void {
+    if (!this.recordsMembership() || typeof event?.profileId !== 'string') return
+    const buffer = this.membershipBuffers.get(conversationId)
+    if (buffer) {
+      buffer.events.push(event)
+      return
+    }
+    // A failed read leaves the rows unknown: the next change reads them again.
+    if (!this.membershipSynced.has(conversationId)) {
+      const channel = this.channels.get(conversationId)
+      if (channel) void this.loadMembership(conversationId, channel)
+      return
+    }
+    this.applyMembershipEvent(conversationId, event)
+    this.applyMembership(conversationId)
+  }
+
+  private applyMembershipEvent(conversationId: string, event: MembershipEvent): void {
+    let rows = this.recordedMembers.get(conversationId)
+    if (!rows) {
+      rows = new Map()
+      this.recordedMembers.set(conversationId, rows)
+    }
+    if (event.type === 'left') {
+      rows.delete(event.profileId)
+      return
+    }
+    rows.set(event.profileId, {
+      callType: event.callType === 'video' ? 'video' : 'voice',
+      joinedAt: event.joinedAt ?? new Date().toISOString(),
+      isCaller: event.isCaller === true,
+      systemMessageId: event.systemMessageId ?? null,
+    })
+  }
+
+  private markMembershipSynced(conversationId: string): void {
+    this.membershipSynced.add(conversationId)
+    this.membershipWaiters.get(conversationId)?.forEach(resolve => resolve())
+  }
+
+  private forgetMembership(conversationId: string): void {
+    this.membershipSynced.delete(conversationId)
+    this.recordedMembers.delete(conversationId)
+    this.membershipBuffers.delete(conversationId)
+  }
+
+  /**
+   * Who is in the call, null while unknown. With dm_call_participants: its rows, members of apps
+   * before 1.9.9 (legacyMembers), and this client while it announces itself. Without: the
+   * channel's presence keys.
+   */
+  private currentMembers(conversationId: string): CallMember[] | null {
+    if (!this.recordsMembership()) {
+      const channel = this.channels.get(conversationId)
+      if (!channel) return null
+      const state = channel.presenceState<CallPresenceMeta>()
+      return Object.keys(state).map(id => ({ id, meta: state[id][0] ?? null }))
+    }
+    const rows = this.recordedMembers.get(conversationId)
+    if (!rows || !this.membershipSynced.has(conversationId)) return null
+    const members = new Map<string, CallPresenceMeta | null>(rows)
+    const now = Date.now()
+    for (const [id, entry] of this.legacyMembers.get(conversationId) ?? []) {
+      if (!members.has(id) && (entry.present || now - entry.since < this.LEGACY_PRESENCE_WAIT_MS)) members.set(id, null)
+    }
+    const own = this.ownMembership.get(conversationId)
+    if (own?.profileId && !members.has(own.profileId)) members.set(own.profileId, own.meta)
+    return [...members].map(([id, meta]) => ({ id, meta }))
+  }
+
+  /**
+   * A member named by the database: a ring's caller or an answer's sender. Counted until
+   * LEGACY_PRESENCE_WAIT_MS without presence, then while its presence stays; not when it holds a
+   * row. Not this client, whose own answers echo back.
+   */
+  private noteLegacyMember(conversationId: string, profileId: string): void {
+    if (!this.recordsMembership() || !profileId || profileId === this.selfProfileId) return
+    if (this.recordedMembers.get(conversationId)?.has(profileId)) return
+    let members = this.legacyMembers.get(conversationId)
+    if (!members) {
+      members = new Map()
+      this.legacyMembers.set(conversationId, members)
+    }
+    const existing = members.get(profileId)
+    if (existing?.present) return
+    if (existing) clearTimeout(existing.expiry)
+    const entry: LegacyMember = { since: Date.now(), present: false, expiry: 0 }
+    members.set(profileId, entry)
+    // Already tracking: its presence arrived before the answer did.
+    if (Object.prototype.hasOwnProperty.call(this.channels.get(conversationId)?.presenceState() ?? {}, profileId)) {
+      entry.present = true
+      return
+    }
+    entry.expiry = window.setTimeout(() => {
+      if (this.legacyMembers.get(conversationId)?.get(profileId) !== entry || entry.present) return
+      this.dropLegacyMember(conversationId, profileId)
+      this.applyMembership(conversationId)
+    }, this.LEGACY_PRESENCE_WAIT_MS)
+  }
+
+  private dropLegacyMember(conversationId: string, profileId: string): void {
+    const members = this.legacyMembers.get(conversationId)
+    const entry = members?.get(profileId)
+    if (!members || !entry) return
+    clearTimeout(entry.expiry)
+    members.delete(profileId)
+    if (members.size === 0) this.legacyMembers.delete(conversationId)
+  }
+
+  private forgetLegacyMembers(conversationId: string): void {
+    for (const id of [...(this.legacyMembers.get(conversationId)?.keys() ?? [])]) this.dropLegacyMember(conversationId, id)
+  }
+
+  /** Presence marks a legacy member as there, and its key going drops it; it adds no one. */
+  private applyLegacyPresence(conversationId: string): void {
+    const members = this.legacyMembers.get(conversationId)
+    const channel = this.channels.get(conversationId)
+    if (!members || !channel) return
+    const keys = new Set(Object.keys(channel.presenceState()))
+    let changed = false
+    for (const [id, entry] of [...members]) {
+      if (keys.has(id)) {
+        if (entry.present) continue
+        entry.present = true
+        clearTimeout(entry.expiry)
+      } else if (entry.present) {
+        this.dropLegacyMember(conversationId, id)
+      } else {
+        continue
+      }
+      changed = true
+    }
+    if (changed) this.applyMembership(conversationId)
+  }
+
+  /**
+   * Reconcile local call state with the call's members, which are
+   * authoritative for who is connected. Federated calls hold no membership.
+   */
+  private applyMembership(conversationId: string): void {
     const call = this.activeCalls.get(conversationId)
     if (call?.isFederated) return
 
-    const state = channel.presenceState<CallPresenceMeta>()
-    const userIds = Object.keys(state)
+    const members = this.currentMembers(conversationId)
+    if (!members) return
+    for (const id of this.recordedMembers.get(conversationId)?.keys() ?? []) this.dropLegacyMember(conversationId, id)
+    const userIds = members.map(m => m.id)
 
     if (userIds.length > 0) {
       const graceTimer = this.emptyGraceTimers.get(conversationId)
@@ -395,9 +748,10 @@ class DMCallSignalingService {
         this.emptyGraceTimers.delete(conversationId)
       }
 
-      const metas = userIds.map(id => ({ id, meta: state[id][0] }))
+      const metas = members.filter((m): m is { id: string; meta: CallPresenceMeta } => m.meta !== null)
 
       if (!call) {
+        if (metas.length === 0) return
         // Ongoing call discovered: DM opened late, or after a refresh.
         const earliest = metas.reduce((a, b) => (a.meta.joinedAt <= b.meta.joinedAt ? a : b))
         const caller = metas.find(m => m.meta.isCaller) ?? earliest
@@ -413,7 +767,7 @@ class DMCallSignalingService {
           ringing: false,
           systemMessageId: metas.find(m => m.meta.systemMessageId)?.meta.systemMessageId ?? null,
         })
-        debug.log('Discovered ongoing call via presence:', conversationId, userIds)
+        debug.log('Discovered ongoing call:', conversationId, userIds)
         return
       }
 
@@ -431,25 +785,24 @@ class DMCallSignalingService {
           call.timeoutTimer = undefined
         }
       }
-      // A ringing call does not end on empty presence; the watchdog bounds it
+      // A ringing call does not end on empty membership; the watchdog bounds it
       // until someone answers.
       if (!call.ringing) this.clearRingWatchdog(conversationId)
       this.bumpVersion()
       return
     }
 
-    // Presence empty. A ringing call has no callee presence yet; otherwise the
-    // call ends once the grace period confirms nobody reconnects.
+    // Membership empty. A ringing call has no callee member yet; otherwise the
+    // call ends once the grace period confirms nobody rejoins.
     if (!call || call.ringing) return
     if (this.emptyGraceTimers.has(conversationId)) return
 
     const timer = window.setTimeout(() => {
       this.emptyGraceTimers.delete(conversationId)
       const current = this.activeCalls.get(conversationId)
-      const currentChannel = this.channels.get(conversationId)
-      const stillEmpty = !currentChannel || Object.keys(currentChannel.presenceState()).length === 0
+      const stillEmpty = (this.currentMembers(conversationId)?.length ?? 0) === 0
       if (current && !current.ringing && stillEmpty) {
-        debug.log('Call presence empty - ending call:', conversationId)
+        debug.log('Call membership empty - ending call:', conversationId)
         void this.finalizeCallMessage(current)
         this.deleteActiveCall(conversationId)
       }
@@ -469,7 +822,7 @@ class DMCallSignalingService {
    * Broadcast a call signal on the conversation channel. Opens it when no
    * subscription exists, e.g. accepting from the global incoming-call modal
    * before DMHeader mounts, and releases it afterwards unless a listener or
-   * presence claimed it meanwhile.
+   * this client's membership claimed it meanwhile.
    */
   async sendSignal(conversationId: string, signal: CallSignal): Promise<void> {
     debug.log('Sending call signal:', {
@@ -712,7 +1065,7 @@ class DMCallSignalingService {
       clearTimeout(call.timeoutTimer)
     }
 
-    await this.untrackCallPresence(conversationId)
+    await this.withdrawFromCall(conversationId)
 
     if (call) {
       await this.finalizeCallMessage(call)
@@ -773,7 +1126,7 @@ class DMCallSignalingService {
     conversationId: string,
     userId: string
   ): Promise<void> {
-    await this.untrackCallPresence(conversationId)
+    await this.withdrawFromCall(conversationId)
 
     const call = this.activeCalls.get(conversationId)
     if (!call) return
@@ -820,7 +1173,7 @@ class DMCallSignalingService {
       await this.finalizeCallMessage(call)
       this.deleteActiveCall(conversationId)
     } else {
-      // Others remain. Presence keeps the local view in sync; the last one
+      // Others remain. Membership keeps the local view in sync; the last one
       // out finalizes the system message.
       this.bumpVersion()
     }
@@ -836,8 +1189,9 @@ class DMCallSignalingService {
     return this.activeCalls.has(conversationId)
   }
 
+  /** A copy: a signal adds to the call's list in place, and a computed returning that array would not change. */
   getCallParticipants(conversationId: string): string[] {
-    return this.activeCalls.get(conversationId)?.participants || []
+    return [...(this.activeCalls.get(conversationId)?.participants ?? [])]
   }
 
   /**
@@ -864,6 +1218,7 @@ class DMCallSignalingService {
       ringing: true,
       systemMessageId: systemMessageId ?? null,
     })
+    this.noteLegacyMember(conversationId, callerId)
 
     // A caller client dying mid-ring sends no cancel or timeout; drop the
     // stale ringing call after RING_WATCHDOG_MS.
@@ -883,9 +1238,9 @@ class DMCallSignalingService {
 
   /**
    * Holds the conversation channel open for a call this client was rung for
-   * or found live on Join, until the call ends. Presence then tracks who
+   * or found live on Join, until the call ends. Membership then tracks who
    * answers and when the call empties, whether or not this client joins or
-   * shows the ring. Local calls only: federated calls have no presence.
+   * shows the ring. Local calls only: federated calls hold no membership.
    */
   followCall(conversationId: string): void {
     if (!this.activeCalls.has(conversationId) || this.followedCalls.has(conversationId)) return
@@ -897,20 +1252,19 @@ class DMCallSignalingService {
 
   /**
    * Whether a Join may go ahead. A ringing call is live until its timeout,
-   * watchdog or cancel ends it; a federated call has no presence, so its
-   * tracked state stands. Any other call is live while someone is present on
-   * dm-call:{conversationId}. A channel without a presence sync is opened if
-   * needed and read on its first sync; with none within PRESENCE_PROBE_MS the
-   * tracked state decides. A live call is followed until it ends; a call found
-   * empty ends here.
+   * watchdog or cancel ends it; a federated call holds no membership, so its
+   * tracked state stands. Any other call is live while it has a member. A
+   * channel whose membership is unknown is opened if needed and read once
+   * known; when it is not known within MEMBERSHIP_PROBE_MS the tracked state
+   * decides. A live call is followed until it ends; a call found empty ends here.
    */
   async isCallLive(conversationId: string): Promise<boolean> {
     const tracked = this.activeCalls.get(conversationId)
     if (tracked?.ringing || tracked?.isFederated) return true
 
-    this.presenceProbes.set(conversationId, (this.presenceProbes.get(conversationId) ?? 0) + 1)
+    this.membershipProbes.set(conversationId, (this.membershipProbes.get(conversationId) ?? 0) + 1)
     try {
-      const present = await this.readCallPresence(conversationId)
+      const present = await this.readMembership(conversationId)
       const call = this.activeCalls.get(conversationId)
       if (present === null) return !!call
       if (present > 0) {
@@ -921,52 +1275,51 @@ class DMCallSignalingService {
       if (call) this.endEmptyCall(conversationId, call)
       return false
     } finally {
-      const probes = (this.presenceProbes.get(conversationId) ?? 1) - 1
-      if (probes > 0) this.presenceProbes.set(conversationId, probes)
-      else this.presenceProbes.delete(conversationId)
+      const probes = (this.membershipProbes.get(conversationId) ?? 1) - 1
+      if (probes > 0) this.membershipProbes.set(conversationId, probes)
+      else this.membershipProbes.delete(conversationId)
       this.releaseChannelIfUnused(conversationId)
     }
   }
 
   /**
-   * Presence keys on dm-call:{conversationId} once its channel has synced;
-   * null when no sync arrives within PRESENCE_PROBE_MS.
+   * Members of the call once its channel's membership is known; null when it
+   * is not known within MEMBERSHIP_PROBE_MS.
    */
-  private async readCallPresence(conversationId: string): Promise<number | null> {
-    if (!this.presenceSynced.has(conversationId)) {
-      let waiters = this.presenceWaiters.get(conversationId)
+  private async readMembership(conversationId: string): Promise<number | null> {
+    if (!this.membershipSynced.has(conversationId)) {
+      let waiters = this.membershipWaiters.get(conversationId)
       if (!waiters) {
         waiters = new Set()
-        this.presenceWaiters.set(conversationId, waiters)
+        this.membershipWaiters.set(conversationId, waiters)
       }
       let done!: () => void
       const synced = new Promise<void>(resolve => { done = resolve })
       waiters.add(done)
-      const timer = window.setTimeout(done, this.PRESENCE_PROBE_MS)
+      const timer = window.setTimeout(done, this.MEMBERSHIP_PROBE_MS)
       this.ensureChannel(conversationId).catch(error => {
-        debug.warn('Call presence check failed:', conversationId, error)
+        debug.warn('Call membership check failed:', conversationId, error)
         done()
       })
       await synced
       clearTimeout(timer)
       waiters.delete(done)
-      if (waiters.size === 0 && this.presenceWaiters.get(conversationId) === waiters) {
-        this.presenceWaiters.delete(conversationId)
+      if (waiters.size === 0 && this.membershipWaiters.get(conversationId) === waiters) {
+        this.membershipWaiters.delete(conversationId)
       }
-      if (!this.presenceSynced.has(conversationId)) return null
+      if (!this.membershipSynced.has(conversationId)) return null
     }
-    const channel = this.channels.get(conversationId)
-    return channel ? Object.keys(channel.presenceState()).length : null
+    return this.currentMembers(conversationId)?.length ?? null
   }
 
-  /** Ends a call nobody is present in, as the empty-presence grace does. */
+  /** Ends a call nobody is in, as the empty-membership grace does. */
   private endEmptyCall(conversationId: string, call: ActiveCall): void {
     const graceTimer = this.emptyGraceTimers.get(conversationId)
     if (graceTimer) {
       clearTimeout(graceTimer)
       this.emptyGraceTimers.delete(conversationId)
     }
-    debug.log('Call presence empty on join - ending call:', conversationId)
+    debug.log('Call membership empty on join - ending call:', conversationId)
     void this.finalizeCallMessage(call)
     this.deleteActiveCall(conversationId)
   }
@@ -994,14 +1347,20 @@ class DMCallSignalingService {
           if (!call.allParticipants.includes(signal.callerId)) {
             call.allParticipants.push(signal.callerId)
           }
+          this.noteLegacyMember(signal.conversationId, signal.callerId)
           this.bumpVersion()
         }
         break
       case 'leave':
-        // Presence is authoritative for membership; the broadcast only makes
-        // the UI react without waiting for sync. Never delete the call here -
-        // the empty-presence path ends it.
+        // Membership is authoritative; the signal only makes the UI react
+        // without waiting for it. Never delete the call here - the empty-
+        // membership path ends it.
         if (call) {
+          this.dropLegacyMember(signal.conversationId, signal.callerId)
+          if (this.recordsMembership() && this.currentMembers(signal.conversationId)) {
+            this.applyMembership(signal.conversationId)
+            break
+          }
           call.participants = call.participants.filter(id => id !== signal.callerId)
           this.bumpVersion()
         }
@@ -1076,7 +1435,7 @@ class DMCallSignalingService {
 
   /**
    * Call a user on a remote instance over ActivityPub voice extensions.
-   * Media runs through LiveKit; no Supabase presence exists for this path.
+   * Media runs through LiveKit; no membership is recorded for this path.
    */
   async initiateFederatedCall(
     conversationId: string,
@@ -1394,7 +1753,10 @@ class DMCallSignalingService {
     return this.activeCalls.get(conversationId)?.isFederated ?? false
   }
 
-  /** Clear every timer before dropping channels, those still joining included; no signals are sent. */
+  /**
+   * Clear every timer, heartbeats included, before dropping channels, those still joining included.
+   * Nothing is sent: a row this client held goes with the sweep.
+   */
   cleanup(): void {
     this.generation++
     this.activeCalls.forEach(call => {
@@ -1404,6 +1766,8 @@ class DMCallSignalingService {
     })
     this.emptyGraceTimers.forEach(timer => clearTimeout(timer))
     this.ringWatchdogs.forEach(timer => clearTimeout(timer))
+    this.heartbeats.forEach(timer => clearInterval(timer))
+    this.legacyMembers.forEach(members => members.forEach(entry => clearTimeout(entry.expiry)))
 
     this.rebuildTimers.forEach(timer => clearTimeout(timer))
     this.rebuildTimers.clear()
@@ -1416,11 +1780,16 @@ class DMCallSignalingService {
     this.channelSetup.clear()
     this.listeners.clear()
     this.activeCalls.clear()
-    this.trackedPresence.clear()
+    this.ownMembership.clear()
+    this.heartbeats.clear()
+    this.recordedMembers.clear()
+    this.membershipBuffers.clear()
+    this.legacyMembers.clear()
+    this.selfProfileId = null
     this.followedCalls.clear()
-    this.presenceSynced.clear()
-    this.presenceWaiters.clear()
-    this.presenceProbes.clear()
+    this.membershipSynced.clear()
+    this.membershipWaiters.clear()
+    this.membershipProbes.clear()
     this.emptyGraceTimers.clear()
     this.ringWatchdogs.clear()
     this.bumpVersion()
