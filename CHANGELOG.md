@@ -134,6 +134,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- **Deleting a bridge's bot in My bots deleted every message the bridge had relayed.** The member who
+  set up a Discord or Matrix bridge owns its bot, and kept that bot after they stopped managing the
+  server. **My bots** now shows such a bot without **Delete bot** or **Reset token**, and links to
+  **Server settings** → **Bridges**, where removing the bridge removes it and a bridge you run gets
+  a new token from a setup code.
 - **Self-hosted container logs filled the disk.** No container's log rotated, and Kong writes a line
   per request: one instance's `supabase-kong` log reached 4.5 GB of a 16 GB disk. Every container
   now keeps about 100 MB of log, compressed, with Docker's `json-file` driver whatever `log-driver`

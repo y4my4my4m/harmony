@@ -5252,6 +5252,13 @@
       "success": "已删除 {name}",
       "failed": "无法删除机器人"
     },
+    "bridge": {
+      "title": "属于桥接",
+      "token": "此机器人的令牌由 {server} 的 {platform} 桥接持有。你自己运行的桥接可在该服务器的桥接设置中用设置码获取新令牌。",
+      "remove": "此机器人为 {server} 的 {platform} 桥接转发消息。它会随桥接一起在该服务器的桥接设置中移除。",
+      "open": "打开桥接设置",
+      "aServer": "您的某个服务器"
+    },
     "create": {
       "title": "创建机器人",
       "submit": "创建机器人",

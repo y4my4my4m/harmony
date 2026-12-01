@@ -4,11 +4,12 @@
  * The plaintext token exists only in the create_bot / rotate_bot_token
  * response. It is shown once, in a dialog that closes only through its footer
  * button; an existing token is represented by its stored hint and never by a
- * copyable placeholder.
+ * copyable placeholder. A managed bridge's bot (get_owned_bridge_bots) offers no
+ * token reset, type change or delete, and links to its bridge's settings.
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { flushPromises, mount } from '@vue/test-utils'
+import { flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
 import { supabase } from '@/supabase'
 import UserBotsManagement from '../UserBotsManagement.vue'
 
@@ -83,7 +84,7 @@ const writeText = vi.fn()
 function mountComponent() {
   return mount(UserBotsManagement, {
     props: { loading: false },
-    global: { stubs: { teleport: true } },
+    global: { stubs: { teleport: true, RouterLink: RouterLinkStub } },
   })
 }
 
@@ -228,5 +229,51 @@ describe('UserBotsManagement token handling', () => {
 
     expect(notifyRejection).toHaveBeenCalledWith(rpcResults.create_bot.error)
     expect(toast.error).not.toHaveBeenCalled()
+  })
+})
+
+describe('UserBotsManagement bridge bots', () => {
+  const hasButton = (wrapper: ReturnType<typeof mountComponent>, key: string) =>
+    wrapper.findAll('button').some(b => b.text().includes(key))
+
+  it('sends a managed bridge bot to its bridge settings instead of a token reset or a delete', async () => {
+    rpcResults.get_owned_bridge_bots = {
+      data: [{ bot_id: BOT.id, platform: 'matrix', server_id: 'server-9', server_name: 'Town Hall' }],
+      error: null,
+    }
+    const wrapper = mountComponent()
+    await openBot(wrapper)
+
+    expect(wrapper.find('.token-hint').text()).toBe('harmony_bot_…a1b2')
+    expect(wrapper.find('[data-testid="bot-bridge-token"]').text()).toBe('bots.bridge.token')
+    expect(hasButton(wrapper, 'bots.token.reset')).toBe(false)
+    expect(hasButton(wrapper, 'bots.delete.action')).toBe(false)
+    expect(wrapper.find('input[name="bot-edit-type"]').exists()).toBe(false)
+    expect(wrapper.findComponent(RouterLinkStub).props('to')).toEqual({
+      name: 'ServerSettings', params: { serverId: 'server-9' }, query: { section: 'bridges', tab: 'matrix' },
+    })
+    expect(supabase.rpc).not.toHaveBeenCalledWith('rotate_bot_token', expect.anything())
+  })
+
+  it('keeps the token reset, the type and the delete of any other bot', async () => {
+    rpcResults.get_owned_bridge_bots = {
+      data: [{ bot_id: 'bot-elsewhere', platform: 'discord', server_id: 'server-9', server_name: 'Town Hall' }],
+      error: null,
+    }
+    const wrapper = mountComponent()
+    await openBot(wrapper)
+
+    expect(wrapper.find('[data-testid="bot-bridge-managed"]').exists()).toBe(false)
+    expect(hasButton(wrapper, 'bots.token.reset')).toBe(true)
+    expect(hasButton(wrapper, 'bots.delete.action')).toBe(true)
+    expect(wrapper.find('input[name="bot-edit-type"]').exists()).toBe(true)
+  })
+
+  it('without the lookup, offers what it did before', async () => {
+    rpcResults.get_owned_bridge_bots = { data: null, error: { message: 'Could not find the function' } }
+    const wrapper = mountComponent()
+    await openBot(wrapper)
+
+    expect(hasButton(wrapper, 'bots.delete.action')).toBe(true)
   })
 })

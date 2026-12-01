@@ -5252,6 +5252,13 @@
       "success": "{name} gelöscht",
       "failed": "Der Bot konnte nicht gelöscht werden"
     },
+    "bridge": {
+      "title": "Teil einer Bridge",
+      "token": "Das Token dieses Bots liegt bei der {platform}-Bridge von {server}. Eine selbst betriebene Bridge erhält ein neues über einen Einrichtungscode in den Bridge-Einstellungen dieses Servers.",
+      "remove": "Dieser Bot vermittelt die {platform}-Bridge von {server}. Er wird mit der Bridge entfernt, in den Bridge-Einstellungen dieses Servers.",
+      "open": "Bridge-Einstellungen öffnen",
+      "aServer": "einem deiner Server"
+    },
     "create": {
       "title": "Bot erstellen",
       "submit": "Bot erstellen",

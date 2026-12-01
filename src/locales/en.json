@@ -5252,6 +5252,13 @@
       "success": "{name} deleted",
       "failed": "Could not delete the bot"
     },
+    "bridge": {
+      "title": "Part of a bridge",
+      "token": "The {platform} bridge of {server} holds this bot's token. A bridge you run gets a new one from a setup code in that server's bridge settings.",
+      "remove": "This bot relays the {platform} bridge of {server}. It is removed with the bridge, in that server's bridge settings.",
+      "open": "Open the bridge settings",
+      "aServer": "one of your servers"
+    },
     "create": {
       "title": "Create a bot",
       "submit": "Create bot",

@@ -5252,6 +5252,13 @@
       "success": "{name} verwijderd",
       "failed": "Verwijderen van de bot is mislukt"
     },
+    "bridge": {
+      "title": "Onderdeel van een bridge",
+      "token": "De {platform}-bridge van {server} bewaart de token van deze bot. Een bridge die je zelf draait krijgt een nieuwe met een instelcode in de bridge-instellingen van die server.",
+      "remove": "Deze bot geeft de {platform}-bridge van {server} door. Hij wordt met de bridge verwijderd, in de bridge-instellingen van die server.",
+      "open": "Bridge-instellingen openen",
+      "aServer": "een van je servers"
+    },
     "create": {
       "title": "Een bot maken",
       "submit": "Bot maken",

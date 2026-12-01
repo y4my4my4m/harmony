@@ -5252,6 +5252,13 @@
       "success": "{name} supprimé",
       "failed": "Impossible de supprimer le bot"
     },
+    "bridge": {
+      "title": "Rattaché à une passerelle",
+      "token": "La passerelle {platform} de {server} détient le jeton de ce bot. Une passerelle que vous faites tourner en obtient un nouveau avec un code de configuration, dans les réglages des passerelles de ce serveur.",
+      "remove": "Ce bot relaie la passerelle {platform} de {server}. Il est retiré avec la passerelle, dans les réglages des passerelles de ce serveur.",
+      "open": "Ouvrir les réglages de la passerelle",
+      "aServer": "l'un de vos serveurs"
+    },
     "create": {
       "title": "Créer un bot",
       "submit": "Créer le bot",

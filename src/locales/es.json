@@ -5252,6 +5252,13 @@
       "success": "{name} eliminado",
       "failed": "No se pudo eliminar el bot"
     },
+    "bridge": {
+      "title": "Parte de un puente",
+      "token": "El puente de {platform} de {server} guarda el token de este bot. Un puente que ejecutas tú obtiene uno nuevo con un código de configuración en los ajustes de puentes de ese servidor.",
+      "remove": "Este bot transmite el puente de {platform} de {server}. Se quita junto con el puente, en los ajustes de puentes de ese servidor.",
+      "open": "Abrir la configuración del puente",
+      "aServer": "uno de tus servidores"
+    },
     "create": {
       "title": "Crear un bot",
       "submit": "Crear bot",

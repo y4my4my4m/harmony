@@ -99,7 +99,7 @@
           <span class="hint counter">{{ editForm.bio.length }} / 500</span>
         </div>
 
-        <fieldset class="form-group">
+        <fieldset v-if="!detailBridge" class="form-group">
           <legend>{{ t('bots.fields.type') }}</legend>
           <div class="type-options">
             <label v-for="option in typeOptions" :key="option.value" class="type-option" :class="{ selected: editForm.bot_type === option.value }">
@@ -151,9 +151,10 @@
             </span>
           </div>
         </div>
-        <p v-else class="muted">{{ t('bots.token.none') }}</p>
+        <p v-else-if="!detailBridge" class="muted">{{ t('bots.token.none') }}</p>
 
-        <div class="section-actions">
+        <p v-if="detailBridge" class="bridge-note" data-testid="bot-bridge-token">{{ t('bots.bridge.token', bridgeParams) }}</p>
+        <div v-else class="section-actions">
           <button
             type="button"
             :class="['btn', tokenMeta ? 'btn-secondary btn-outline-danger' : 'btn-primary']"
@@ -238,10 +239,19 @@
         </ul>
       </section>
 
-      <BridgeBotGuide v-if="detailBot.bot_type === 'bridge'" :bot-id="detailBot.id" class="bridge-guide" />
+      <BridgeBotGuide v-if="detailBot.bot_type === 'bridge' && !detailBridge" :bot-id="detailBot.id" class="bridge-guide" />
+
+      <!-- A managed bridge's bot: its token and removal belong to the bridge. -->
+      <section v-if="detailBridge" class="settings-section" data-testid="bot-bridge-managed">
+        <h3 class="section-title">{{ t('bots.bridge.title') }}</h3>
+        <p class="section-description">{{ t('bots.bridge.remove', bridgeParams) }}</p>
+        <router-link :to="bridgeSettingsLink(detailBridge)" class="bridge-link" data-testid="bot-bridge-settings">
+          {{ t('bots.bridge.open') }}
+        </router-link>
+      </section>
 
       <!-- Delete -->
-      <section class="settings-section danger-zone">
+      <section v-else class="settings-section danger-zone">
         <div class="danger-row">
           <div>
             <h3 class="section-title">{{ t('bots.delete.title') }}</h3>
@@ -498,6 +508,15 @@ interface ConnectionRow {
   copyable: boolean
 }
 
+/** The managed bridge a bot relays as (get_owned_bridge_bots). */
+interface BridgeOwner {
+  platform: 'discord' | 'matrix'
+  serverId: string
+  serverName: string | null
+}
+
+const BRIDGE_PLATFORM_NAMES: Record<BridgeOwner['platform'], string> = { discord: 'Discord', matrix: 'Matrix' }
+
 const { t } = useI18n()
 const toast = useToast()
 const { confirm } = useConfirmDialog()
@@ -551,6 +570,7 @@ const myBots = ref<BotRow[]>([])
 const serverCounts = ref<Record<string, number>>({})
 const botServers = ref<Record<string, Array<{ id: string; name: string }>>>({})
 const presence = ref<Record<string, BotPresenceRow>>({})
+const bridgeBots = ref<Record<string, BridgeOwner>>({})
 let presenceTimer: ReturnType<typeof setInterval> | null = null
 
 function isOnline(botId: string): boolean {
@@ -569,7 +589,7 @@ async function loadMyBots() {
     if (error) throw error
     // Integration bots back channel webhooks and are managed from the channel's settings.
     myBots.value = ((data ?? []) as BotRow[]).filter(bot => bot.bot_type !== 'integration')
-    await Promise.all([loadServerCounts(), loadPresence()])
+    await Promise.all([loadServerCounts(), loadPresence(), loadBridgeBots()])
   } catch (error) {
     debug.error('Failed to load bots:', error)
     toast.error(t('bots.loadFailed'))
@@ -599,6 +619,26 @@ async function loadServerCounts() {
   }
   const rows = (data ?? []) as Array<{ bot_id: string; server_count: number }>
   serverCounts.value = Object.fromEntries(rows.map(r => [r.bot_id, r.server_count]))
+}
+
+async function loadBridgeBots() {
+  const { data, error } = await supabase.rpc('get_owned_bridge_bots')
+  if (error) {
+    // The database refuses those bots' token and delete calls either way.
+    debug.warn('get_owned_bridge_bots failed:', error)
+    bridgeBots.value = {}
+    return
+  }
+  const rows = (data ?? []) as Array<{ bot_id: string; platform: string; server_id: string; server_name: string | null }>
+  bridgeBots.value = Object.fromEntries(rows.map(row => [row.bot_id, {
+    platform: row.platform === 'matrix' ? 'matrix' : 'discord',
+    serverId: row.server_id,
+    serverName: row.server_name,
+  }]))
+}
+
+function bridgeSettingsLink(owner: BridgeOwner) {
+  return { name: 'ServerSettings', params: { serverId: owner.serverId }, query: { section: 'bridges', tab: owner.platform } }
 }
 
 /** "In Town Hall, ARM sucks and 3 more"; the bare count when names are not loaded. */
@@ -634,6 +674,11 @@ async function loadPresence() {
 
 const detailBotId = ref<string | null>(null)
 const detailBot = computed(() => myBots.value.find(b => b.id === detailBotId.value) ?? null)
+const detailBridge = computed(() => (detailBot.value ? bridgeBots.value[detailBot.value.id] ?? null : null))
+const bridgeParams = computed(() => ({
+  platform: detailBridge.value ? BRIDGE_PLATFORM_NAMES[detailBridge.value.platform] : '',
+  server: detailBridge.value?.serverName || t('bots.bridge.aServer'),
+}))
 
 const editForm = reactive({
   display_name: '',
@@ -768,6 +813,7 @@ async function handleBotAvatarUpload(event: Event) {
 }
 
 async function deleteBot(bot: BotRow) {
+  if (bridgeBots.value[bot.id]) return
   const name = botName(bot)
   const confirmed = await confirm({
     title: t('bots.delete.confirmTitle', { name }),
@@ -826,7 +872,7 @@ async function loadTokenMeta(botId: string) {
 
 async function resetToken() {
   const bot = detailBot.value
-  if (!bot || resettingToken.value) return
+  if (!bot || resettingToken.value || detailBridge.value) return
 
   if (tokenMeta.value) {
     const confirmed = await confirm({
@@ -1108,6 +1154,24 @@ onBeforeUnmount(() => {
   color: var(--text-muted, var(--text-secondary));
   font-size: 13px;
   margin: 0;
+}
+
+.bridge-note {
+  margin: 16px 0 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+.bridge-link {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--text-link);
+}
+
+.bridge-link:focus-visible {
+  outline: 2px solid var(--harmony-primary);
+  outline-offset: 2px;
 }
 
 .loading-state,
