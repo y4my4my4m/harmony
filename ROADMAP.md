@@ -24,7 +24,7 @@ These ship before anything else. Nothing is open.
 4. **Warn before posting a sign-in link.**
    Invitation and password-reset links carry a single-use token: whoever opens one first can claim the account, and a self-hoster pasted one into a public support channel. The composer recognises Harmony and GoTrue sign-in links (`/auth/v1/verify?token=…`, `/reset-password?…token_hash=…`) in any message and asks before sending, with "Send anyway" and a short explanation; a link already posted shows a muted "sign-in link" hint instead of a preview.
 
-5. **Connected accounts (1.9.9).**
+5. **Connected accounts.**
    An account gains a sign-in provider (Discord, Google, GitHub, Twitch or an instance's own) only through a first sign-in whose verified address equals the account's, where the provider shares the default linking domain (`PROVIDER_LINKING_DOMAINS`). With another address that sign-in makes a second account, and a connection is neither shown nor removable. **User settings** lists the account's providers, connects one whatever its address (`linkIdentity`) and removes one (`unlinkIdentity`), the last way to sign in excepted. GoTrue takes both calls only with `GOTRUE_SECURITY_MANUAL_LINKING_ENABLED`, which the self-host stack sets on update. To settle: a provider identity that belongs to another account, accounts made through a provider kept apart (`is_sso_user`), the return from the provider in the desktop and Android apps, and whether connecting asks for a second factor.
 
 *(Notifications of new reports to instance staff and a server's moderators, and custom emoji in announcements, shipped in 1.9.7.)*
