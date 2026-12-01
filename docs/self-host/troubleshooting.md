@@ -100,8 +100,9 @@ harmony logs SERVICE      # one service's log; federation, supabase for groups
 |---|---|---|
 | `the checkout is detached at …; set the target: harmony update --version X.Y.Z` | The checkout sits on a commit that is not a release tag | `harmony update --version X.Y.Z`, or `--version edge` |
 | `branch … tracks no remote branch; set the target: harmony update --version X.Y.Z` | A local branch without an upstream | Pass `--version` |
-| `git could not fast-forward … (local commits or changes to tracked files…)` | Edits to files git tracks in the checkout | `git -C /opt/harmony status` shows them; undo them. Instance settings belong in the `.env` files, which git ignores |
-| `git could not switch to branch … (local changes to tracked files?…)`, `git could not check out …` | Same | Same |
+| `Your local changes to the following files would be overwritten by checkout`, then `git could not check out … (local changes to tracked files? …)` | 1.9.8 or older: an edit to a file the release also changes | [Local changes stop an update](#local-changes) |
+| `edits to … conflict with …` | An edit and the release change the same lines. The checkout is where it was, the edits in place | Move the change into `self-host/docker-compose.override.yml` ([Local changes](/self-host/configuration#local-changes)), `git -C /opt/harmony checkout -- FILE`, then `harmony update` |
+| `git could not fast-forward … (local commits…)`, `git could not check out …` | Local commits, or a file of yours where the release puts one | `git -C /opt/harmony status` shows them |
 | `branch … has diverged from …; reconcile it by hand` | Local commits on the branch | Reset or rebase the branch by hand |
 | `… is no branch, tag or commit of origin` | `--version` names nothing | Check the version; release `X.Y.Z` means tag `vX.Y.Z` |
 | `… free on … (…); an update pulls images and writes a backup, and leaves at least 1.0 GB free.` | Less than 1 GB free once container logs over 100 MB are emptied. Nothing but those logs changed | Free space and run `harmony update` again; see [After the disk filled](#disk-full) |
@@ -138,6 +139,35 @@ harmony logs SERVICE      # one service's log; federation, supabase for groups
 | `the restored database has no migration ledger; see …. The previous data is in: …` | The dump did not load | Read the log; the previous database and uploads are kept under the names printed |
 | `could not write the Vault key into the db-config volume` | The database image could not run to write the key | `harmony logs db` |
 | `could not extract uploads; the database is restored` | `storage.tar` could not be unpacked | Check disk space, then run the restore again |
+
+## Local changes stop an update {#local-changes}
+
+Up to 1.9.8, `harmony update` stops at `code` when a file git tracks has an
+edit and the release changes that file:
+
+```
+error: Your local changes to the following files would be overwritten by checkout:
+	self-host/supabase-overrides.yml
+```
+
+Nothing changed: the checkout and the containers are as they were. To keep the
+edit and update:
+
+1. Save it: `git -C /opt/harmony diff > ~/local-edits.patch`.
+2. Put the change where updates leave it. Uploads on S3 or Cloudflare R2 take
+   `STORAGE_BACKEND=s3` and the `STORAGE_S3_*` keys of
+   [`supabase/.env`](/self-host/configuration#supabase-env) from 1.9.8; sign-in
+   providers take **Admin** → **Instance** → **Authentication**. Anything else
+   goes in [`self-host/docker-compose.override.yml`](/self-host/configuration#local-changes),
+   which reads its `${NAME}` variables from `self-host/.env`, not
+   `supabase/.env`. Do this first, so no service restarts without the setting.
+3. Return the file to the release and update:
+   `git -C /opt/harmony checkout -- self-host/supabase-overrides.yml`, then
+   `harmony update`.
+4. `harmony doctor` then shows no `checkout` warning.
+
+From 1.9.9, `harmony update` does this itself (see
+[Edits to tracked files](/self-host/update-backup#tracked-edits)).
 
 ## After the disk filled {#disk-full}
 

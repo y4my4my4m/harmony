@@ -11,7 +11,8 @@
 #   roles.sql         pg_dumpall --globals-only: the roles, with their password
 #                     hashes, grants and settings
 #   config.tar        .env, federation.env, bot-gateway.env, discord-bridge.env, matrix-bridge.env,
-#                     livekit.yaml, supabase/.env, and supabase/pgsodium_root.key
+#                     livekit.yaml, docker-compose.override.yml, supabase/.env, and
+#                     supabase/pgsodium_root.key
 #                     (the key Supabase Vault secrets are encrypted with)
 #   storage.tar       uploaded files (supabase/volumes/storage) with their
 #                     extended attributes, where Supabase Storage keeps each
@@ -35,7 +36,7 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
 
 DB_DATA_DIR="$SELF_HOST_DIR/supabase/volumes/db/data"
 STORAGE_DIR="$SELF_HOST_DIR/supabase/volumes/storage"
-CONFIG_FILES=(.env federation.env bot-gateway.env discord-bridge.env matrix-bridge.env livekit.yaml supabase/.env)
+CONFIG_FILES=(.env federation.env bot-gateway.env discord-bridge.env matrix-bridge.env livekit.yaml docker-compose.override.yml supabase/.env)
 PGSODIUM_KEY=/etc/postgresql-custom/pgsodium_root.key
 
 # storage_cmd MODE TOOL: sets RUN to TOOL, as root, in the database image, on

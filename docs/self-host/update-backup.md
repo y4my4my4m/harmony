@@ -24,7 +24,8 @@ In order, it:
 1. **Fetches the new code** from the git remote and checks out the target
    (see [Choose a version](#choose-a-version)). When the code changed, the
    rest of the update runs from the new `update.sh`, so its steps match the
-   new code.
+   new code. Edits to files git tracks go along (see
+   [Edits to tracked files](#tracked-edits)).
 2. **Merges new configuration keys** (`configure.sh --non-interactive`):
    existing values stay, new keys are added. The image tag follows the
    checkout: `X.Y.Z` on tag `vX.Y.Z`, otherwise `edge`. On an instance whose
@@ -121,6 +122,36 @@ HARMONY_REGISTRY=ghcr.io/<owner> HARMONY_REMOTE=<fork remote> harmony update --v
 returns to the upstream images. `DISCORD_BRIDGE_REGISTRY` and `MATRIX_BRIDGE_REGISTRY` do the
 same for the bridge images, published by each bridge repository's own workflow.
 
+### Edits to tracked files {#tracked-edits}
+
+A release replaces the files git tracks in the checkout. Up to 1.9.8, an edit
+to one that the release also changes stops the update at `code` with
+`Your local changes to the following files would be overwritten by checkout`
+([the way out](/self-host/troubleshooting#local-changes)). From 1.9.9,
+`harmony update`:
+
+1. Saves the edits in `self-host/backups/local-edits-TIME-XXXX/`:
+   `changes.patch` and a copy of each edited file under `files/`. Deleting old
+   update backups leaves these.
+2. Moves an edit of `supabase-overrides.yml` or `docker-compose.yml` into
+   [`docker-compose.override.yml`](/self-host/configuration#local-changes),
+   which it creates, when Compose renders the same configuration from it there,
+   and returns the file to the release. It does this on every run, with or
+   without a newer release. Compose reads the override's variables from
+   `.env`, so the `supabase/.env` lines of variables the edit reads move to
+   `.env`, and `supabase/.env` keeps a comment in their place. A `COMPOSE_FILE`
+   in `.env` gets the override added. An edit that drops a setting, one that
+   reads a variable Harmony or the Supabase stack keeps in `supabase/.env`, and
+   any edit while a `docker-compose.override.yml` exists, stays in its file.
+3. Carries the other edits across the checkout by three-way merge, the way
+   `git stash` and `git stash pop` would.
+4. Stops at `code` when an edit and the release change the same lines, naming
+   the files, with the checkout back where it was and the edits in place. An
+   update interrupted during this step (Ctrl-C, a dropped SSH session) leaves
+   the checkout and the edits the same way.
+5. Names each setting of `docker-compose.override.yml` that the release
+   changes. The override's value stays; it applies over the release's.
+
 ### When an update stops
 
 A failure stops the update at its step and prints
@@ -195,7 +226,7 @@ writes `self-host/backups/YYYYmmdd-HHMMSS/`, readable only by its owner:
 |---|---|
 | `database.dump` | The whole database in `pg_dump` custom format: accounts and sign-in, storage metadata, and all of Harmony's data |
 | `roles.sql` | The database roles, with their password hashes, grants and settings (`pg_dumpall --globals-only`) |
-| `config.tar` | `.env`, `federation.env`, `bot-gateway.env`, `discord-bridge.env`, `matrix-bridge.env`, `livekit.yaml` and `supabase/.env` (those that exist), and `supabase/pgsodium_root.key`, the key Supabase Vault encrypts its secrets with |
+| `config.tar` | `.env`, `federation.env`, `bot-gateway.env`, `discord-bridge.env`, `matrix-bridge.env`, `livekit.yaml`, `docker-compose.override.yml` and `supabase/.env` (those that exist), and `supabase/pgsodium_root.key`, the key Supabase Vault encrypts its secrets with |
 | `storage.tar` | Uploaded files (`supabase/volumes/storage`) with their extended attributes, where Supabase Storage keeps each file's content type. Absent with `--no-storage` |
 | `manifest` | `created`, `commit`, `version`, `domain`, `supabase_ref`, `migration` (the newest applied) and `contents` |
 

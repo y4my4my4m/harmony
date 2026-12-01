@@ -39,6 +39,9 @@ so do `harmony config` and `harmony update`.
 The web container has no file of its own: `docker-compose.yml` passes it
 values from `.env` (see [Web app](#web-app)).
 
+`docker-compose.override.yml` beside them is yours alone: nothing writes it
+(see [Local changes](#local-changes)).
+
 These files hold the only copy of the instance's secrets. `harmony backup`
 saves them with the database.
 
@@ -356,6 +359,37 @@ it at each provider ([OAuth](/self-host/oauth)).
 `federation.env` and under `redis:` in `livekit.yaml`. `configure.sh` does not
 update those copies; change all three together.
 :::
+
+### Local changes {#local-changes}
+
+A setting that no `.env` key, `harmony config` option or admin panel page
+covers goes in `self-host/docker-compose.override.yml`, a file you create.
+Docker Compose loads it after `docker-compose.yml` and the Supabase stack that
+file includes, and merges it over every service, Supabase's among them. git
+ignores it, `harmony update` leaves it alone and `harmony backup` saves it with
+the configuration. A variable on the storage service:
+
+```yaml
+services:
+  storage:
+    environment:
+      TUS_ALLOW_S3_TAGS: "false"
+```
+
+Apply it from `self-host/` with `docker compose up -d`; `docker compose config`
+prints the merged result. Compose merges `environment` by name, adds the items
+of `ports` and `volumes`, and replaces `command` and `entrypoint` whole.
+`!reset` drops a setting: `IMGPROXY_MAX_ANIMATION_FRAMES: !reset null` under
+`imgproxy`'s `environment`. A `${NAME}` in the override reads `NAME` from
+`self-host/.env`; only the Supabase files read `supabase/.env`. With
+`HARMONY_BUILD=1`, `COMPOSE_FILE` in `.env` names the files Compose loads, and
+`configure.sh` lists the override last once it exists. A setting the override
+gives stays when a release changes it; `harmony update` names each one.
+
+The files git tracks, `docker-compose.yml`, `supabase-overrides.yml` and the
+`Caddyfile` among them, change with each release. Edits to them are handled
+by [`harmony update`](/self-host/update-backup#tracked-edits) and named by
+[`harmony doctor`](/self-host/cli) (`checkout`).
 
 ## Manual deployment
 

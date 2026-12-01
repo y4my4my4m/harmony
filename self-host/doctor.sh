@@ -142,6 +142,7 @@ check_host() {
 
 	check_container_logs
 	check_files
+	check_checkout
 
 	local last age
 	last="$(latest_backup)"
@@ -199,6 +200,45 @@ check_files() {
 	[[ "$(env_get "$ENV_FILE" COMPOSE_FILE)" != *docker-compose.build.yml* ]] || level=FAIL
 	report "$level" files "${#unread[@]} files or directories the containers read lack o+r (first: ${unread[0]}); a container that runs as another user cannot read them" \
 		"bash $SELF_HOST_DIR/configure.sh --non-interactive (keeps every answer; harmony update runs it)"
+}
+
+# Edits to tracked files (tracked_edits, lib.sh). harmony update moves an edit of
+# supabase-overrides.yml or docker-compose.yml into docker-compose.override.yml when
+# local_edit_movable holds, no override exists yet and Compose renders the same configuration
+# from it; it carries the rest across a
+# release by three-way merge and stops, the checkout as it was, on a conflict. COMPOSE_FILE
+# without docker-compose.override.yml leaves the override out.
+check_checkout() {
+	local f cf
+	local -a movable=() stuck=() other=()
+	git -C "$REPO_DIR" rev-parse --git-dir >/dev/null 2>&1 || return 0
+	while IFS= read -r f; do
+		[[ -n "$f" ]] || continue
+		if [[ " ${LOCAL_EDIT_COMPOSE[*]} " != *" $f "* ]]; then
+			other+=("$f")
+		elif [[ ! -e "$LOCAL_OVERRIDE" && -f "$REPO_DIR/$f" ]] && local_edit_movable "$f"; then
+			movable+=("$f")
+		else
+			stuck+=("$f")
+		fi
+	done < <(tracked_edits)
+	if [[ ${#movable[@]} -eq 0 && ${#stuck[@]} -eq 0 && ${#other[@]} -eq 0 ]]; then
+		report OK checkout "no edits to tracked files"
+	fi
+	[[ ${#movable[@]} -eq 0 ]] ||
+		report WARN checkout "edited: ${movable[*]}; Compose settings of this instance belong in self-host/docker-compose.override.yml" \
+			"harmony update (moves the edit there)"
+	[[ ${#stuck[@]} -eq 0 ]] ||
+		report WARN checkout "edited: ${stuck[*]}; harmony update cannot move the edit into docker-compose.override.yml, and a release that changes the same lines stops it" \
+			"put the change in self-host/docker-compose.override.yml (!reset drops a setting), then git -C $REPO_DIR checkout -- ${stuck[*]}"
+	[[ ${#other[@]} -eq 0 ]] ||
+		report WARN checkout "edited: ${other[*]}; a release that changes the same lines stops harmony update" \
+			"git -C $REPO_DIR diff shows the edit; git -C $REPO_DIR checkout -- FILE returns a file to the release"
+	cf="$(env_get "$ENV_FILE" COMPOSE_FILE)"
+	if [[ -n "$cf" && -e "$LOCAL_OVERRIDE" && ":$cf:" != *:docker-compose.override.yml:* ]]; then
+		report WARN override "COMPOSE_FILE in .env leaves out docker-compose.override.yml, so Compose does not load it" \
+			"bash $SELF_HOST_DIR/configure.sh --non-interactive (adds it after the build overlay)"
+	fi
 }
 
 # --- containers ----------------------------------------------------------------

@@ -7,6 +7,8 @@ bot-gateway.env
 discord-bridge.env
 matrix-bridge.env
 livekit.yaml
+# The instance's own Compose settings, merged over every service.
+docker-compose.override.yml
 # mktemp siblings left by an interrupted configure.sh
 .env.??????
 federation.env.??????

@@ -181,6 +181,18 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   went wrong with that request". Storage tagged the bookkeeping objects of a large upload, and R2
   refuses tagged objects. Tags are now off unless `STORAGE_S3_TAGS=true` in `supabase/.env`.
   Self-host: `harmony update` applies it.
+- **An edit to `supabase-overrides.yml` stopped `harmony update`** at "Your local changes to the
+  following files would be overwritten by checkout", as did an edit to any file git tracks that
+  the release changes. A self-hosted instance's own Compose settings now live in
+  `self-host/docker-compose.override.yml`, which git ignores and backups include. `harmony update`
+  saves every edit to a tracked file in `backups/local-edits-*`, moves an edit of
+  `supabase-overrides.yml` or `docker-compose.yml` into that override when Compose renders the
+  same configuration, with the variables of `supabase/.env` it reads, carries other edits across
+  the update by three-way merge, and stops with everything as it was when an edit conflicts with
+  the release or the update is interrupted. It names each setting of the override that a release
+  changes. `harmony doctor` names edited tracked files. An update from 1.9.8 or older still
+  stops on such an edit; see
+  [Local changes stop an update](https://docs.mony.lol/self-host/troubleshooting#local-changes).
 
 ## [1.9.8] - 2026-11-25
 

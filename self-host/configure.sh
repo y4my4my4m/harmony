@@ -781,13 +781,23 @@ for reg in HARMONY_REGISTRY DISCORD_BRIDGE_REGISTRY MATRIX_BRIDGE_REGISTRY; do
 		env_set "$ENV_FILE" "$reg" "${!reg}"
 	fi
 done
+# COMPOSE_FILE stops Compose loading docker-compose.override.yml by itself; listed last, the
+# instance's override still applies over the build overlay.
+BUILD_FILES=docker-compose.yml:docker-compose.build.yml
+compose_file="$(env_get "$ENV_FILE" COMPOSE_FILE)"
 case "$(printf '%s' "${HARMONY_BUILD:-}" | lower)" in
-	1|y|yes|true)
-		env_set "$ENV_FILE" COMPOSE_FILE docker-compose.yml:docker-compose.build.yml ;;
-	0|n|no|false)
-		[[ "$(env_get "$ENV_FILE" COMPOSE_FILE)" != docker-compose.yml:docker-compose.build.yml ]] ||
-			env_del "$ENV_FILE" COMPOSE_FILE ;;
+	1|y|yes|true) compose_file="$BUILD_FILES" ;;
+	0|n|no|false) [[ "${compose_file%:docker-compose.override.yml}" != "$BUILD_FILES" ]] || compose_file="" ;;
 esac
+if [[ "${compose_file%:docker-compose.override.yml}" == "$BUILD_FILES" ]]; then
+	compose_file="$BUILD_FILES"
+	[[ ! -f "$SCRIPT_DIR/docker-compose.override.yml" ]] || compose_file+=":docker-compose.override.yml"
+fi
+if [[ -n "$compose_file" ]]; then
+	env_set "$ENV_FILE" COMPOSE_FILE "$compose_file"
+elif [[ -n "$(env_get "$ENV_FILE" COMPOSE_FILE)" ]]; then
+	env_del "$ENV_FILE" COMPOSE_FILE
+fi
 env_set     "$ENV_FILE" HARMONY_HTTP_PORT "$HTTP_PORT"
 env_set     "$ENV_FILE" HARMONY_HTTPS_PORT "$HTTPS_PORT"
 # Runtime frontend config: the web container writes /config.json from it.

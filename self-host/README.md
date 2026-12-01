@@ -64,6 +64,7 @@ when installed as root):
 | `discord-bridge.env` | configure.sh | bridge host secret (Discord bridge hosting enabled) |
 | `matrix-bridge.env` | configure.sh | bridge host secret (Matrix bridge hosting enabled) |
 | `livekit.yaml` | configure.sh | LiveKit (voice enabled) |
+| `docker-compose.override.yml` | you | this instance's own Compose settings, merged over every service; updates leave it alone |
 | `supabase/` | configure.sh | upstream Supabase `docker/` at the pinned commit; `supabase/.env` holds its secrets, SMTP and auth settings; `supabase/volumes/` the database and uploads |
 | `backups/` | harmony backup, update | backups |
 

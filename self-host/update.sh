@@ -3,7 +3,14 @@
 # Harmony self-host updater
 # =============================================================================
 # Steps; a failure stops the update and says what state it left:
-#   1. check out the new code
+#   1. check out the new code. Edits to tracked files are saved in
+#      backups/local-edits-*; one of supabase-overrides.yml or docker-compose.yml
+#      moves into docker-compose.override.yml when Compose renders the same
+#      configuration from it there, the supabase/.env variables it reads moving
+#      to .env, and the rest cross the checkout by three-way merge. An edit in
+#      conflict, or a signal, leaves the checkout where it was with the edits;
+#      the override's settings the release changes are named
+#      (local_edits_keep, carry_edits, override_changes_warn, lib.sh)
 #   2. merge new configuration keys (configure.sh --non-interactive); the image
 #      tag follows the checkout (X.Y.Z at tag vX.Y.Z, otherwise edge); the auth,
 #      storage and realtime images (GOTRUE_IMAGE, STORAGE_IMAGE, REALTIME_IMAGE)
@@ -54,12 +61,18 @@ REMOTE="${HARMONY_REMOTE:-origin}"
 
 STEP=start
 BACKUP_PATH=""
+# shellcheck disable=SC2317
 on_exit() {
 	local rc=$?
+	# An interrupted step 1 returns the edits it set aside.
+	[[ -z "$MOVE_FILE" ]] || local_edits_undo_move
+	[[ -z "$MOVE_TMP" ]] || rm -rf "$MOVE_TMP"
+	carry_restore
 	[[ $rc -eq 0 ]] && return
 	printf '\nUpdate stopped during: %s\n' "$STEP" >&2
 	case "$STEP" in
-		code)      echo "The checkout is unchanged or at the target; no container was touched." >&2 ;;
+		code)      echo "The checkout is unchanged or at the target; no container was touched." >&2
+		           [[ -z "$EDITS_DIR" ]] || echo "Edits to tracked files are saved in self-host/${EDITS_DIR#"$SELF_HOST_DIR/"}." >&2 ;;
 		configure) echo "New code is checked out; containers still run the previous version. Fix the error and re-run the update." >&2 ;;
 		space)     echo "New code is checked out; containers still run the previous version, the database is unchanged. Free space and re-run the update." >&2 ;;
 		images)    echo "Containers still run the previous version; the database is unchanged. Re-run the update once images are available." >&2 ;;
@@ -73,6 +86,10 @@ on_exit() {
 main() {
 	cd "$SCRIPT_DIR"
 	trap on_exit EXIT
+	# Without these, the EXIT trap of a signalled bash sees status 0.
+	trap 'exit 129' HUP
+	trap 'exit 130' INT
+	trap 'exit 143' TERM
 
 	[[ -f "$ENV_FILE" ]] || die "self-host/.env is missing; this is not a configured install (run harmony install)"
 	command -v git >/dev/null || die "git is required"
@@ -168,11 +185,38 @@ main() {
 	info "Check the instance: harmony doctor"
 }
 
+# Saves the edits to tracked files and moves those of the Compose files into
+# docker-compose.override.yml (local_edits_save, local_edits_to_override; lib.sh).
+# A process substitution would run the move in a subshell, out of on_exit's reach.
+local_edits_keep() {
+	local what f
+	EDITS_DIR="$(local_edits_save)"
+	[[ -n "$EDITS_DIR" ]] || return 0
+	info "Edits to tracked files ($(tracked_edits | paste -sd ' ')) saved in self-host/${EDITS_DIR#"$SELF_HOST_DIR/"}"
+	local_edits_to_override > "$EDITS_DIR/moved"
+	while read -r what f; do
+		case "$what" in
+			moved)     ok "$f: the edit now lives in self-host/docker-compose.override.yml" ;;
+			env)       ok "$f: moved from supabase/.env to .env, where docker-compose.override.yml reads it" ;;
+			unchanged) ok "$f: the edit changed no setting; the file is back at the release" ;;
+		esac
+	done < "$EDITS_DIR/moved"
+}
+
+# die_switch TARGET: the reason carry_edits gave for not reaching TARGET.
+die_switch() {
+	[[ -n "$CONFLICTS" ]] || die "git could not check out $1 ('git -C $REPO_DIR status')"
+	die "edits to $CONFLICTS conflict with $1. The checkout is back at $(git -C "$REPO_DIR" describe --tags --always) with the edits in place, and they are saved in self-host/${EDITS_DIR#"$SELF_HOST_DIR/"}. Compose settings belong in self-host/docker-compose.override.yml (https://docs.mony.lol/self-host/configuration#local-changes): move the edit there, return the file to the release with 'git -C $REPO_DIR checkout -- FILE', and re-run the update."
+}
+
 update_code() {
 	local branch ref="${HARMONY_REF:-}" git=(git -C "$REPO_DIR") current newest
 	"${git[@]}" rev-parse --git-dir >/dev/null 2>&1 || die "$REPO_DIR is not a git checkout; update.sh updates through git"
+	START_HEAD="$("${git[@]}" rev-parse HEAD)"
+	START_BRANCH="$("${git[@]}" symbolic-ref -q --short HEAD || true)"
 	info "Fetching $REMOTE..."
 	"${git[@]}" fetch -q "$REMOTE" || die "git fetch $REMOTE failed"
+	local_edits_keep
 	if [[ -z "$ref" ]] && ! "${git[@]}" symbolic-ref -q HEAD >/dev/null; then
 		# Detached: on a release tag, follow releases.
 		current="$("${git[@]}" describe --tags --exact-match --match 'v[0-9]*' HEAD 2>/dev/null)" ||
@@ -189,13 +233,13 @@ update_code() {
 	if [[ -n "$ref" ]]; then
 		"${git[@]}" fetch -q "$REMOTE" "refs/tags/$ref:refs/tags/$ref" 2>/dev/null || true
 		if "${git[@]}" rev-parse -q --verify "refs/remotes/$REMOTE/$ref" >/dev/null; then
-			"${git[@]}" checkout -q "$ref" ||
-				die "git could not switch to branch $ref (local changes to tracked files? 'git -C $REPO_DIR status')"
-			"${git[@]}" merge -q --ff-only "$REMOTE/$ref" ||
-				die "branch $ref has diverged from $REMOTE/$ref; reconcile it by hand"
+			carry_edits checkout -q "$ref" || die_switch "branch $ref"
+			if ! carry_edits merge -q --ff-only "$REMOTE/$ref"; then
+				[[ -n "$CONFLICTS" ]] || die "branch $ref has diverged from $REMOTE/$ref; reconcile it by hand"
+				die_switch "$REMOTE/$ref"
+			fi
 		elif "${git[@]}" rev-parse -q --verify "$ref^{commit}" >/dev/null; then
-			"${git[@]}" checkout -q --detach "$ref" ||
-				die "git could not check out $ref (local changes to tracked files? 'git -C $REPO_DIR status')"
+			carry_edits checkout -q --detach "$ref" || die_switch "$ref"
 		else
 			die "$ref is no branch, tag or commit of $REMOTE"
 		fi
@@ -203,9 +247,12 @@ update_code() {
 		branch="$("${git[@]}" symbolic-ref -q --short HEAD)"
 		"${git[@]}" rev-parse -q --verify "$branch@{upstream}" >/dev/null ||
 			die "branch $branch tracks no remote branch; set the target: harmony update --version X.Y.Z"
-		"${git[@]}" merge -q --ff-only "$branch@{upstream}" ||
-			die "git could not fast-forward $branch (local commits or changes to tracked files; 'git -C $REPO_DIR status')"
+		if ! carry_edits merge -q --ff-only "$branch@{upstream}"; then
+			[[ -n "$CONFLICTS" ]] || die "git could not fast-forward $branch (local commits; 'git -C $REPO_DIR status')"
+			die_switch "$branch@{upstream}"
+		fi
 	fi
+	override_changes_warn
 }
 
 main "$@"; exit

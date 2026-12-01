@@ -753,6 +753,343 @@ prune_update_backups() {
 	fi
 }
 
+# --- local edits -----------------------------------------------------------------
+# self-host/docker-compose.override.yml holds an instance's own Compose settings; git ignores it.
+# Compose loads it by itself while COMPOSE_FILE is unset, merged after `include:` is resolved, so
+# it changes Supabase's services as well as Harmony's. An edit to a tracked file stops `git
+# checkout` of a release that changes the same file.
+LOCAL_OVERRIDE="$SELF_HOST_DIR/docker-compose.override.yml"
+# Tracked Compose files whose edits move into LOCAL_OVERRIDE, relative to REPO_DIR.
+LOCAL_EDIT_COMPOSE=(self-host/supabase-overrides.yml self-host/docker-compose.yml)
+
+# Tracked files that differ from HEAD, staged or not, one per line, relative to REPO_DIR.
+tracked_edits() { git -C "$REPO_DIR" diff --name-only HEAD -- 2>/dev/null || true; }
+
+# Digest of the configuration `docker compose config` renders in self-host/ with every profile on,
+# the files COMPOSE_FILE names as compose() runs them; status 1 when Compose refuses it.
+# Interpolated values, secrets among them, do not leave the pipe.
+compose_render() {
+	local out
+	out="$(cd "$SELF_HOST_DIR" && docker compose --profile '*' config 2>/dev/null | sha256sum
+		exit "${PIPESTATUS[0]}")" || return 1
+	printf '%s' "${out%% *}"
+}
+
+# Block-style YAML, read by the compose_* helpers below: a path of mapping keys names each value;
+# a sequence item is named by its text, or by NAME for NAME=value. Values of the first file go to
+# P, of the second to E (order, RI: their order and indent), of the third to O. A carriage return
+# and trailing blanks do not count, nor do comments and blank lines; a line outside that subset
+# sets bad.
+# shellcheck disable=SC2016
+COMPOSE_YAML_AWK='
+function flush() {
+	if (cur == "") return
+	if (f == 1) P[cur] = txt
+	else if (f == 2) { if (!(cur in E)) order[++n] = cur; E[cur] = txt; RI[cur] = rind }
+	else O[cur] = txt
+	cur = ""
+}
+function path(   i, p) { p = ""; for (i = 1; i <= sp; i++) p = p (i > 1 ? SUBSEP : "") sk[i]; return p }
+# A key with no value and nothing under it is a value of its own.
+function settle(ind, seq) {
+	if (pend == "") return
+	if (ind > pind || (seq && ind == pind)) { pend = ""; return }
+	cur = pend; txt = pline; rind = pind; pend = ""; sp--; flush()
+}
+function parent(p, c, k) { return substr(p, 1, length(p) - length(c[k]) - 1) }
+{ sub(/\r$/, ""); sub(/[ \t]+$/, "") }
+FNR == 1 { flush(); settle(-1, 0); sp = 0; f++ }
+/^[ ]*(#.*)?$/ || /^(---|\.\.\.)/ { next }
+{
+	match($0, /^ */); ind = RLENGTH; s = substr($0, ind + 1)
+	if (cur != "" && ind > rind) { txt = txt "\n" $0; next }
+	flush()
+	seq = (s ~ /^-( |$)/)
+	settle(ind, seq)
+	while (sp > 0 && (si[sp] > ind || (!seq && si[sp] == ind))) sp--
+	if (seq) {
+		id = substr(s, 3)
+		if (id ~ /^[A-Za-z_][A-Za-z0-9_]*(=|$)/) sub(/=.*/, "", id)
+		cur = path() SUBSEP "[" id "]"; txt = $0; rind = ind
+		next
+	}
+	if (!match(s, /^("[^"]*"|\047[^\047]*\047|[^ #"\047][^:#]*)[ ]*:( |$)/)) { bad = 1; next }
+	key = substr(s, 1, RLENGTH); rest = substr(s, RLENGTH + 1)
+	sub(/[ ]*:[ ]?$/, "", key); sub(/^[ ]+/, "", rest)
+	sk[++sp] = key; si[sp] = ind
+	if (rest == "" || rest ~ /^#/ || rest ~ /^&[^ ]+[ ]*(#.*)?$/) { pend = path(); pline = $0; pind = ind; next }
+	cur = path(); txt = $0; rind = ind; sp--
+}
+END { flush(); settle(-1, 0) }
+'
+
+# compose_edit_override RELEASE EDITED: a Compose file that, merged over RELEASE, gives EDITED.
+# Compose appends sequence items and replaces command, entrypoint and healthcheck test, which come
+# out whole. Status 1, nothing printed, when EDITED drops a value (an override drops one only
+# through !reset) or has a line outside COMPOSE_YAML_AWK's subset.
+compose_edit_override() {
+	awk "$COMPOSE_YAML_AWK"'
+	END {
+		if (bad) exit 1
+		for (p in E) {
+			k = split(p, c, SUBSEP)
+			if (k > 1 && c[k] ~ /^\[/ && c[k - 1] ~ /^(command|entrypoint|test)$/ && (!(p in P) || P[p] != E[p]))
+				whole[parent(p, c, k)] = 1
+		}
+		for (p in P) {
+			if (p in E) continue
+			k = split(p, c, SUBSEP)
+			if (!(c[k] ~ /^\[/ && (parent(p, c, k) in whole))) exit 1
+		}
+		m = 0
+		for (i = 1; i <= n; i++) {
+			p = order[i]; k = split(p, c, SUBSEP)
+			if ((p in P) && P[p] == E[p] && !(c[k] ~ /^\[/ && (parent(p, c, k) in whole))) continue
+			for (j = 1; j < k && j <= m && pr[j] == c[j]; j++) ;
+			for (; j < k; j++) { printf "%" (2 * (j - 1)) "s%s:\n", "", c[j]; pr[j] = c[j] }
+			m = k - 1
+			nl = split(E[p], L, "\n"); sh = 2 * (k - 1) - RI[p]
+			for (j = 1; j <= nl; j++) {
+				if (sh >= 0) printf "%" sh "s%s\n", "", L[j]
+				else print substr(L[j], 1 - sh)
+			}
+		}
+	}' "$1" "$2"
+}
+
+# compose_override_overlap OLD NEW OVERRIDE: the values OVERRIDE sets that NEW changes from OLD,
+# one dotted path per line (services.storage.environment.REGION). An environment entry is the
+# same value as a mapping key or as NAME=value; command, entrypoint and healthcheck test count
+# whole. Status 1, nothing printed, when a file has a line outside COMPOSE_YAML_AWK's subset.
+compose_override_overlap() {
+	awk "$COMPOSE_YAML_AWK"'
+	function norm(p,   c, k, i, q) {
+		k = split(p, c, SUBSEP)
+		if (k > 1 && c[k] ~ /^\[/ && c[k - 1] ~ /^(command|entrypoint|test)$/) k--
+		q = ""
+		for (i = 1; i <= k; i++) { gsub(/^\[|\]$/, "", c[i]); q = q (i > 1 ? "." : "") c[i] }
+		return q
+	}
+	END {
+		if (bad) exit 1
+		for (p in P) if (!(p in E) || P[p] != E[p]) C[norm(p)] = 1
+		for (p in E) if (!(p in P)) C[norm(p)] = 1
+		for (p in O) {
+			o = norm(p)
+			for (q in C)
+				if (q == o || index(q, o ".") == 1 || index(o, q ".") == 1) { hit[o] = 1; break }
+		}
+		for (o in hit) print o
+	}' "$1" "$2" "$3" | sort
+	return "${PIPESTATUS[0]}"
+}
+
+# Saves the edits to tracked files in backups/local-edits-TIME-XXXX: changes.patch (git apply
+# applies it at the commit it names) and each edited file under files/. Prints the directory;
+# nothing without edits.
+local_edits_save() {
+	local dir f
+	[[ -n "$(tracked_edits)" ]] || return 0
+	mkdir -p "$BACKUP_DIR"
+	dir="$(mktemp -d "$BACKUP_DIR/local-edits-$(date -u +%Y%m%d-%H%M%S)-XXXX")" ||
+		die "could not create a directory in $BACKUP_DIR"
+	{
+		printf 'Edits to tracked files at %s\n\n' "$(git -C "$REPO_DIR" rev-parse HEAD)"
+		git -C "$REPO_DIR" diff --binary HEAD --
+	} > "$dir/changes.patch" || die "could not save the edits to tracked files in $dir"
+	while IFS= read -r f; do
+		[[ -f "$REPO_DIR/$f" ]] || continue
+		mkdir -p "$dir/files/$(dirname "$f")"
+		cp -p "$REPO_DIR/$f" "$dir/files/$f"
+	done < <(tracked_edits)
+	printf '%s' "$dir"
+}
+
+# override_env_moves OVERRIDE: the variables OVERRIDE interpolates ($VAR, ${VAR...}; $$ escapes
+# a dollar) that only supabase/.env defines, one per line. Compose reads the variables of
+# supabase-overrides.yml from supabase/.env (env_file of the include) and those of the override
+# from .env, so these move to .env with the edit. Status 1 when one is defined twice there, or is
+# named by a file of self-host/ or by the stack's docker-compose.yml: configure.sh and the stack
+# own those, and a copy in .env would miss their next change.
+override_env_moves() {
+	local n c
+	while IFS= read -r n; do
+		[[ -n "$n" ]] || continue
+		! grep -q "^$n=" "$ENV_FILE" 2>/dev/null || continue
+		c="$(grep -c "^$n=" "$SB_ENV" 2>/dev/null || true)"
+		[[ "${c:-0}" != 0 ]] || continue
+		[[ "$c" == 1 ]] || return 1
+		! git -C "$REPO_DIR" grep -qw -e "$n" HEAD -- self-host 2>/dev/null || return 1
+		! grep -qw -e "$n" "$SELF_HOST_DIR/supabase/docker-compose.yml" 2>/dev/null || return 1
+		printf '%s\n' "$n"
+	done < <(sed 's/\$\$//g' "$1" | grep -oE '\$\{?[A-Za-z_][A-Za-z0-9_]*' | sed 's/^\$[{]\{0,1\}//' | sort -u)
+}
+
+# env_move NAME FROM TO: the NAME= line of FROM appended to TO; FROM keeps a comment in its place
+# and its mode.
+env_move() {
+	local tmp
+	[[ ! -s "$3" || -z "$(tail -c 1 "$3")" ]] || echo >> "$3"
+	grep -m1 "^$1=" "$2" >> "$3"
+	tmp="$(mktemp "$2.XXXXXX")"
+	chmod --reference="$2" "$tmp" 2>/dev/null || chmod 600 "$tmp"
+	K="$1" awk '
+		index($0, ENVIRON["K"] "=") == 1 { print "# " ENVIRON["K"] " is in self-host/.env, where docker-compose.override.yml reads it"; next }
+		{ print }' "$2" > "$tmp"
+	mv "$tmp" "$2"
+}
+
+# local_edit_movable FILE: compose_edit_override expresses the edit of tracked FILE and its
+# variables can follow it (override_env_moves). Compose may still render another configuration.
+local_edit_movable() {
+	local out rc=1
+	out="$(mktemp)"
+	if compose_edit_override <(git -C "$REPO_DIR" show "HEAD:$1" 2>/dev/null) "$REPO_DIR/$1" > "$out" &&
+		{ [[ "$1" != self-host/supabase-overrides.yml ]] || override_env_moves "$out" >/dev/null; }; then
+		rc=0
+	fi
+	rm -f "$out"
+	return "$rc"
+}
+
+# Moves the edit of a tracked Compose file into docker-compose.override.yml when Compose renders
+# with the release's file and the override what it rendered with the edit; an edit that changes
+# nothing Compose renders returns the file to the release with no override. Variables of the edit
+# that only supabase/.env defines move to .env (override_env_moves); a COMPOSE_FILE of .env gains
+# the override. Prints "moved FILE" and "env NAME" for each variable moved, or "unchanged FILE".
+# Moves at most one file, and none when the override exists already (its YAML and the new one do
+# not concatenate) or when COMPOSE_FILE of the environment leaves the override out. An edit that
+# renders otherwise from the override stays in its file. MOVE_FILE names the file while a move is
+# unfinished; local_edits_undo_move returns the files to how they were.
+MOVE_TMP=""; MOVE_FILE=""
+local_edits_to_override() {
+	local f before cf n
+	local -a names
+	[[ ! -e "$LOCAL_OVERRIDE" ]] || return 0
+	[[ -z "${COMPOSE_FILE:-}" || ":$COMPOSE_FILE:" == *:docker-compose.override.yml:* ]] || return 0
+	before="$(compose_render)" || return 0
+	MOVE_TMP="$(mktemp -d)"
+	cp -p "$ENV_FILE" "$MOVE_TMP/env"
+	[[ ! -f "$SB_ENV" ]] || cp -p "$SB_ENV" "$MOVE_TMP/sb-env"
+	for f in "${LOCAL_EDIT_COMPOSE[@]}"; do
+		[[ -f "$REPO_DIR/$f" ]] || continue
+		! git -C "$REPO_DIR" diff --quiet HEAD -- "$f" 2>/dev/null || continue
+		git -C "$REPO_DIR" show "HEAD:$f" > "$MOVE_TMP/release" 2>/dev/null || continue
+		compose_edit_override "$MOVE_TMP/release" "$REPO_DIR/$f" > "$MOVE_TMP/override" || continue
+		names=()
+		if [[ "$f" == self-host/supabase-overrides.yml ]]; then
+			override_env_moves "$MOVE_TMP/override" > "$MOVE_TMP/names" || continue
+			mapfile -t names < "$MOVE_TMP/names"
+		fi
+		cp -p "$REPO_DIR/$f" "$MOVE_TMP/edited"
+		MOVE_FILE="$f"
+		if [[ -s "$MOVE_TMP/override" ]]; then
+			( umask 077; cp "$MOVE_TMP/override" "$LOCAL_OVERRIDE" )
+			for n in "${names[@]}"; do env_move "$n" "$SB_ENV" "$ENV_FILE"; done
+			cf="$(env_get "$ENV_FILE" COMPOSE_FILE)"
+			[[ -z "$cf" || ":$cf:" == *:docker-compose.override.yml:* ]] ||
+				env_set "$ENV_FILE" COMPOSE_FILE "$cf:docker-compose.override.yml"
+		fi
+		git -C "$REPO_DIR" checkout -q HEAD -- "$f"
+		if [[ "$(compose_render || true)" != "$before" ]]; then
+			local_edits_undo_move
+		elif [[ -e "$LOCAL_OVERRIDE" ]]; then
+			MOVE_FILE=""
+			printf 'moved %s\n' "$f"
+			[[ ${#names[@]} -eq 0 ]] || printf 'env %s\n' "${names[@]}"
+			break
+		else
+			MOVE_FILE=""
+			printf 'unchanged %s\n' "$f"
+		fi
+	done
+	rm -rf "$MOVE_TMP"
+	MOVE_TMP=""
+}
+
+# Returns the file, .env and supabase/.env of an unfinished move to how they were before it and
+# removes the override.
+local_edits_undo_move() {
+	[[ -n "$MOVE_FILE" ]] || return 0
+	cp -p "$MOVE_TMP/edited" "$REPO_DIR/$MOVE_FILE"
+	cp -p "$MOVE_TMP/env" "$ENV_FILE"
+	[[ ! -f "$MOVE_TMP/sb-env" ]] || cp -p "$MOVE_TMP/sb-env" "$SB_ENV"
+	rm -f "$LOCAL_OVERRIDE"
+	MOVE_FILE=""
+}
+
+# carry_edits GIT_ARGS...: git GIT_ARGS, a checkout or a fast-forward, with the edits to tracked
+# files set aside and merged back three-way. When git refuses, or an edit conflicts with the new
+# code, the checkout returns to START_HEAD with the edits (carry_restore), and the status is 1;
+# CONFLICTS then names the files that did not merge. CARRYING is 1 while the edits are set aside.
+# START_HEAD, START_BRANCH and EDITS_DIR are those of the first call when unset.
+START_HEAD=""; START_BRANCH=""; EDITS_DIR=""; CONFLICTS=""; CARRYING=""
+carry_edits() {
+	local g=(git -C "$REPO_DIR") step
+	CONFLICTS=""
+	if [[ -z "$START_HEAD" ]]; then
+		START_HEAD="$("${g[@]}" rev-parse HEAD)"
+		START_BRANCH="$("${g[@]}" symbolic-ref -q --short HEAD || true)"
+	fi
+	if [[ -z "$(tracked_edits)" ]]; then "${g[@]}" "$@"; return; fi
+	[[ -n "$EDITS_DIR" ]] || EDITS_DIR="$(local_edits_save)"
+	step="$EDITS_DIR/step.patch"
+	( umask 077
+	  [[ -e "$EDITS_DIR/carried.patch" ]] || "${g[@]}" diff --binary HEAD -- > "$EDITS_DIR/carried.patch"
+	  "${g[@]}" diff --binary HEAD -- > "$step" ) || return 1
+	CARRYING=1
+	"${g[@]}" reset -q --hard
+	if "${g[@]}" "$@"; then
+		if "${g[@]}" apply --3way --whitespace=nowarn "$step" >/dev/null 2>&1; then
+			"${g[@]}" reset -q
+			CARRYING=""
+			rm -f "$step"
+			return 0
+		fi
+		CONFLICTS="$("${g[@]}" diff --name-only --diff-filter=U | paste -sd ' ')"
+		[[ -n "$CONFLICTS" ]] || CONFLICTS="$("${g[@]}" apply --numstat "$step" 2>/dev/null | cut -f3 | paste -sd ' ')"
+	fi
+	carry_restore
+	rm -f "$step"
+	return 1
+}
+
+# The checkout at START_HEAD, on START_BRANCH when set, with the edits of EDITS_DIR/carried.patch;
+# nothing unless CARRYING.
+carry_restore() {
+	local g=(git -C "$REPO_DIR")
+	[[ -n "$CARRYING" ]] || return 0
+	if [[ -n "$START_BRANCH" ]]; then
+		"${g[@]}" checkout -q -f "$START_BRANCH" && "${g[@]}" reset -q --hard "$START_HEAD"
+	else
+		"${g[@]}" checkout -q -f --detach "$START_HEAD"
+	fi
+	"${g[@]}" apply --whitespace=nowarn "$EDITS_DIR/carried.patch" ||
+		warn "the edits did not return to the checkout; git -C $REPO_DIR apply $EDITS_DIR/carried.patch puts them back"
+	CARRYING=""
+}
+
+# Warns of the values docker-compose.override.yml sets that a tracked Compose file changes between
+# START_HEAD and HEAD (compose_override_overlap): the override's value stays.
+override_changes_warn() {
+	local f tmp paths
+	[[ -f "$LOCAL_OVERRIDE" && -n "$START_HEAD" ]] || return 0
+	tmp="$(mktemp -d)"
+	: > "$tmp/paths"
+	for f in "${LOCAL_EDIT_COMPOSE[@]}"; do
+		! git -C "$REPO_DIR" diff --quiet "$START_HEAD" HEAD -- "$f" 2>/dev/null || continue
+		git -C "$REPO_DIR" show "$START_HEAD:$f" > "$tmp/old" 2>/dev/null || continue
+		git -C "$REPO_DIR" show "HEAD:$f" > "$tmp/new" 2>/dev/null || continue
+		# awk numbers files by their first line, so an empty one shifts the rest.
+		[[ -s "$tmp/old" && -s "$tmp/new" ]] || continue
+		compose_override_overlap "$tmp/old" "$tmp/new" "$LOCAL_OVERRIDE" >> "$tmp/paths" || true
+	done
+	paths="$(sort -u "$tmp/paths" | paste -sd ',' | sed 's/,/, /g')"
+	rm -rf "$tmp"
+	[[ -z "$paths" ]] ||
+		warn "this release changes $paths, which self-host/docker-compose.override.yml sets; the override's value stays"
+}
+
 # --- disk space ------------------------------------------------------------------
 # Free space a backup and an update's image pulls leave, KiB. On a full disk Postgres cannot finish
 # crash recovery and stops at start ("could not write to file pg_wal/xlogtemp.N: No space left on
