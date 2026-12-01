@@ -64,6 +64,19 @@ describe('a host\'s activity notice', () => {
     expect(d.stored[0].session.sessionId).toBe(SESSION)
   })
 
+  it('takes the Note\'s published time as an ISO time, and leaves out one that is not', async () => {
+    for (const [published, createdAt] of [
+      ['2026-12-01T12:00:00+02:00', '2026-12-01T10:00:00.000Z'],
+      ['-infinity', undefined],
+      ['not a date', undefined],
+      [1764583200, undefined],
+    ] as const) {
+      const d = deps()
+      expect(await receiveActivityNotice({ actor: GROUP }, channelNote({ published }), d)).toBe('stored')
+      expect(d.stored[0].createdAt).toBe(createdAt)
+    }
+  })
+
   it('in a channel, from anyone else, is dropped', async () => {
     const d = deps()
     const outcome = await receiveActivityNotice({ type: 'Create', actor: 'https://host.test/servers/other' }, channelNote(), d)

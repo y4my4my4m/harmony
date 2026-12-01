@@ -60,10 +60,15 @@ export interface WelcomeScreenRow {
 // eslint-disable-next-line no-control-regex
 const CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g;
 
+/**
+ * At most `max` code points, as char_length counts them. A lone surrogate becomes U+FFFD: jsonb
+ * refuses it, and a cut by UTF-16 units leaves one where a pair straddles the limit.
+ */
 function clean(value: unknown, max: number, multiline = false): string {
   if (typeof value !== 'string') return '';
   const stripped = value.replace(CONTROL, '');
-  return (multiline ? stripped : stripped.replace(/[\r\n\t]+/g, ' ')).trim().slice(0, max);
+  const text = (multiline ? stripped : stripped.replace(/[\r\n\t]+/g, ' ')).trim();
+  return Array.from(text.slice(0, max * 2).toWellFormed()).slice(0, max).join('').trim();
 }
 
 function time(value: unknown): string | null {

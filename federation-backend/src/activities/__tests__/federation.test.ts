@@ -4,7 +4,7 @@ const cfg = vi.hoisted(() => ({ INSTANCE_DOMAIN: 'host.test', APP_URL: 'https://
 vi.mock('../../config/index.js', () => ({ default: cfg, config: cfg }))
 vi.mock('../../config/supabase.js', () => ({ getSupabaseClient: () => ({}) }))
 
-const { activitySessionObject, forgetHostCatalogs, hostBuiltinVersions, noticeText, parseActivitySession, sameSiteOrigin } =
+const { activitySessionObject, forgetHostCatalogs, hostBuiltinVersions, isoDate, noticeText, parseActivitySession, sameSiteOrigin } =
   await import('../federation.js')
 import type { SessionNotice } from '../federation.js'
 
@@ -103,6 +103,53 @@ describe('harmony:activitySession', () => {
     const object = { ...activitySessionObject(notice()), id: `http://203.0.113.1:4000/activities/sessions/${SESSION}`,
       relay: { url: 'ws://203.0.113.1:4000/api/federation/activities/socket', versions: [1] }, web: 'http://203.0.113.1:4000' }
     expect(parseActivitySession(object, '203.0.113.1:4000')?.sessionId).toBe(SESSION)
+  })
+})
+
+describe('the app name of a session from another host', () => {
+  const nameOf = (name: string) => {
+    const object = activitySessionObject(notice())
+    return parseActivitySession({ ...object, app: { ...object.app, name } }, 'host.test')?.app.name
+  }
+
+  it('keeps 60 code points, as char_length counts them in the database', () => {
+    const emoji = '\u{1F3B2}'.repeat(60)
+    expect(nameOf(emoji)).toBe(emoji)
+    expect(nameOf(`${emoji}!`)).toBe(emoji)
+  })
+
+  it('never splits a surrogate pair at the limit', () => {
+    const name = nameOf(`${'a'.repeat(59)}\u{1F3B2}\u{1F3B2}`)!
+    expect(name).toBe(`${'a'.repeat(59)}\u{1F3B2}`)
+    expect(name.isWellFormed()).toBe(true)
+  })
+
+  it('replaces a lone surrogate the host sent, which jsonb refuses', () => {
+    expect(nameOf('Chess \uD83C')).toBe('Chess \uFFFD')
+  })
+
+  it('is trimmed, and refused when nothing is left', () => {
+    expect(nameOf('  Chess  ')).toBe('Chess')
+    expect(nameOf('   ')).toBeUndefined()
+  })
+})
+
+describe('isoDate', () => {
+  it.each([
+    ['2026-12-01T10:00:00Z', '2026-12-01T10:00:00.000Z'],
+    ['2026-12-01T10:00:00+02:00', '2026-12-01T08:00:00.000Z'],
+    ['Tue, 01 Dec 2026 10:00:00 GMT', '2026-12-01T10:00:00.000Z'],
+    ['yesterday', null],
+    ['-infinity', null],
+    ['infinity', null],
+    ['+010000-01-01T00:00:00Z', null],
+    ['-000001-01-01T00:00:00Z', null],
+    ['0000-01-01T00:00:00Z', null],
+    ['', null],
+    [12345, null],
+    [null, null],
+  ])('%s', (value, expected) => {
+    expect(isoDate(value)).toBe(expected)
   })
 })
 

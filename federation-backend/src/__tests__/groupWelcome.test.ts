@@ -54,6 +54,18 @@ describe('parseGroupWelcome', () => {
     expect(long.rules[0].description).toHaveLength(500)
   })
 
+  it('bounds by code points, as char_length counts them, and never leaves half a surrogate pair', () => {
+    const dice = '\u{1F3B2}'
+    const welcome = parseGroupWelcome({
+      enabled: true, message: dice.repeat(2000),
+      rules: [{ title: `${'t'.repeat(99)}${dice}${dice}`, description: `bad \uD83C end` }, dice.repeat(100)],
+    }, NOW)!
+    expect(welcome.message).toBe(dice.repeat(2000))
+    expect(welcome.rules[0]).toEqual({ title: `${'t'.repeat(99)}${dice}`, description: 'bad � end' })
+    expect(welcome.rules[1].title).toBe(dice.repeat(100))
+    expect(JSON.stringify(welcome)).not.toMatch(/\\ud[89a-f]/i)
+  })
+
   it('takes plain strings as titles, as servers.rules holds them', () => {
     expect(ruleTitles(parseGroupWelcome({ rules: ['No spam', { title: 'Be kind' }, 7] }, NOW))).toEqual(['No spam', 'Be kind'])
   })

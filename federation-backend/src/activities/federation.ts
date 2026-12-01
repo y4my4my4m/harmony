@@ -204,10 +204,24 @@ function count(value: unknown, floor: number, max: number): number {
   return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? Math.min(Math.max(value, floor), max) : floor
 }
 
-function isoDate(value: unknown): string | null {
+/**
+ * `value` as an ISO time; null unless Date.parse reads it and its year is 1 to 9999. Outside them
+ * toISOString writes year 0000 or a signed six-digit year, which timestamptz refuses.
+ */
+export function isoDate(value: unknown): string | null {
   if (typeof value !== 'string') return null
   const t = Date.parse(value)
-  return Number.isNaN(t) ? null : new Date(t).toISOString()
+  if (Number.isNaN(t)) return null
+  const iso = new Date(t).toISOString()
+  return /^\d{4}-/.test(iso) && !iso.startsWith('0000') ? iso : null
+}
+
+/**
+ * The first `max` code points of `value`, trimmed. A lone surrogate becomes U+FFFD: jsonb refuses
+ * it, and a cut by UTF-16 units leaves one where a pair straddles the limit.
+ */
+function firstCodePoints(value: string, max: number): string {
+  return Array.from(value.trim().slice(0, max * 2).toWellFormed()).slice(0, max).join('').trim()
 }
 
 /**
@@ -230,7 +244,7 @@ export function parseActivitySession(value: unknown, host: string): (ActivitySes
   const a = v.app
   if (!a || typeof a !== 'object') return null
   const builtin = a.builtin === true
-  const name = typeof a.name === 'string' ? a.name.trim().slice(0, 60) : ''
+  const name = typeof a.name === 'string' ? firstCodePoints(a.name, 60) : ''
   const minPlayers = count(a.minPlayers, 1, 64)
   const maxPlayers = count(a.maxPlayers, 1, 64)
   if (typeof a.id !== 'string' || !APP_ID.test(a.id) || !name || minPlayers > maxPlayers) return null

@@ -304,6 +304,17 @@ describe('POST /activities/remote/start (player\'s instance)', () => {
     expect(state.stored[0]).toMatchObject({ host: 'peer.test', messageId: MESSAGE, target: { channel_id: COPY_CHANNEL }, starterId: 'p-bob' })
   })
 
+  it('stores the session\'s start as the notice time when the host\'s is not a date', async () => {
+    state.hostAnswer = () => new Response(JSON.stringify({
+      v: 1, ticket: 'hat1.x.y', expiresAt: Date.now() + 600_000, existing: false,
+      activitySession: { ...peerSession('channel'), startedBy: 'https://host.test/users/bob' },
+      notice: { id: `https://peer.test/messages/${MESSAGE}`, published: 'epoch' },
+    }))
+    const res = await supertest(app).post('/activities/remote/start').set('Authorization', 'Bearer token').send({ channel: COPY_CHANNEL, app: 'drawinphone' })
+    expect(res.status).toBe(200)
+    expect(state.stored[0].createdAt).toBe(state.stored[0].session.startedAt)
+  })
+
   it('refuses a channel the member cannot view', async () => {
     state.rpc.can_view_channel = () => ({ data: false, error: null })
     const res = await supertest(app).post('/activities/remote/start').set('Authorization', 'Bearer token').send({ channel: COPY_CHANNEL, app: 'drawinphone' })

@@ -14,7 +14,7 @@
 
 import config from '../config/index.js'
 import { logger } from '../utils/logger.js'
-import { HARMONY_ACTIVITY_SESSION, parseActivitySession } from './federation.js'
+import { HARMONY_ACTIVITY_SESSION, isoDate, parseActivitySession } from './federation.js'
 import type { RemoteSessionInput, StoreOutcome } from './remoteSessions.js'
 
 const MESSAGE_ID = /\/messages\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i
@@ -65,7 +65,7 @@ export async function receiveActivityNotice(activity: any, object: any, deps: In
   const session = parseActivitySession(object[HARMONY_ACTIVITY_SESSION], host)
   if (!session) return 'malformed harmony:activitySession'
 
-  const base = { host, session, noticeId: object.id as string, messageId, createdAt: typeof object.published === 'string' ? object.published : undefined }
+  const base = { host, session, noticeId: object.id as string, messageId, createdAt: isoDate(object.published) ?? undefined }
 
   if (typeof object['harmony:serverId'] === 'string') {
     const channelId = typeof object.context === 'string' ? object.context.match(CHANNEL_ID)?.[1]?.toLowerCase() : null

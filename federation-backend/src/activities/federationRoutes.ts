@@ -45,6 +45,7 @@ import {
   activitySessionObject,
   hostBuiltinVersions,
   hostOrigin,
+  isoDate,
   parseActivitySession,
   sessionNotice,
   type ActivitySessionObject,
@@ -306,7 +307,7 @@ async function askHost(origin: string, path: string, body: Record<string, unknow
   if (noticeId) {
     try {
       if (new URL(noticeId).host.toLowerCase() === host && /\/messages\/[0-9a-f-]{36}$/i.test(noticeId)) {
-        notice = { id: noticeId, published: typeof answer.notice.published === 'string' ? answer.notice.published : session.startedAt }
+        notice = { id: noticeId, published: isoDate(answer.notice.published) ?? session.startedAt }
       }
     } catch {
       notice = null
