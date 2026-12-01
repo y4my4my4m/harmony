@@ -33,7 +33,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - **Everyone is relayed unless they opt out**, on Matrix as on Discord: Harmony members in **Bridge
   privacy**, Matrix people with `!bridge-privacy opt-out`, `opt-in`, `status` and `erase` in a
   paired room. Managers remove a Matrix person's messages on the same page as Discord's. A member's
-  opt-out reaches the bridge at once, and their Matrix user leaves the rooms.
+  opt-out reaches the bridge at once, and their Matrix user leaves the rooms. A bridge program of a
+  community's own lifts only the opt-outs made through it, and `erase` through it deletes only what
+  it relayed.
 - **Matrix bridges in the admin panel.** **Instance admin** → **Config** → **General** → **Matrix
   bridge** sets up the instance's bridge, as an application service with its registration file or
   with an account, and offers communities' own accounts, with limits and counts. The Discord and

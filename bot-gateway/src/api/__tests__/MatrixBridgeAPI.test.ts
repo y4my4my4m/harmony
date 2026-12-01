@@ -266,7 +266,7 @@ describe('Matrix privacy', () => {
     expect(rpcCalls('bridge_privacy_optout_ids')).toEqual([scope])
   })
 
-  it('reads, sets and clears one opt-out; an MXID may hold a slash', async () => {
+  it('reads, sets and clears one opt-out, naming the bridge bot; an MXID may hold a slash', async () => {
     rpcHandlers.bridge_privacy_status = () => ({ data: { opted_out: false, since: null, source: null }, error: null })
     rpcHandlers.bridge_privacy_set_optout = ({ p_opted_out }) => ({ data: { opted_out: p_opted_out, since: null, source: 'self' }, error: null })
     const app = makeApp()
@@ -275,8 +275,8 @@ describe('Matrix privacy', () => {
     expect((await supertest(app).delete(`${base}/optouts/${mxid(SAM)}`).set(auth)).body.opted_out).toBe(false)
     expect(rpcCalls('bridge_privacy_status')).toEqual([{ ...scope, p_remote_user_id: EVE }])
     expect(rpcCalls('bridge_privacy_set_optout')).toEqual([
-      { ...scope, p_remote_user_id: SAM, p_opted_out: true },
-      { ...scope, p_remote_user_id: SAM, p_opted_out: false },
+      { ...scope, p_remote_user_id: SAM, p_opted_out: true, p_bot_id: BOT_ID },
+      { ...scope, p_remote_user_id: SAM, p_opted_out: false, p_bot_id: BOT_ID },
     ])
   })
 
@@ -305,7 +305,7 @@ describe('Matrix privacy', () => {
     expect(again.body.code).toBe('erase_recent')
     expect((await erase(EVE)).status).toBe(202)
     await vi.waitFor(() => expect(rpcCalls('bridge_privacy_erase_tail')).toHaveLength(2), { timeout: 2_000 })
-    expect(rpcCalls('bridge_privacy_erase')[0]).toEqual({ ...scope, p_remote_user_id: SAM, p_limit: 200 })
+    expect(rpcCalls('bridge_privacy_erase')[0]).toEqual({ ...scope, p_remote_user_id: SAM, p_limit: 200, p_bot_id: BOT_ID })
     expect(rpcCalls('bridge_privacy_erase_tail').every((args: any) => args.p_platform === 'matrix')).toBe(true)
   })
 
@@ -326,14 +326,20 @@ describe('Matrix privacy', () => {
   })
 
   describe('of a custom bot', () => {
-    it('is about the server of the channel it names and relays', async () => {
+    it('is about the server of the channel it names and relays, and names the bot to the writes', async () => {
       rpcHandlers.bridge_privacy_set_optout = () => ({ data: { opted_out: true, since: null, source: 'self' }, error: null })
       rpcHandlers.bridge_privacy_erase = () => ({ data: { opted_out: true, erased: 0, more: false }, error: null })
       const app = makeApp()
       expect((await supertest(app).put(`${base}/optouts/${mxid(SAM)}`).query({ channel_id: ELSEWHERE }).set(customAuth)).status).toBe(200)
       expect((await supertest(app).post(`${base}/erase`).query({ channel_id: ELSEWHERE }).set(customAuth).send({ user_id: SAM })).status).toBe(202)
-      expect(rpcCalls('bridge_privacy_set_optout')[0]).toMatchObject({ p_server_id: OTHER_SERVER, p_platform: 'matrix' })
-      expect(rpcCalls('bridge_privacy_erase')[0]).toMatchObject({ p_server_id: OTHER_SERVER, p_platform: 'matrix' })
+      expect((await supertest(app).delete(`${base}/optouts/${mxid(SAM)}`).query({ channel_id: ELSEWHERE }).set(customAuth)).status).toBe(200)
+      expect(rpcCalls('bridge_privacy_set_optout')).toEqual([
+        { p_server_id: OTHER_SERVER, p_platform: 'matrix', p_remote_user_id: SAM, p_opted_out: true, p_bot_id: CUSTOM_BOT },
+        { p_server_id: OTHER_SERVER, p_platform: 'matrix', p_remote_user_id: SAM, p_opted_out: false, p_bot_id: CUSTOM_BOT },
+      ])
+      expect(rpcCalls('bridge_privacy_erase')).toEqual([
+        { p_server_id: OTHER_SERVER, p_platform: 'matrix', p_remote_user_id: SAM, p_limit: 200, p_bot_id: CUSTOM_BOT },
+      ])
     })
 
     it('needs a channel, one it relays to Matrix, and a readable registration', async () => {

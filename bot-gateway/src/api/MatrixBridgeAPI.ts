@@ -37,7 +37,9 @@ type MatrixBridgeRequest = BotRequest & { matrixBridge?: MatrixBridgeRow; privac
  *   GET  /config        bridge bot only
  *   POST /status        bridge bot only; report of the bridge, its rooms and its pairs
  *   /privacy/...        bridge bot, or a custom Matrix bot with ?channel_id=; opt-outs and erase of
- *                       Matrix users (bridge/bridgePrivacy.ts, ids are MXIDs)
+ *                       Matrix users (bridge/bridgePrivacy.ts, ids are MXIDs). The bot is named to
+ *                       the writes: a custom bot lifts the opt-outs recorded through it and erases
+ *                       what it relayed, the managed bridge acts for the server.
  *
  * And the instance's Matrix bridge host (20261126100003, 20261126100004), with X-Bridge-Host-Secret
  * equal to MATRIX_BRIDGE_HOST_SECRET:
@@ -69,6 +71,7 @@ export class MatrixBridgeAPI {
         validId: isMatrixUserId,
         eraseField: 'user_id',
         serverId: (req) => (req as MatrixBridgeRequest).privacyServerId!,
+        botId: (req) => (req as MatrixBridgeRequest).bot!.id,
       },
     ))
   }

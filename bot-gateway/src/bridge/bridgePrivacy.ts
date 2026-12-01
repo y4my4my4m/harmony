@@ -17,6 +17,10 @@ import { MATRIX_PLATFORM } from './matrixBridgeConfig.js'
  *                          user's relayed and imported rows. 202 {opted_out, erased, more}; with more
  *                          the rest is deleted in the background. 429 erase_recent inside
  *                          ERASE_COOLDOWN_MS of the last request for the same user.
+ *
+ * A scope with botId names the calling bot to bridge_privacy_set_optout and bridge_privacy_erase
+ * (20261201200002): a bot other than the server's managed bridge lifts only the opt-outs recorded
+ * through it and erases only the rows it relayed.
  */
 
 type PrivacyRequest = BotRequest & { bridge?: BridgeRow }
@@ -28,6 +32,8 @@ export interface PrivacyScope {
   /** Body field of POST /erase that names the user. */
   eraseField: string
   serverId: (req: Request) => string
+  /** The calling bot, named to the RPCs that write; absent, they act for the whole server. */
+  botId?: (req: Request) => string
 }
 
 const DISCORD_PRIVACY: PrivacyScope = {
@@ -44,6 +50,7 @@ interface EraseSubject {
   serverId: string
   platform: string
   remoteUserId: string
+  botId?: string
 }
 
 const subjectKey = (subject: EraseSubject) => `${subject.platform}:${subject.serverId}:${subject.remoteUserId}`
@@ -88,12 +95,13 @@ async function eraseTailBatch({ serverId, platform, remoteUserId }: EraseSubject
   })
 }
 
-async function eraseBatch({ serverId, platform, remoteUserId }: EraseSubject) {
+async function eraseBatch({ serverId, platform, remoteUserId, botId }: EraseSubject) {
   return supabase.rpc('bridge_privacy_erase', {
     p_server_id: serverId,
     p_platform: platform,
     p_remote_user_id: remoteUserId,
     p_limit: ERASE_BATCH,
+    ...(botId ? { p_bot_id: botId } : {}),
   })
 }
 
@@ -179,6 +187,7 @@ export function resetEraseCooldown() {
 export function createBridgePrivacyRouter(guard: RequestHandler[] = [], scope: PrivacyScope = DISCORD_PRIVACY): Router {
   const router = Router()
   const { platform, serverId } = scope
+  const botArg = (req: Request) => (scope.botId ? { p_bot_id: scope.botId(req) } : {})
 
   router.param('id', (_req, res, next, id) => {
     if (!scope.validId(id)) return res.status(400).json({ code: 'invalid_remote_user' })
@@ -230,6 +239,7 @@ export function createBridgePrivacyRouter(guard: RequestHandler[] = [], scope: P
       p_platform: platform,
       p_remote_user_id: req.params.id,
       p_opted_out: optedOut,
+      ...botArg(req),
     })
     if (error) return failed(res, 'bridge_privacy_set_optout', error)
     res.json(data)
@@ -242,7 +252,7 @@ export function createBridgePrivacyRouter(guard: RequestHandler[] = [], scope: P
     if (!scope.validId(remoteUserId)) {
       return res.status(400).json({ code: 'invalid_remote_user' })
     }
-    const subject: EraseSubject = { serverId: serverId(req), platform, remoteUserId }
+    const subject: EraseSubject = { serverId: serverId(req), platform, remoteUserId, botId: scope.botId?.(req) }
     const key = subjectKey(subject)
     const now = Date.now()
     const last = eraseSeen.get(key)
