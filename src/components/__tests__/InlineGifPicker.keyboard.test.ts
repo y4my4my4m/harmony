@@ -130,7 +130,6 @@ describe('InlineGifPicker keyboard and magnification', () => {
     await new Promise((r) => setTimeout(r, 2))
     ;(document.querySelector('[data-dock-tile="g2"]') as HTMLElement).click()
     const sent = wrapper.emitted('selectGif')?.[0]?.[0] as { id: string }
-    if (!sent) (await import('node:fs')).appendFileSync('/tmp/claude-1000/-home-y4my4m-gits-hobby-harmony-rebuild/ca1c573d-bcf7-47a2-93da-9613d8b3569f/scratchpad/dbg.txt', JSON.stringify({ dock: Object.keys(wrapper.findComponent({ name: 'InlineGifDock' }).emitted?.() ?? {}), tiles: document.querySelectorAll('[data-dock-tile]').length, html: document.querySelector('[data-dock-tile="g2"]')?.outerHTML?.slice(0,200), emitted: Object.keys(wrapper.emitted()) }) + '\n')
     expect(sent.id).toBe('g2')
   })
 })
