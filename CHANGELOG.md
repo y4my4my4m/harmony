@@ -147,6 +147,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   setup, profiles, calls, notifications and toasts showed English text whatever the language; it now comes in the
   user's language. Dates, times and counts follow the app's language instead of the browser's or US English.
   Messages that come from the server stay English.
+- **A link in an announcement opens in a new tab.** On the web it loaded over Harmony in the same
+  tab, the "All the changes" link of a release announcement included. The rule covers every outside
+  link that names no window of its own; in the desktop and mobile apps such a link opens in the
+  default browser.
 
 ## [1.9.8] - 2026-11-25
 

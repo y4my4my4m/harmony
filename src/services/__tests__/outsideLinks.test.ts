@@ -188,6 +188,64 @@ describe('document link activation', () => {
   })
 })
 
+describe('an outside link naming no other window', () => {
+  const RELEASE = 'https://github.com/y4my4my4m/harmony/releases/tag/v1.9.8'
+
+  function bare(href: string, target?: string): HTMLAnchorElement {
+    const a = document.createElement('a')
+    a.setAttribute('href', href)
+    if (target !== undefined) a.setAttribute('target', target)
+    a.textContent = 'All the changes in 1.9.8'
+    document.body.appendChild(a)
+    return a
+  }
+
+  it('opens in a new tab on a plain click', () => {
+    expect(click(bare(RELEASE)).defaultPrevented).toBe(true)
+    expect(windowOpen).toHaveBeenCalledTimes(1)
+    expect(windowOpen).toHaveBeenCalledWith(RELEASE, '_blank', 'noopener,noreferrer')
+    expect(prompt.pending.value).toBeNull()
+  })
+
+  it('does so for a target that names the anchor\'s own window', () => {
+    for (const target of ['_self', '_top', '_parent', ' _SELF ']) {
+      expect(click(bare(RELEASE, target)).defaultPrevented).toBe(true)
+    }
+    expect(windowOpen).toHaveBeenCalledTimes(4)
+  })
+
+  it('leaves a modified or middle click to the browser', () => {
+    expect(click(bare(RELEASE), { ctrlKey: true }).defaultPrevented).toBe(false)
+    expect(click(bare(RELEASE), { metaKey: true }).defaultPrevented).toBe(false)
+    expect(click(bare(RELEASE), { shiftKey: true }).defaultPrevented).toBe(false)
+    expect(click(bare(RELEASE), { altKey: true }).defaultPrevented).toBe(false)
+    expect(click(bare(RELEASE), { button: 1 }, 'auxclick').defaultPrevented).toBe(false)
+    expect(windowOpen).not.toHaveBeenCalled()
+  })
+
+  it('leaves a link to this instance, a relative link and a named window', () => {
+    expect(click(bare('https://har.mony.lol/invite/abcd1234')).defaultPrevented).toBe(false)
+    expect(click(bare('/channels/1')).defaultPrevented).toBe(false)
+    expect(click(bare(RELEASE, '_blank')).defaultPrevented).toBe(false)
+    expect(click(bare(RELEASE, 'notes')).defaultPrevented).toBe(false)
+    expect(windowOpen).not.toHaveBeenCalled()
+  })
+
+  it('asks first with ask-every-link on', () => {
+    settings.askEveryLink = true
+    expect(click(bare(RELEASE)).defaultPrevented).toBe(true)
+    expect(prompt.pending.value?.url).toBe(RELEASE)
+    expect(windowOpen).not.toHaveBeenCalled()
+  })
+
+  it('opens in the system browser from the native app', async () => {
+    runtime.tauri = true
+    expect(click(bare(RELEASE)).defaultPrevented).toBe(true)
+    await vi.waitFor(() => expect(openUrl).toHaveBeenCalledWith(RELEASE))
+    expect(windowOpen).not.toHaveBeenCalled()
+  })
+})
+
 describe('hrefs the browser reads as another host', () => {
   function raw(href: string, text = 'docs'): HTMLAnchorElement {
     const a = document.createElement('a')
