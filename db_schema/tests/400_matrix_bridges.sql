@@ -326,22 +326,22 @@ SELECT throws_ok(format($q$SELECT public.matrix_bridge_bind_room(%L, '66666666-0
   '22023', NULL, 'a pair named by id binds no other room');
 INSERT INTO out VALUES ('bind1', public.matrix_bridge_bind_room(:'b1_bot', '66666666-0000-0000-0000-000000000006', '!general:example.org', 'relay'));
 INSERT INTO out VALUES ('bound', public.matrix_bridge_room(:'b1_bot', '66666666-0000-0000-0000-000000000006'));
-SELECT throws_ok(format($q$SELECT public.matrix_bridge_bind_room(%L, 'f4000000-0000-0000-0000-0000000000c6', '!general:example.org', 'relay')$q$, :'b3_bot'),
-  '23505', 'The Matrix room is bound to another channel', 'the first bridge to bind the room has it');
+SELECT is(public.matrix_bridge_bind_room(:'b3_bot', 'f4000000-0000-0000-0000-0000000000c6', '!general:example.org', 'relay') ->> 'room_id',
+  '!general:example.org', 'a room bound without proof is bound by the next bridge too');
 RESET role;
 SELECT is((SELECT v FROM out WHERE k = 'unbound'), '{"room_id":null,"sender_mode":"ghost","room_bound":false}'::jsonb,
   'an unbound pair reads as no room');
 SELECT is((SELECT v FROM out WHERE k = 'bind1'), '{"room_id":"!general:example.org","sender_mode":"ghost"}'::jsonb, 'binding answers the room');
 SELECT is((SELECT v FROM out WHERE k = 'bound'), (SELECT v FROM out WHERE k = 'bind1'), 'and it reads as the room from then on');
 SELECT tests.authenticate_as('aaaaaaaa-0000-0000-0000-000000000001');
-SELECT throws_ok(format($q$SELECT public.matrix_bridge_pair(%L, 'f4000000-0000-0000-0000-0000000000c6', '!general:example.org')$q$, :'b3'),
-  '23505', NULL, 'a room bound elsewhere is refused');
+SELECT lives_ok(format($q$SELECT public.matrix_bridge_pair(%L, 'f4000000-0000-0000-0000-0000000000c6', '!general:example.org')$q$, :'b3'),
+  'a room bound elsewhere without proof can be paired');
 SELECT is(public.matrix_bridge_pair(:'b1', '66666666-0000-0000-0000-000000000006', '!general:example.org') #>> '{pairs,0,room_id}', '!general:example.org',
   'pairing the channel with its own room again');
 SELECT tests.clear_authentication();
 SELECT is((SELECT room_bound FROM public.bridge_channels WHERE bot_id = :'b1_bot'), true, 'keeps it bound');
-SELECT throws_ok(format($q$UPDATE public.bridge_channels SET room_bound = true WHERE bot_id = %L$q$, :'b3_bot'),
-  '23505', NULL, 'the database holds one bound channel per room');
+SELECT throws_ok($q$UPDATE public.bridge_channels SET room_proof = 'code' WHERE room_id = '!general:example.org'$q$,
+  '23505', NULL, 'the database holds one linked channel per room');
 SELECT throws_ok($q$UPDATE public.bridge_channels SET room_proof = 'invite' WHERE room_id = '!general:example.org'$q$, '23514', NULL,
   'a room is proved by a code or not at all');
 SELECT tests.authenticate_as('aaaaaaaa-0000-0000-0000-000000000001');

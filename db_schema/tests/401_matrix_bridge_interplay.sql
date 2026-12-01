@@ -122,14 +122,14 @@ SELECT throws_ok(format($q$SELECT public.matrix_bridge_bind_room(%L, '66666666-0
   '22023', 'Remove the binding before assigning another Matrix room', 'a bound pair takes no other room from the bridge');
 -- As harmony-matrix-bridge 0.1.0 through the gateway: four named arguments.
 SELECT throws_ok($q$SELECT public.matrix_bridge_bind_room(p_bot_id => 'f4010000-0000-0000-0000-0000000000b1',
-                             p_channel_id => 'f4010000-0000-0000-0000-0000000000c2', p_room_id => '!general:example.org', p_initial_sender_mode => 'relay')$q$,
-  '23505', 'The Matrix room is bound to another channel', 'a custom bot cannot take the managed bridge''s room');
+                             p_channel_id => '66666666-0000-0000-0000-000000000006', p_room_id => '!general:example.org', p_initial_sender_mode => 'relay')$q$,
+  '42501', NULL, 'a custom bot binds no channel it does not relay');
 SELECT is(public.matrix_bridge_bind_room(p_bot_id => 'f4010000-0000-0000-0000-0000000000b1',
             p_channel_id => 'f4010000-0000-0000-0000-0000000000c2', p_room_id => '!custom:example.org', p_initial_sender_mode => 'relay'),
   '{"room_id":"!custom:example.org","sender_mode":"ghost"}'::jsonb, 'and binds its own room without an alias, as in 1.9.8');
 SELECT tests.authenticate_as('aaaaaaaa-0000-0000-0000-000000000001');
-SELECT throws_ok(format($q$SELECT public.matrix_bridge_pair(%L, 'f4010000-0000-0000-0000-0000000000c4', '!custom:example.org')$q$, :'b1'),
-  '23505', NULL, 'nor does the managed bridge take a custom bot''s room');
+SELECT lives_ok(format($q$SELECT public.matrix_bridge_pair(%L, 'f4010000-0000-0000-0000-0000000000c4', '!custom:example.org')$q$, :'b1'),
+  'the managed bridge pairs a room a custom bot binds without proof');
 
 -- Members. ----------------------------------------------------------------------------------
 SELECT public.matrix_bridge_pair(:'b1', 'f4010000-0000-0000-0000-0000000000c4', '!private:example.org') IS NOT NULL AS p2 \gset

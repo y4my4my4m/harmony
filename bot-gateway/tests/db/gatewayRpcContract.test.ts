@@ -576,7 +576,7 @@ describe('managed Matrix bridges', () => {
     expect(host.rows.map((row) => row[0])).toEqual(['0', 't', 't', 'f', 'f', 'discord,matrix'])
   })
 
-  it('a room two bridges bind at the same time has one channel', async () => {
+  it('a room two bridges bind at the same time, without proof, is bound by both', async () => {
     const named = sql(asOwner(pair(0, ROOM) + pair(1, ROOM)))
     expect(named.ok, why(named)).toBe(true)
     const bind = (bridge: number) => `SELECT public.matrix_bridge_bind_room(
@@ -584,9 +584,9 @@ describe('managed Matrix bridges', () => {
     const session = await holding(bind(0), 'the first bind')
     const second = sql(bind(1))
     expect(await session.exit).toBe(0)
-    expect(why(second)).toMatch(/23505: The Matrix room is bound to another channel/)
-    const rows = sql(`SELECT channel_id FROM public.bridge_channels WHERE room_id = '${ROOM}' AND room_bound`)
-    expect(rows.rows).toEqual([[CHANNELS[0]]])
+    expect(second.ok, why(second)).toBe(true)
+    const rows = sql(`SELECT channel_id FROM public.bridge_channels WHERE room_id = '${ROOM}' AND room_bound ORDER BY channel_id`)
+    expect(rows.rows).toEqual([...CHANNELS.slice(0, 2)].sort().map((id) => [id]))
   }, 60_000)
 
   it('redeems a code once when two bridges present it at the same time', async () => {

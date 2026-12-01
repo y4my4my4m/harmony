@@ -28,9 +28,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   or with an ordinary Matrix account, waits for the bridge, and says what keeps it from connecting.
   Channels are paired with rooms from the bridge's list, or with a typed address, ID or `matrix.to`
   link; end-to-end encrypted channels and rooms are greyed out. Each pair has its direction, how
-  Harmony members appear, its state, and the fix when it does not work. A room the bridge is removed
-  from is free for other bridges; invited back, the bridge takes it up again. Needs
-  harmony-matrix-bridge 1.0.0.
+  Harmony members appear, its state, and the fix when it does not work. Bridges of other servers may
+  relay the same room. A room the bridge is removed from is unbound; invited back, the bridge takes
+  it up again. Needs harmony-matrix-bridge 1.0.0.
 - **Everyone is relayed unless they opt out**, on Matrix as on Discord: Harmony members in **Bridge
   privacy**, Matrix people with `!bridge-privacy opt-out`, `opt-in`, `status` and `erase` in a
   paired room. Managers remove a Matrix person's messages on the same page as Discord's. A member's
@@ -242,6 +242,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Security
 
+- **A Matrix room ID no longer keeps a room from other bridges.** The first bridge to bind a room had
+  it for the whole instance, though nothing showed the room was its own: a server could bind the ID
+  of a busy room, or a bridge program report one, and every other self-run, hosted or custom bridge
+  was refused that room. A room is now one channel's alone only when it was linked with a code posted
+  in it by someone who may change the room's settings; otherwise each bridge relays the rooms its
+  own Matrix account is in.
 - **Who is in a direct-message call is what the server recorded.** A call listed its members from
   what each app said about itself, so a member of the conversation could list another member as in
   the call. The server now records each member who joins and leaves; an app that closes leaves at

@@ -1,5 +1,5 @@
 -- 20261201200005_matrix_bridge_report_scope.sql: an instance bridge's managers see the rooms their
--- pairs bind alone; a self-run or hosted bridge out of its room frees it.
+-- pairs bind alone; a self-run or hosted bridge out of its room unbinds it.
 --
 --   A, B   instance bridges of servers A and B (one connection), A's #a bound to !a, B's #b to !b
 --   C, D   self-run bridges of servers C and D; C's #c bound to !c, D's #d names !c, unbound
@@ -78,20 +78,20 @@ SELECT is(pg_temp.shown('1'), '', 'a room no longer bound is no longer shown');
 SELECT is(pg_temp.report('3', '[]', ARRAY['!x:example.org', '!c:example.org']), '{"ok": true}'::jsonb, 'a self-run bridge reports');
 SELECT is(pg_temp.shown('3'), '!x:example.org !c:example.org', 'and its managers see every room of their own account');
 
--- A self-run bridge out of its room frees it. ------------------------------------------------------
-SELECT is(pg_temp.bind('4', '!c:example.org'), '23505', 'D cannot bind the room C holds');
+-- A self-run bridge out of its room unbinds it. ------------------------------------------------------
+SELECT is(pg_temp.bind('4', '!c:example.org'), 'ok', 'D binds the room C holds as well: neither proved it');
 SELECT is(pg_temp.report('3', pg_temp.err('3', 'cannot_send')) || jsonb_build_object('pair', pg_temp.pair('3')),
   '{"ok": true, "pair": "!c:example.org true error cannot_send"}'::jsonb, 'a pair C cannot send in stays bound');
 SELECT is(pg_temp.report('3', pg_temp.err('3', 'not_invited')), '{"ok": true}'::jsonb, 'C reports it is out of the room');
 SELECT is(pg_temp.pair('3'), '!c:example.org false error not_invited', 'its pair keeps the room, unbound, with the error');
 SELECT is(pg_temp.bind('3', '!c:example.org'), 'ok', 'invited again, C binds it again');
 SELECT is(pg_temp.report('3', pg_temp.err('3', 'room_not_found')) || jsonb_build_object('pair', pg_temp.pair('3')),
-  '{"ok": true, "pair": "!c:example.org false error room_not_found"}'::jsonb, 'a room C cannot find is freed too');
-SELECT is(pg_temp.bind('4', '!c:example.org'), 'ok', 'D binds the freed room');
-SELECT is(pg_temp.bind('3', '!c:example.org'), '23505', 'and C no longer can');
+  '{"ok": true, "pair": "!c:example.org false error room_not_found"}'::jsonb, 'a room C cannot find is unbound too');
+SELECT is((SELECT room_bound FROM public.bridge_channels WHERE bot_id = 'f4140000-0000-0000-0000-0000000000b4'), true, 'D keeps the room C lost');
+SELECT is(pg_temp.bind('3', '!c:example.org'), 'ok', 'and C, back in the room, binds it beside D');
 
 SELECT is(pg_temp.report('5', pg_temp.err('5', 'not_invited')) || jsonb_build_object('pair', pg_temp.pair('5')),
-  '{"ok": true, "pair": "!h:example.org false error not_invited"}'::jsonb, 'a hosted bridge out of its room frees it');
+  '{"ok": true, "pair": "!h:example.org false error not_invited"}'::jsonb, 'a hosted bridge out of its room unbinds it');
 SELECT is(pg_temp.report('2', pg_temp.err('2', 'not_invited')) || jsonb_build_object('pair', pg_temp.pair('2')),
   '{"ok": true, "pair": "!b:example.org true error not_invited"}'::jsonb, 'an instance bridge''s room, linked by a code, stays bound');
 

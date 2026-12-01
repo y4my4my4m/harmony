@@ -131,7 +131,7 @@ The [README](https://github.com/y4my4my4m/harmony-matrix-bridge#readme) of the p
 
 ## Pair channels
 
-Each pair links one text channel with one room. With the instance's bridge a [code](#set-up-with-the-instance-s-bridge) makes the pair. Otherwise choose the channel and the room, or **Another room…** to type a room's address (`#general:example.org`), its ID (`!abc:example.org`) or a `matrix.to` link. A channel and a room each belong to one pair.
+Each pair links one text channel with one room. With the instance's bridge a [code](#set-up-with-the-instance-s-bridge) makes the pair. Otherwise choose the channel and the room, or **Another room…** to type a room's address (`#general:example.org`), its ID (`!abc:example.org`) or a `matrix.to` link. In one bridge, a channel and a room each belong to one pair. Bridges of other servers may relay the same room, unless it was linked with a code: a linked room is that channel's alone.
 
 - The room list holds the rooms the bridge's account is in, then those it is invited to. It joins a room only when a pair names it, and accepts an invitation the same way. Invite the account, named on the page, to a room that is not open to everyone.
 - End-to-end encrypted channels and rooms are greyed out: the bridge cannot read them. A room the bridge cannot check counts as encrypted. Rooms it may not post in are greyed out unless the direction is **Matrix → Harmony only**.
@@ -159,7 +159,7 @@ The tab shows the bridge's state, its Matrix account and homeserver, its version
 | The room needs an invitation | Invite the bridge's account to it on Matrix |
 | The room or channel is end-to-end encrypted | Pair one without encryption. Never turn encryption off for a bridge |
 | The account may not post in the room | Matrix messages still arrive. Ask an admin of the room to let the account post |
-| The room is bridged to another channel | Choose another room. With the instance's bridge, get a new code for this channel |
+| The room is bridged to another channel | The room was linked to another channel with a code posted in it, or this bridge pairs it already. Choose another room. With the instance's bridge, get a new code for this channel |
 | Matrix users cannot be added to the room | Matrix messages still arrive. Let the account invite people there, or choose the shared bridge account |
 
 | Problem | What to do |
