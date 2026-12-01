@@ -11060,6 +11060,11 @@
       "failed": "Kan je rol niet wijzigen. Probeer het opnieuw."
     }
   },
+  "cards": {
+    "you": "Jij",
+    "card": "Kaart",
+    "openProfile": "Profiel van {name} bekijken"
+  },
   "roleMenu": {
     "defaultTitle": "Kies je rollen",
     "otherServer": "Dit rolmenu hoort bij een andere server.",
