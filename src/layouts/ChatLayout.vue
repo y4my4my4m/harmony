@@ -199,6 +199,7 @@ import CreateChannel from '@/components/CreateChannel.vue'
 import ChatHeader from '@/components/chat/ChatHeader.vue'
 import PlayTogetherPanel from '@/components/playTogether/PlayTogetherPanel.vue'
 import type { ActivityTarget } from '@/services/playTogether/sessions'
+import { VOICE_CHANNEL_TYPE } from '@/utils/channelName'
 import MessageSearchModal from '@/components/search/MessageSearchModal.vue'
 import PinnedMessagesPopup from '@/components/PinnedMessagesPopup.vue'
 import AllThreadsModal from '@/components/threads/AllThreadsModal.vue'
@@ -305,10 +306,11 @@ const currentChannel = computed(() => {
 const playTarget = computed<ActivityTarget | null>(() => {
   const channel = currentChannel.value
   const server = currentServer.value
+  const type = Number(channel?.type ?? 0)
   // A copy's channel shows the sessions its server's instance hosts (get_activity_sessions answers them).
-  if (props.isDM || !channel || !server?.id || Number(channel.type ?? 0) !== 0
+  if (props.isDM || !channel || !server?.id || (type !== 0 && type !== VOICE_CHANNEL_TYPE)
     || (server.is_local_server === false && !hasCapability('federated-activities'))) return null
-  return { kind: 'channel', id: channel.id, serverId: server.id, voice: false }
+  return { kind: 'channel', id: channel.id, serverId: server.id, voice: type === VOICE_CHANNEL_TYPE }
 })
 
 const serverId = computed(() => props.serverId || currentServer.value?.id)

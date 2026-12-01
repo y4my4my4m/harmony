@@ -112,9 +112,15 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
-- **Activities moved to the message box.** In a text channel, a DM or a group, **+** beside the message
-  box offers **Activities**; the button in a text channel's header and the entry in a DM's **More
-  options** (⋮) are gone. Calls keep theirs in the call controls.
+- **Activities moved to the message box.** In a text channel, a voice channel's chat, a DM or a group,
+  **+** beside the message box offers **Activities**; the button in a text channel's header and the
+  entry in a DM's **More options** (⋮) are gone. Calls keep theirs in the call controls.
+- **A voice channel has one game, for its call and its chat.** Anyone in the call, or who can write
+  in the voice channel, plays it. Who can write starts or joins it from the channel's chat too, from
+  **+** → **Activities** or the notice, without joining the call. In the call the game takes the call's
+  stage; outside it, it sits above the channel's messages. Leaving the call keeps you in the game when
+  you can write in the channel. When a game starts, the people in the call see it beside the
+  participants at once and hear a short sound (**Voice activity sounds**).
 - **New self-hosted instances preselect the bot gateway**, which bots and the bridges people run
   themselves need; about 45 MB of memory when idle. The question is still asked when no bridge is
   chosen. Existing instances keep what they run.

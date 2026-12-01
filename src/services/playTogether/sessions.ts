@@ -34,7 +34,7 @@ export interface ActivitySession {
   ended_at: string | null
   members: SessionMember[]
   played_count: number
-  /** Why the caller cannot join now: NOT_IN_CALL, CANNOT_SEND or MEMBER_TIMED_OUT. */
+  /** Why the caller cannot join now: CANNOT_SEND or MEMBER_TIMED_OUT; NOT_IN_CALL from an instance before 1.9.9. */
   refusal?: string | null
   /** Domain of the instance hosting the session; absent for one hosted here. */
   host?: string | null

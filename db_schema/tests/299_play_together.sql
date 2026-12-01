@@ -36,10 +36,10 @@ SELECT is(public.activity_join_refusal('33333333-0000-0000-0000-000000000003', '
   'mallory may not join a DM she is not in');
 SELECT is(public.activity_join_refusal('33333333-0000-0000-0000-000000000003', NULL, '66666666-0000-0000-0000-000000000006'), 'NOT_FOUND',
   'mallory may not join in a server she is not in');
-SELECT is(public.activity_join_refusal('22222222-0000-0000-0000-000000000002', NULL, '29900000-0000-0000-0000-000000000001'), 'NOT_IN_CALL',
-  'bob is not in the voice call');
+SELECT is(public.activity_join_refusal('22222222-0000-0000-0000-000000000002', NULL, '29900000-0000-0000-0000-000000000001'), NULL,
+  'bob joins the voice channel''s game outside its call (20261201300001)');
 SELECT is(public.activity_join_refusal('11111111-0000-0000-0000-000000000001', NULL, '29900000-0000-0000-0000-000000000001'), NULL,
-  'alice is in the voice call');
+  'alice, in the call, too');
 SELECT is(public.activity_join_refusal('22222222-0000-0000-0000-000000000002', NULL, '29900000-0000-0000-0000-000000000002', true), 'CANNOT_SEND',
   'bob cannot start where he cannot send');
 SELECT is(public.activity_join_refusal('22222222-0000-0000-0000-000000000002', NULL, '29900000-0000-0000-0000-000000000002', false), 'CANNOT_SEND',
@@ -81,8 +81,9 @@ SELECT is(jsonb_array_length(public.get_activity_sessions('77777777-0000-0000-00
   'bob sees one active session in the DM');
 SELECT is(public.get_activity_session((SELECT (r -> 'session' ->> 'id')::uuid FROM started)) ->> 'status', 'active',
   'bob reads the session');
-SELECT throws_ok($$SELECT public.start_activity_session('drawinphone', NULL, '29900000-0000-0000-0000-000000000001')$$,
-  '42501', 'NOT_IN_CALL', 'bob cannot start in a call he is not in');
+CREATE TEMP TABLE voice ON COMMIT DROP AS
+  SELECT public.start_activity_session('drawinphone', NULL, '29900000-0000-0000-0000-000000000001') AS r;
+SELECT is((SELECT r -> 'session' ->> 'context' FROM voice), 'voice', 'bob starts in the voice channel outside its call (20261201300001)');
 SELECT throws_ok($$SELECT public.start_activity_session('drawinphone', NULL, '29900000-0000-0000-0000-000000000002')$$,
   '42501', 'CANNOT_SEND', 'bob cannot start where he cannot send');
 SELECT throws_ok($$SELECT public.start_activity_session('nope', '77777777-0000-0000-0000-000000000007', NULL)$$,
@@ -131,9 +132,8 @@ SELECT is(public.activity_session_admit((SELECT (r -> 'session' ->> 'id')::uuid 
 
 -- Stale sessions. --------------------------------------------------------------------------------
 SELECT tests.authenticate_as('aaaaaaaa-0000-0000-0000-000000000001');
-CREATE TEMP TABLE voice ON COMMIT DROP AS
-  SELECT public.start_activity_session('drawinphone', NULL, '29900000-0000-0000-0000-000000000001') AS r;
-SELECT is((SELECT r -> 'session' ->> 'context' FROM voice), 'voice', 'alice starts one in her call');
+SELECT is((public.start_activity_session('drawinphone', NULL, '29900000-0000-0000-0000-000000000001') -> 'session' ->> 'id'),
+          (SELECT r -> 'session' ->> 'id' FROM voice), 'alice, in the call, gets the channel''s one session');
 SELECT tests.clear_authentication();
 UPDATE public.activity_sessions SET last_active_at = now() - interval '4 minutes'
  WHERE id = (SELECT (r -> 'session' ->> 'id')::uuid FROM voice);

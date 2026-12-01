@@ -412,6 +412,14 @@ export const useServerUsersStore = defineStore('serverUsers', {
         return;
       }
 
+      // A voice channel's play-together session started or ended (20261201300001).
+      if (event === 'game') {
+        if (data?.serverId === serverId) {
+          void import('@/stores/playTogether').then(({ usePlayTogetherStore }) => usePlayTogetherStore().receiveVoiceGame(data));
+        }
+        return;
+      }
+
       if (event === 'voice-moderation') {
         if (userId && data?.serverId === serverId) {
           useVoiceModerationStore().apply(serverId, userId, { muted: data.muted === true, deafened: data.deafened === true });

@@ -18,7 +18,7 @@
  *
  * The database row hears every membership change (activity_session_sync, debounced) and a heartbeat
  * every heartbeatMs; every readmitMs each member's token is checked and the member admitted again,
- * so signing out, leaving a conversation or call, losing a channel or the app being turned off
+ * so signing out, leaving a conversation, losing a channel or the app being turned off
  * removes them within that time. At most readmitConcurrency checks run at once in this process; a
  * pass slower than readmitMs delays its session's next one. A member whose token or admission cannot
  * be checked ADMIT_FAILURES times in a row is disconnected with UNAVAILABLE, which its client retries.

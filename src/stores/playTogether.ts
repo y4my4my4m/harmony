@@ -32,6 +32,12 @@ import { PROTOCOL_VERSION, type SessionContext, type ThemeInfo } from '../../act
  * slot it keeps running hidden behind the mini card, so leaving the conversation does not leave the
  * game. Panel height (docked) is kept per device.
  *
+ * A voice channel's game is one for its call and its chat. In that channel's call (onCallStage) it
+ * plays on the call stage; elsewhere it docks above the channel's chat as a text channel's does.
+ * Joining, leaving or moving calls moves its frame between those slots and leaves the game running;
+ * only Leave, the session's end or a refusal leaves it. A start in the call this client is in reaches
+ * it as voice-channel-event {event: game} (receiveVoiceGame, 20261201300001).
+ *
  * A session another instance hosts (session.host) is joined with a ticket this instance asks the host
  * for, on the host's relay, running this instance's own copy of the app: a built-in of the same
  * version, or a package with the same entry SHA-256. Nothing of the host's code runs here.
@@ -195,6 +201,17 @@ export const usePlayTogetherStore = defineStore('playTogether', () => {
 
   const visible = computed(() => !!slot.value && (inPopout.value || pageVisible.value))
 
+  /**
+   * The joined game is a voice channel's and this client is in that channel's call on this
+   * instance: the game belongs on the call stage. A reconnecting call keeps its channel.
+   */
+  const onCallStage = computed(() => {
+    const target = joined.value?.target
+    if (target?.kind !== 'channel' || !target.voice) return false
+    const voice = useUnifiedVoiceChannelStore()
+    return voice.currentChannelId === target.id && !voice.isFederatedChannel
+  })
+
   function resetView(): void {
     Object.assign(view, { status: 'connecting', members: [], hostId: null, you: null, canEnd: false, final: null, frameReady: false, escaped: false })
   }
@@ -307,8 +324,7 @@ export const usePlayTogetherStore = defineStore('playTogether', () => {
     )
     joined.value = { session, app, target: sessionTarget(session), runtime }
     runtime.start()
-    // A call's game shows on the call view's stage.
-    if (session.context === 'voice') useUnifiedVoiceChannelStore().isOverlayVisible = true
+    if (onCallStage.value) useUnifiedVoiceChannelStore().isOverlayVisible = true
     return true
   }
 
@@ -334,6 +350,7 @@ export const usePlayTogetherStore = defineStore('playTogether', () => {
     mode.value = 'docked'
     launcher.value = null
     sessions.value = {}
+    announced.clear()
   }
 
   function endForEveryone(): void {
@@ -346,7 +363,7 @@ export const usePlayTogetherStore = defineStore('playTogether', () => {
     launcher.value = { target, conversationType }
   }
 
-  /** Why this account cannot join a session it can see, as a sentence. */
+  /** Why this account cannot join a session it can see, as a sentence. NOT_IN_CALL: an instance before 1.9.9. */
   function refusalText(code: string): string {
     return code === 'NOT_IN_CALL' ? t('playTogether.joinTheCall') : t(errorKey(code))
   }
@@ -363,7 +380,7 @@ export const usePlayTogetherStore = defineStore('playTogether', () => {
     // Loaded here: the router's views import this store.
     const { default: router } = await import('@/router')
     if (target.kind === 'conversation') await router.push(`/dm/${target.id}`)
-    else if (target.voice) useUnifiedVoiceChannelStore().isOverlayVisible = true
+    else if (onCallStage.value) useUnifiedVoiceChannelStore().isOverlayVisible = true
     else await router.push(`/chat/${target.serverId}/${target.id}`)
   }
 
@@ -391,12 +408,53 @@ export const usePlayTogetherStore = defineStore('playTogether', () => {
 
   watch(visible, (value) => joined.value?.runtime.setVisible(value))
 
-  // A voice channel's game belongs to its call, as on Discord: leaving the call or moving to another
-  // leaves the game. A reconnecting call keeps its channel.
-  watch(() => useUnifiedVoiceChannelStore().currentChannelId, (channelId) => {
-    const target = joined.value?.target
-    if (target?.kind === 'channel' && target.voice && channelId !== target.id) leave()
+  // Entering the call of the voice channel whose game this client plays: the call view opens with
+  // the game on its stage. Leaving it docks the game above the channel's chat, or behind the mini card.
+  watch(onCallStage, (now, before) => {
+    if (now && !before) useUnifiedVoiceChannelStore().isOverlayVisible = true
   })
+
+  /* Voice channel games announced to the call ------------------------------------------------- */
+
+  // Sessions whose start this client has sounded.
+  const announced = new Set<string>()
+
+  /**
+   * voice-channel-event {event: game} from the voice topics: a voice channel's session started, or
+   * its status changed. Where this client reads that channel (its call, or a view that read it
+   * before) the list takes the session at once and is read again for this account's refusal. A start
+   * in the call this client is in sounds voice_channel_activity, unless this account started it.
+   */
+  function receiveVoiceGame(payload: { channelId?: unknown; session?: unknown } | null | undefined): void {
+    const session = payload?.session as ActivitySession | null | undefined
+    const channelId = typeof payload?.channelId === 'string' ? payload.channelId : null
+    if (!channelId || !session || typeof session.id !== 'string' || session.channel_id !== channelId
+      || session.context !== 'voice' || !session.server_id) return
+    const target = sessionTarget(session)
+    const key = targetKey(target)
+    const voice = useUnifiedVoiceChannelStore()
+    const inCall = voice.currentChannelId === channelId && !voice.isFederatedChannel
+    if (!inCall && !(key in sessions.value)) return
+    const others = (sessions.value[key] ?? []).filter((s) => s.id !== session.id)
+    sessions.value = { ...sessions.value, [key]: session.status === 'active' ? [...others, session] : others }
+    void refresh(target)
+    if (session.status !== 'active' || !inCall || !voice.isConnected || announced.has(session.id) || isJoined(session.id)) return
+    announced.add(session.id)
+    // Deafened: no call audio, no call sounds.
+    if (!voice.localState?.isDeafened) void announceStart(session)
+  }
+
+  /** The start sound, under the notification settings (sound_voice_activity, quiet hours). */
+  async function announceStart(session: ActivitySession): Promise<void> {
+    const asked = account
+    const [{ useProfileStore }, { useNotificationStore }] = await Promise.all([
+      import('@/stores/useProfile'),
+      import('@/stores/useNotification'),
+    ])
+    if (asked !== account) return
+    if (session.started_by && session.started_by === useProfileStore().profile?.id) return
+    await useNotificationStore().playNotificationSound('voice_channel_activity')
+  }
 
   if (typeof document !== 'undefined') {
     document.addEventListener('visibilitychange', () => {
@@ -435,6 +493,7 @@ export const usePlayTogetherStore = defineStore('playTogether', () => {
     panelHeight,
     slot,
     visible,
+    onCallStage,
     inPopout,
     launcher,
     isJoined,
@@ -446,6 +505,7 @@ export const usePlayTogetherStore = defineStore('playTogether', () => {
     openLauncher,
     closeLauncher,
     refusalText,
+    receiveVoiceGame,
     returnTo,
     registerSlot,
     unregisterSlot,

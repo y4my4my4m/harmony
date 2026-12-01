@@ -275,6 +275,7 @@ broadcast_user_role_change		trigger	definer	public, extensions, pg_temp	anon+aut
 broadcast_user_server_change		trigger	definer	public, extensions, pg_temp	anon+authenticated+service_role	trigger
 broadcast_user_server_event		trigger	definer	public, extensions, pg_temp	anon+authenticated+service_role	trigger
 broadcast_voice_activity		trigger	definer	public, pg_temp	service_role	trigger
+broadcast_voice_game		trigger	definer	public, pg_temp	service_role	trigger
 build_harmony_embed	p_url text	jsonb	invoker	public, extensions, pg_temp	anon+authenticated+service_role	unreferenced
 bump_room_epoch	p_room_id text, p_reason text	integer	definer	public, pg_temp	service_role	unreferenced
 bump_server_channel_epochs	p_server_id uuid, p_reason text	void	definer	public, pg_temp	service_role	unreferenced

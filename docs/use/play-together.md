@@ -1,21 +1,21 @@
 ---
 title: Play together
-description: Start a game or activity in a DM, a group, a text channel or a call, and play it with everyone there.
+description: Start a game or activity in a DM, a group, a text or voice channel or a call, and play it with everyone there.
 ---
 
 # Play together
 
-Play together runs small multiplayer activities, such as the drawing game DrawinPhone, right inside a conversation. Everyone in the DM, group, text channel or call can join; nobody needs to be in a voice call to play.
+Play together runs small multiplayer activities, such as the drawing game DrawinPhone, right inside a conversation. Everyone in the DM, group or channel can join; nobody needs to be in a voice call to play.
 
 ## Start an activity
 
-1. Open a DM, a group or a text channel.
+1. Open a DM, a group, a text channel or a voice channel's chat.
 2. Select **+** beside the message box, then **Activities** (the popcorn).
 3. Pick an activity.
 
 The activity opens in a panel above the messages, and a notice in the conversation tells everyone you started it, with a **Join** button.
 
-In a voice call, select **Activities** in the call controls and pick a game under **Play**. The activity takes the call's stage, the way a shared screen does, with the call's people in a strip beneath it.
+In a voice call, select **Activities** in the call controls and pick a game under **Play**. See [In a voice channel](#in-a-voice-channel).
 
 Only one activity runs in a conversation or channel at a time. If one is already running, starting another joins the running one.
 
@@ -23,7 +23,16 @@ Activities your instance installed (marked **Third-party**) play in Harmony on a
 
 ## Join
 
-Select **Join** on the notice in the conversation, or on the banner above the messages that says who is playing. In a call, join from the banner on the stage. You need to be in the call to join a call's activity. In a text channel you need to be allowed to send messages there, and a member timed out in the server cannot play in its channels: the banner and the notice say why instead of offering **Join**.
+Select **Join** on the notice in the conversation, or on the banner above the messages that says who is playing. In a call, join from the game's tile beside the participants. In a text channel you need to be allowed to send messages there; in a voice channel, to be in its call or allowed to send messages there. A member timed out in the server cannot play in its channels. The banner and the notice say why instead of offering **Join**.
+
+## In a voice channel
+
+A voice channel has one activity, shared by its call and its chat. Start or join it from either: **Activities** in the call controls, or **+** → **Activities** and the notice in the channel's chat. If you can send messages in the channel, you don't need to join the call to play.
+
+- **In the call**, the activity takes the call's stage, the way a shared screen does, with the call's people in a strip beneath it. Joining the call while you play moves the activity onto the stage.
+- **Outside the call**, it sits in a panel above the channel's messages, as in a text channel.
+- **Leaving the call** keeps you in the activity when you can send messages in the channel: it moves to the panel above the channel's messages, or to the card in the corner when you are elsewhere. If the call was what let you play, the activity closes within 30 seconds and says why.
+- **When someone starts one**, everyone in the call sees it at once as a tile beside the participants, with **Join**, and hears a short sound. **Voice activity sounds** under **User settings** → **Notifications** turns the sound off; deafened, you hear nothing.
 
 ## The panel
 

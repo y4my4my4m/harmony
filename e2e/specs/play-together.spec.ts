@@ -427,11 +427,13 @@ test('a call plays DrawinPhone on its stage, and the frame takes input over the 
   const row = await must('session', admin.from('activity_sessions').select('context, status').eq('channel_id', voiceId).eq('status', 'active').single())
   expect(row.data!.context).toBe('voice')
 
-  // Leaving the call leaves its game: no corner card whose Return has no call to go back to.
+  // Leaving the call keeps him in its game: away from the voice channel's chat it runs behind the
+  // corner card (voice-channel-play.spec.ts follows it back to the chat).
   await leaveCall(b.page)
-  await expect(b.page.getByTestId('play-together-panel')).toHaveCount(0)
-  await expect(b.page.getByTestId('play-together-mini')).toHaveCount(0)
-  await expect(stage.locator('.pt-panel__people')).toHaveAttribute('aria-label', '1 playing', { timeout: 30_000 })
+  await expect(b.page.locator('.voice-overlay')).toHaveCount(0)
+  await expect(b.page.getByTestId('play-together-mini')).toBeVisible()
+  await expect(b.page.getByTestId('play-together-host')).toHaveCount(1)
+  await expect(stage.locator('.pt-panel__people')).toHaveAttribute('aria-label', '2 playing')
 
   await a.page.getByTestId('play-together-end').click()
   await expect(a.page.getByTestId('play-together-status')).toHaveText(/Ended/)

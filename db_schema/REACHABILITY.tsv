@@ -18,7 +18,7 @@ activity_outbox_sent	definer	void	service_role	client	rpc in federation-backend/
 activity_session_admit	definer	jsonb	service_role	client	rpc in federation-backend/src/activities/federationRoutes.ts, federation-backend/src/activities/relayDeps.ts
 activity_session_federates	definer	boolean	service_role	client	called by activity_session_start
 activity_session_finish	definer	boolean	service_role	client	rpc in federation-backend/src/activities/relayDeps.ts
-activity_session_json	definer	jsonb	service_role	client	called by activity_session_admit, activity_session_start, get_activity_session, +1
+activity_session_json	definer	jsonb	service_role	client, trigger	called by activity_session_admit, activity_session_start, broadcast_voice_game, +2
 activity_session_notice	definer	jsonb	service_role	client	rpc in federation-backend/src/activities/federation.ts
 activity_session_start	definer	jsonb	service_role	client	called by start_activity_session, start_activity_session_as
 activity_session_sync	definer	boolean	service_role	client	rpc in federation-backend/src/activities/relayDeps.ts
@@ -275,6 +275,7 @@ broadcast_user_role_change	definer	trigger	anon+authenticated+service_role	trigg
 broadcast_user_server_change	definer	trigger	anon+authenticated+service_role	trigger	trigger public.user_servers AFTER INSERT/DELETE (trg_broadcast_user_server_change)
 broadcast_user_server_event	definer	trigger	anon+authenticated+service_role	trigger	trigger public.user_servers AFTER INSERT/DELETE (trg_broadcast_user_server)
 broadcast_voice_activity	definer	trigger	service_role	trigger	trigger public.voice_activities AFTER INSERT/DELETE/UPDATE (broadcast_voice_activity)
+broadcast_voice_game	definer	trigger	service_role	trigger	trigger public.activity_sessions AFTER INSERT/UPDATE (broadcast_voice_game)
 build_harmony_embed	invoker	jsonb	anon+authenticated+service_role	client, trigger	called by fetch_link_preview
 bump_room_epoch	definer	integer	service_role	client, trigger	called by bump_server_channel_epochs, request_room_epoch_bump, set_channel_encryption, +1
 bump_server_channel_epochs	definer	void	service_role	trigger	called by trg_server_epoch_bump

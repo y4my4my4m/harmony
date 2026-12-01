@@ -219,6 +219,8 @@
   import { useThemeStore } from '@/stores/useTheme';
   import { useDraftsStore } from '@/stores/drafts';
   import { usePlayTogetherStore } from '@/stores/playTogether';
+  import { useUnifiedVoiceChannelStore } from '@/stores/unifiedVoiceChannel';
+  import { VOICE_CHANNEL_TYPE } from '@/utils/channelName';
   import type { Message, Gif, Emoji, MessagePart } from '@/types';
   import { classifySendFailure, permissionRefusalMessage } from '@/utils/sendFailure';
   import { useOutboxStore, withPendingRows } from '@/stores/useOutbox';
@@ -388,20 +390,31 @@ import { useFileDragOverlay } from '@/composables/useFileDragOverlay';
     if (pollsAllowed.value) showPollModal.value = true;
   };
 
-  // DMs, groups, and text channels of servers this instance hosts. A voice channel's game starts from the call.
+  // DMs, groups, and text and voice channels. A voice channel has one game for its chat and its call.
+  const voiceStore = useUnifiedVoiceChannelStore();
   const activities = computed(() => {
     if (props.isDM) {
       const conversation = dmStore.conversations.find(c => c.id === props.conversationId);
       if (!conversation || !playTogether.appsFor(conversation.type === 'group' ? 'group' : 'direct').length) return null;
       return { target: { kind: 'conversation' as const, id: conversation.id }, type: conversation.type };
     }
-    const channel = serverChannelStore.channels.find(ch => ch.id === (props.channelId || serverChannelStore.currentChannelId));
-    const serverId = serverChannelStore.currentServerId;
+    const channelId = props.channelId || serverChannelStore.currentChannelId;
+    const channel = serverChannelStore.channels.find(ch => ch.id === channelId);
+    if (!channel) {
+      // The call's side chat while another server is in view: the call's channel, on a server hosted here.
+      const callServer = voiceStore.currentServerId;
+      if (!channelId || channelId !== voiceStore.currentChannelId || !callServer || callServer === 'dm'
+        || voiceStore.isFederatedChannel || !playTogether.appsFor('voice').length) return null;
+      return { target: { kind: 'channel' as const, id: channelId, serverId: callServer, voice: true }, type: null };
+    }
+    const serverId = channel.server_id ?? serverChannelStore.currentServerId;
+    const type = Number(channel.type ?? 0);
+    const voice = type === VOICE_CHANNEL_TYPE;
     // A copy's channel starts on its server's instance (playTogether.start), which needs this one to have it.
-    if (!channel || !serverId || Number(channel.type ?? 0) !== 0
+    if (!serverId || (type !== 0 && !voice)
       || (serverChannelStore.currentServer?.is_local_server === false && !hasCapability('federated-activities'))
-      || !playTogether.appsFor('channel').length) return null;
-    return { target: { kind: 'channel' as const, id: channel.id, serverId, voice: false }, type: null };
+      || !playTogether.appsFor(voice ? 'voice' : 'channel').length) return null;
+    return { target: { kind: 'channel' as const, id: channel.id, serverId, voice }, type: null };
   });
   const openActivities = () => {
     if (activities.value) playTogether.openLauncher(activities.value.target, activities.value.type);

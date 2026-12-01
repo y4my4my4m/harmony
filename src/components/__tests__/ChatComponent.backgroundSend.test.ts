@@ -25,6 +25,7 @@ const shared = vi.hoisted(() => ({
   channelEncrypted: false,
   activities: [] as string[],
   openLauncher: vi.fn(),
+  voice: { currentChannelId: null as string | null, currentServerId: null as string | null, isFederatedChannel: false },
 }))
 
 const chatStore = {
@@ -72,6 +73,7 @@ vi.mock('@/stores/drafts', () => ({
 vi.mock('@/stores/playTogether', () => ({
   usePlayTogetherStore: () => ({ loadApps: vi.fn(), openLauncher: shared.openLauncher, appsFor: (context: string) => (shared.activities.includes(context) ? [{ id: 'drawinphone' }] : []) }),
 }))
+vi.mock('@/stores/unifiedVoiceChannel', () => ({ useUnifiedVoiceChannelStore: () => shared.voice }))
 vi.mock('@/stores/useServerWelcome', () => ({
   useServerWelcomeStore: () => ({ mustAccept: () => false, open: vi.fn(), handleRulesRejection: vi.fn() }),
 }))
@@ -477,6 +479,7 @@ describe('Activities in the + menu', () => {
     serverChannelStore.channels[0].type = 0
     serverChannelStore.currentServer = null
     dmStore.conversations = []
+    Object.assign(shared.voice, { currentChannelId: null, currentServerId: null, isFederatedChannel: false })
   })
 
   it.each([0, '0', undefined])('opens the launcher of a text channel (type %j)', (type) => {
@@ -495,12 +498,34 @@ describe('Activities in the + menu', () => {
     expect(shared.openLauncher).toHaveBeenCalledWith({ kind: 'conversation', id: DM }, type)
   })
 
-  it('is not offered in a voice channel\'s chat, whose game starts from the call', () => {
+  it.each([1, '1'])('opens the launcher of a voice channel\'s chat (type %j): the game of its call too', (type) => {
+    serverChannelStore.channels[0].type = type
+    const { input, shown } = offered()
+    expect(shown).toBe(true)
+    input.vm.$emit('openActivities')
+    expect(shared.openLauncher).toHaveBeenCalledWith({ kind: 'channel', id: CHANNEL, serverId: SERVER, voice: true }, null)
+  })
+
+  it('opens the launcher of the call\'s side chat while another server is in view', () => {
+    const call = 'eeeeeeee-0000-4000-8000-000000000007'
+    Object.assign(shared.voice, { currentChannelId: call, currentServerId: 'ffffffff-0000-4000-8000-000000000003' })
+    const { input, shown } = offered({ channelId: call })
+    expect(shown).toBe(true)
+    input.vm.$emit('openActivities')
+    expect(shared.openLauncher).toHaveBeenCalledWith({ kind: 'channel', id: call, serverId: 'ffffffff-0000-4000-8000-000000000003', voice: true }, null)
+    shared.voice.isFederatedChannel = true
+    expect(offered({ channelId: call }).shown).toBe(false)
+  })
+
+  it('is not offered in a channel neither text nor voice, nor in a voice chat where no game runs', () => {
     serverChannelStore.channels[0].type = 2
     const { input, shown } = offered()
     expect(shown).toBe(false)
     input.vm.$emit('openActivities')
     expect(shared.openLauncher).not.toHaveBeenCalled()
+    serverChannelStore.channels[0].type = 1
+    shared.activities = ['direct', 'group', 'channel']
+    expect(offered().shown).toBe(false)
   })
 
   it('is offered in a channel of a server hosted elsewhere, whose instance starts it', () => {

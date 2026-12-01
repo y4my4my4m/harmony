@@ -60,8 +60,8 @@ UPDATE public.server_member_timeouts SET until = now() - interval '1 minute'
  WHERE server_id = '55555555-0000-0000-0000-000000000005' AND user_id = '22222222-0000-0000-0000-000000000002';
 SELECT is(public.activity_join_refusal('22222222-0000-0000-0000-000000000002', NULL, '66666666-0000-0000-0000-000000000006', false), NULL,
   'an expired timeout refuses nothing');
-SELECT is(public.activity_join_refusal('22222222-0000-0000-0000-000000000002', NULL, '30800000-0000-0000-0000-000000000002', false), 'NOT_IN_CALL',
-  'the timeout took him out of the call (voice_leave_on_timeout)');
+SELECT is(public.activity_join_refusal('22222222-0000-0000-0000-000000000002', NULL, '30800000-0000-0000-0000-000000000002', false), NULL,
+  'nor in the voice channel whose call the timeout took him out of: the call is no requirement (20261201300001)');
 
 SELECT * FROM finish();
 ROLLBACK;

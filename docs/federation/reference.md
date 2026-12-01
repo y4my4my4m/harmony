@@ -867,7 +867,7 @@ A session id stays bound to the host, conversation or channel of its first notic
 { "v": 1, "actor": "https://other.example/users/bob", "session": "<session>", "relay": [1] }
 ```
 
-The host admits the player as it admits its own members (participant of the conversation; in a channel member, view, **Send Messages**, not timed out, in the call for a voice channel), and refuses a suspended account, a blocked instance and, in a channel, a server with federation off. The answer:
+The host admits the player as it admits its own members (participant of the conversation; in a channel member, view, not timed out, and **Send Messages**, or for a voice channel a place in its call), and refuses a suspended account, a blocked instance and, in a channel, a server with federation off. The answer:
 
 ```json
 { "v": 1, "ticket": "hat1.<payload>.<mac>", "expiresAt": 1764583200000,
@@ -879,7 +879,7 @@ The ticket is opaque to the player's instance. It opens that session for that pl
 
 **Starts.** `POST /api/federation/activities/start`, signed the same way, `{ "v": 1, "actor", "channel": "https://<host>/servers/<server>/channels/<channel>", "app": "<app id>", "relay": [1] }`, starts the app in a text or voice channel of a server hosted there, as the host's profile of the actor. The answer is a ticket answer plus `existing: true` when a session already ran there. A member of another instance starts at most 6 sessions in 10 minutes, and members of one instance at most 30 together. Direct and group conversations are never started on another instance.
 
-**Errors.** `{ "error": <code> }`: 400 `BAD_REQUEST`, `UNSUPPORTED_VERSION` (no relay or federation version in common); 401 `SIGNATURE`; 403 `FEDERATION_OFF`, `NOT_FOUND`, `ENDED`, `CANNOT_SEND`, `MEMBER_TIMED_OUT`, `NOT_IN_CALL`, `CHANNEL_TYPE`, `ACTIVITY_APP_UNAVAILABLE`, `ACTIVITY_CONTEXT_UNSUPPORTED`; 429 `RATE_LIMITED` (20 a minute per actor, 600 per instance), `ACTIVITY_RATE_LIMITED`. A host before 1.9.9 answers 404.
+**Errors.** `{ "error": <code> }`: 400 `BAD_REQUEST`, `UNSUPPORTED_VERSION` (no relay or federation version in common); 401 `SIGNATURE`; 403 `FEDERATION_OFF`, `NOT_FOUND`, `ENDED`, `CANNOT_SEND`, `MEMBER_TIMED_OUT`, `CHANNEL_TYPE`, `ACTIVITY_APP_UNAVAILABLE`, `ACTIVITY_CONTEXT_UNSUPPORTED`; 429 `RATE_LIMITED` (20 a minute per actor, 600 per instance), `ACTIVITY_RATE_LIMITED`. A host before 1.9.9 answers 404.
 
 **Apps.** A player's instance plays a built-in of the same id when its version equals the host's (or the host's catalog does not name it), and an installed package only when it holds one of the same id and entry SHA-256. The relay names each member by `actor` and `instance` beside its id on the host.
 

@@ -25,10 +25,7 @@ export function useActivityButton() {
     const open = playTogether.launcher?.target
     return !!open && !!target.value && open.kind === 'channel' && open.id === target.value.id
   })
-  const gameOnStage = computed(() => {
-    const joined = playTogether.joined?.target
-    return !!joined && joined.kind === 'channel' && joined.voice && joined.id === voice.currentChannelId
-  })
+  const gameOnStage = computed(() => !!target.value && playTogether.onCallStage)
   const running = computed(() => !!activities.current || gameOnStage.value)
 
   const open = () => {
