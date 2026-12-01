@@ -2,7 +2,9 @@
  * self-host uploads in an S3-compatible bucket: supabase-overrides.yml passes a STORAGE_S3_* key of
  * supabase/.env to the storage container only when it is set (scripts/check-self-host-stack.sh
  * renders it); doctor.sh check_storage_backend warns when storage runs with STORAGE_BACKEND=s3 and
- * the stack's own bucket name or without keys.
+ * the stack's own bucket name or without keys. Resumable uploads send no object tags unless
+ * STORAGE_S3_TAGS=true: Cloudflare R2 answers the tag header with 501 and storage-api tags by
+ * default.
  */
 import { spawnSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
@@ -23,6 +25,15 @@ describe('supabase-overrides.yml storage', () => {
     for (const name of ['GLOBAL_S3_ENDPOINT', 'GLOBAL_S3_FORCE_PATH_STYLE', 'AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY']) {
       expect(storage).not.toMatch(new RegExp(`^\\s+(?:- )?${name}\\s*[:=]`, 'm'))
     }
+  })
+})
+
+describe('supabase-overrides.yml storage, resumable uploads', () => {
+  const storage = /^ {2}storage:\n[\s\S]*?(?=\n\n)/m.exec(overrides)?.[0] ?? ''
+
+  it('turns object tags off unless STORAGE_S3_TAGS says otherwise', () => {
+    expect(storage.split('\n')).toContain('      - TUS_ALLOW_S3_TAGS=${STORAGE_S3_TAGS:-false}')
+    expect(storage.match(/TUS_ALLOW_S3_TAGS/g)).toHaveLength(1)
   })
 })
 

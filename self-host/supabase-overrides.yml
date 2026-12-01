@@ -180,6 +180,11 @@ services:
   # Without STORAGE_S3_BUCKET the path style goes under S3_FORCE_PATH_STYLE, a name storage-api
   # does not read. GLOBAL_S3_BUCKET and REGION are `stub` in the stack's own environment too; the
   # file backend's directory is named by the former.
+  # storage-api tags the bookkeeping objects of a resumable (TUS) upload in the bucket, for a
+  # lifecycle rule that expires abandoned uploads. Cloudflare R2 implements no object tagging and
+  # answers the x-amz-tagging header with 501 NotImplemented: the creation of every upload over
+  # 6 MiB then fails with storage's 500 "Something went wrong with that request". Tags are off
+  # unless STORAGE_S3_TAGS=true; the file backend sends none either way.
   storage:
     image: ${STORAGE_IMAGE:-supabase/storage-api:v1.90.0}
     logging: *logging
@@ -192,6 +197,7 @@ services:
       - ${STORAGE_S3_ACCESS_KEY_ID:+AWS_ACCESS_KEY_ID=}${STORAGE_S3_ACCESS_KEY_ID:-STORAGE_S3_ACCESS_KEY_ID}
       - ${STORAGE_S3_SECRET_ACCESS_KEY:+AWS_SECRET_ACCESS_KEY=}${STORAGE_S3_SECRET_ACCESS_KEY:-STORAGE_S3_SECRET_ACCESS_KEY}
       - REGION=${STORAGE_S3_REGION:-stub}
+      - TUS_ALLOW_S3_TAGS=${STORAGE_S3_TAGS:-false}
 
   # Animated emoji and large images: frames count toward the source resolution
   # limit (megapixels). v4.0.22 in place of the stack's v3.8.0: it decodes every

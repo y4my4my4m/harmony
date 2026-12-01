@@ -147,11 +147,11 @@ for name, svc in sorted(json.load(sys.stdin)["services"].items()):
       docker compose config --format json 2>/dev/null | python3 -c '
 import json, sys
 env = json.load(sys.stdin)["services"]["storage"]["environment"]
-keys = "STORAGE_BACKEND GLOBAL_S3_BUCKET GLOBAL_S3_ENDPOINT REGION AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY"
+keys = "STORAGE_BACKEND GLOBAL_S3_BUCKET GLOBAL_S3_ENDPOINT REGION AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY TUS_ALLOW_S3_TAGS"
 print("|".join(str(env.get(k)) for k in keys.split()))')"
     if [ "$got" = "$2" ]; then printf 'ok   %s\n' "$1"; else fail "$1: expected '$2', got '$got'"; fi
   }
-  expect_storage "the file backend when nothing is set" 'file|stub|None|stub|None|None'
+  expect_storage "the file backend when nothing is set" 'file|stub|None|stub|None|None|false'
   # Settings an override file gives, the keys through env_file.
   printf '%s\n' AWS_ACCESS_KEY_ID=file AWS_SECRET_ACCESS_KEY=file > "$STACK/s3.env"
   cat > "$STACK/docker-compose.override.yml" <<'OVERRIDE'
@@ -163,11 +163,14 @@ services:
       GLOBAL_S3_BUCKET: own
       REGION: own
 OVERRIDE
-  expect_storage "the bucket of docker-compose.override.yml" 's3|own|None|own|file|file'
+  expect_storage "the bucket of docker-compose.override.yml" 's3|own|None|own|file|file|false'
   rm "$STACK/docker-compose.override.yml" "$STACK/s3.env"
   printf '%s\n' STORAGE_BACKEND=s3 STORAGE_S3_BUCKET=media STORAGE_S3_ENDPOINT=https://s3.test STORAGE_S3_REGION=auto \
     STORAGE_S3_ACCESS_KEY_ID=key STORAGE_S3_SECRET_ACCESS_KEY=secret >> "$STACK/supabase/.env"
-  expect_storage "the bucket of supabase/.env" 's3|media|https://s3.test|auto|key|secret'
+  expect_storage "the bucket of supabase/.env" 's3|media|https://s3.test|auto|key|secret|false'
+  # R2 refuses tagged objects, so tags are asked for by name.
+  echo STORAGE_S3_TAGS=true >> "$STACK/supabase/.env"
+  expect_storage "object tags when STORAGE_S3_TAGS asks for them" 's3|media|https://s3.test|auto|key|secret|true'
 fi
 
 if [ "$RUN_GATEWAY" = 1 ]; then

@@ -177,6 +177,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   cannot read. `add-provider` now has it read Cognito's ID token. A Cognito provider added on 1.9.8 is
   repaired by the same `add-provider --issuer` command, which asks for the client secret again;
   those added before work as they are. For another provider that does the same, `--id-token`.
+- **Uploads over 6 MiB failed on instances that keep uploads in Cloudflare R2**, with "Something
+  went wrong with that request". Storage tagged the bookkeeping objects of a large upload, and R2
+  refuses tagged objects. Tags are now off unless `STORAGE_S3_TAGS=true` in `supabase/.env`.
+  Self-host: `harmony update` applies it.
 
 ## [1.9.8] - 2026-11-25
 
