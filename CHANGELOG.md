@@ -28,8 +28,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   or with an ordinary Matrix account, waits for the bridge, and says what keeps it from connecting.
   Channels are paired with rooms from the bridge's list, or with a typed address, ID or `matrix.to`
   link; end-to-end encrypted channels and rooms are greyed out. Each pair has its direction, how
-  Harmony members appear, its state, and the fix when it does not work. Needs harmony-matrix-bridge
-  1.0.0.
+  Harmony members appear, its state, and the fix when it does not work. A room the bridge is removed
+  from is free for other bridges; invited back, the bridge takes it up again. Needs
+  harmony-matrix-bridge 1.0.0.
 - **Everyone is relayed unless they opt out**, on Matrix as on Discord: Harmony members in **Bridge
   privacy**, Matrix people with `!bridge-privacy opt-out`, `opt-in`, `status` and `erase` in a
   paired room. Managers remove a Matrix person's messages on the same page as Discord's. A member's

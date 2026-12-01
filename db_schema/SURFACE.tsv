@@ -163,6 +163,7 @@ bot_interaction_record	p_bot_id uuid, p_id uuid, p_message_id uuid, p_error text
 bot_interaction_reply	p_bot_id uuid, p_id uuid, p_kind text, p_ephemeral boolean, p_reply jsonb	jsonb	definer	public, pg_temp	service_role	client
 bot_interaction_resolved	p_bot_id uuid, p_server_id uuid, p_data jsonb	jsonb	definer	public, pg_temp		unreferenced
 bot_is_integration	p_bot_id uuid	boolean	definer	public, pg_temp	authenticated+service_role	policy
+bot_is_managed_bridge	p_bot_id uuid	boolean	definer	public, pg_temp	authenticated+service_role	unreferenced
 bot_permission_mask	p_names jsonb	bigint	invoker	public, pg_temp		unreferenced
 bot_permission_names	p_mask bigint	jsonb	invoker	public, pg_temp		unreferenced
 bot_rate_limit_check	p_bot_id uuid, p_bucket text, p_limit integer, p_window_seconds integer, p_floor integer	integer	definer	public, pg_temp	service_role	client
@@ -207,15 +208,19 @@ bridge_mirror_unreferenced	p_paths text[]	text[]	definer	public, pg_temp	service
 bridge_mirror_usage_fill		void	invoker	public, pg_temp		unreferenced
 bridge_note_removed_sound		trigger	definer	public, pg_temp	service_role	trigger
 bridge_platform_author_key	p_platform text	text	invoker	public, pg_temp	service_role	unreferenced
+bridge_privacy_bot_scope	p_server_id uuid, p_platform text, p_bot_id uuid	uuid[]	definer	public, pg_temp		unreferenced
 bridge_privacy_changed	p_server_id uuid	void	definer	public, pg_temp		unreferenced
 bridge_privacy_check_subject	p_platform text, p_remote_user_id text	void	invoker	public, pg_temp	service_role	unreferenced
 bridge_privacy_erase	p_server_id uuid, p_platform text, p_remote_user_id text, p_limit integer	jsonb	definer	public, pg_temp	service_role	client
+bridge_privacy_erase	p_server_id uuid, p_platform text, p_remote_user_id text, p_limit integer, p_bot_id uuid	jsonb	definer	public, pg_temp	service_role	client
 bridge_privacy_erase_continue	p_server_id uuid, p_platform text, p_remote_user_id text	jsonb	definer	public, pg_temp	authenticated	client
 bridge_privacy_erase_core	p_server_id uuid, p_platform text, p_remote_user_id text, p_limit integer	jsonb	definer	public, pg_temp		unreferenced
+bridge_privacy_erase_core	p_server_id uuid, p_platform text, p_remote_user_id text, p_limit integer, p_bot_ids uuid[]	jsonb	definer	public, pg_temp		unreferenced
 bridge_privacy_erase_stands	p_row bridge_remote_optouts	boolean	invoker	public, pg_temp		unreferenced
 bridge_privacy_erase_tail	p_server_id uuid, p_platform text, p_remote_user_id text, p_limit integer	jsonb	definer	public, pg_temp	service_role	client
 bridge_privacy_hides	p_server_id uuid, p_platform text, p_remote_user_id text, p_written_at timestamp with time zone	boolean	invoker	public, pg_temp		unreferenced
 bridge_privacy_mark_pending	p_server_id uuid, p_platform text, p_remote_user_id text, p_asker text, p_result jsonb	jsonb	definer	public, pg_temp		unreferenced
+bridge_privacy_mark_pending	p_server_id uuid, p_platform text, p_remote_user_id text, p_asker text, p_result jsonb, p_bot_ids uuid[]	jsonb	definer	public, pg_temp		unreferenced
 bridge_privacy_note_optin		trigger	definer	public, pg_temp	service_role	trigger
 bridge_privacy_optout_ids	p_server_id uuid, p_platform text	jsonb	definer	public, pg_temp	service_role	client
 bridge_privacy_pending	p_limit integer	TABLE(server_id uuid, platform text, remote_user_id text)	definer	public, pg_temp	service_role	client
@@ -224,6 +229,7 @@ bridge_privacy_purge_server	p_server_id uuid, p_platform text	jsonb	definer	publ
 bridge_privacy_remove_remote_user	p_server_id uuid, p_platform text, p_remote_user_id text	jsonb	definer	public, pg_temp	authenticated	client
 bridge_privacy_restore_remote_user	p_server_id uuid, p_platform text, p_remote_user_id text	boolean	definer	public, pg_temp	authenticated	client
 bridge_privacy_set_optout	p_server_id uuid, p_platform text, p_remote_user_id text, p_opted_out boolean	jsonb	definer	public, pg_temp	service_role	client
+bridge_privacy_set_optout	p_server_id uuid, p_platform text, p_remote_user_id text, p_opted_out boolean, p_bot_id uuid	jsonb	definer	public, pg_temp	service_role	client
 bridge_privacy_status	p_server_id uuid, p_platform text, p_remote_user_id text	jsonb	definer	public, pg_temp	service_role	client
 bridge_privacy_stop_imports	p_server_id uuid, p_error text	void	definer	public, pg_temp		unreferenced
 bridge_relay_supersede_import	p_bot_id uuid, p_message_id uuid, p_thread_id uuid, p_reply_to uuid, p_content jsonb, p_metadata jsonb	uuid	invoker	public, pg_temp	service_role	client
@@ -649,6 +655,7 @@ get_or_create_dm_conversation	p_user1_id uuid, p_user2_id uuid	uuid	definer	publ
 get_or_create_federated_group_conversation	p_actor_id uuid, p_local_recipient_ids uuid[], p_remote_conversation_id text	uuid	definer	public, pg_temp	service_role	client
 get_owned_bot_server_counts		TABLE(bot_id uuid, server_count integer)	definer	public, pg_temp	authenticated+service_role	client
 get_owned_bot_servers		TABLE(bot_id uuid, server_id uuid, server_name text)	definer	public, pg_temp	authenticated+service_role	client
+get_owned_bridge_bots		TABLE(bot_id uuid, platform text, server_id uuid, server_name text)	definer	public, pg_temp	authenticated+service_role	client
 get_pending_reports_count		integer	definer	public, pg_temp	anon+authenticated+service_role	client
 get_post_emoji_reactions	p_post_id uuid, p_user_limit integer	TABLE(emoji_id uuid, emoji_name text, emoji_url text, custom_emoji_content text, reaction_count bigint, user_reactions jsonb, current_user_reacted boolean)	invoker	public, extensions, pg_temp	anon+authenticated+service_role	client
 get_post_with_context	p_post_id uuid, p_user_id uuid, p_context_type text, p_highlight_reply uuid, p_max_depth integer, p_include_interactions boolean	jsonb	invoker	public, extensions, pg_temp	anon+authenticated+service_role	client
@@ -707,6 +714,8 @@ get_voice_activity	p_channel uuid	jsonb	definer	public, pg_temp	authenticated+se
 get_voice_channel_participants	p_channel_id uuid	TABLE(user_id uuid, username text, display_name text, avatar_url text, is_federated boolean, federated_domain text, joined_at timestamp with time zone, is_muted boolean, is_deafened boolean, is_video_enabled boolean, is_screen_sharing boolean)	definer	public, extensions, pg_temp	service_role	unreferenced
 guard_bot_permission_grants		trigger	invoker	public, pg_temp	service_role	trigger
 guard_bridge_author_optout		trigger	definer	public, pg_temp	service_role	trigger
+guard_bridge_bot_client_write		trigger	invoker	public, pg_temp	service_role	trigger
+guard_bridge_bot_token_client_write		trigger	invoker	public, pg_temp	service_role	trigger
 guard_bridge_reaction_optout		trigger	definer	public, pg_temp	service_role	trigger
 guard_category_client_write		trigger	invoker	public, pg_temp	service_role	trigger
 guard_channel_client_write		trigger	invoker	public, pg_temp	service_role	trigger
@@ -844,6 +853,7 @@ matrix_bot_is_managed	p_bot_id uuid	boolean	definer	public, pg_temp		unreference
 matrix_bridge_admit_mode	p_mode text	void	definer	public, pg_temp		unreferenced
 matrix_bridge_bind_room	p_bot_id uuid, p_channel_id uuid, p_room_id text, p_initial_sender_mode text, p_room_alias text	jsonb	definer	public, pg_temp	service_role	client
 matrix_bridge_binding_json	p_bot_id uuid, p_channel_id uuid	jsonb	definer	public, pg_temp		unreferenced
+matrix_bridge_bound_rooms	p_bot_id uuid, p_rooms jsonb	jsonb	definer	public, pg_temp		unreferenced
 matrix_bridge_channel_member	p_bot_id uuid, p_channel_id uuid, p_user_id uuid	TABLE(id uuid, username text, display_name text, avatar_url text, nickname text, domain text, is_local boolean)	definer	public, pg_temp	service_role	client
 matrix_bridge_channel_members	p_bot_id uuid, p_channel_id uuid, p_limit integer, p_after uuid	TABLE(id uuid, username text, display_name text, avatar_url text, nickname text, domain text, is_local boolean)	definer	public, pg_temp	service_role	client
 matrix_bridge_channels_changed		trigger	definer	public, pg_temp		trigger

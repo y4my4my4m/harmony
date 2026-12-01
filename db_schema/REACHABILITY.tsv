@@ -163,6 +163,7 @@ bot_interaction_record	definer	void	service_role	client	rpc in bot-gateway/src/a
 bot_interaction_reply	definer	jsonb	service_role	client	rpc in bot-gateway/src/api/BotRestAPI.ts
 bot_interaction_resolved	definer	jsonb	-	client	called by bot_interaction_event
 bot_is_integration	definer	boolean	authenticated+service_role	policy, trigger	policy public.bot_server_permissions SELECT on Server members can view bot permissions
+bot_is_managed_bridge	definer	boolean	authenticated+service_role	client, trigger	called by guard_bridge_bot_client_write, guard_bridge_bot_token_client_write, rotate_bot_token
 bot_permission_mask	invoker	bigint	-	client	called by bot_command_upsert_row, bot_commands_replace, bot_install_mask
 bot_permission_names	invoker	jsonb	-	client	called by bot_command_json
 bot_rate_limit_check	definer	integer	service_role	client	rpc in bot-gateway/src/auth/BotAuthMiddleware.ts
@@ -207,15 +208,19 @@ bridge_mirror_unreferenced	definer	text[]	service_role	client	rpc in bot-gateway
 bridge_mirror_usage_fill	invoker	void	-	nothing	nothing references it
 bridge_note_removed_sound	definer	trigger	service_role	trigger	trigger public.server_sounds AFTER DELETE (z_server_sounds_note_removed)
 bridge_platform_author_key	invoker	text	service_role	client	called by bridge_privacy_check_subject, bridge_privacy_erase_core
+bridge_privacy_bot_scope	definer	uuid[]	-	client	called by bridge_privacy_erase, bridge_privacy_set_optout
 bridge_privacy_changed	definer	void	-	client	called by bridge_privacy_erase, bridge_privacy_remove_remote_user, bridge_privacy_restore_remote_user, +1
 bridge_privacy_check_subject	invoker	void	service_role	client	called by bridge_privacy_erase, bridge_privacy_erase_continue, bridge_privacy_erase_core, +4
-bridge_privacy_erase	definer	jsonb	service_role	client	rpc in bot-gateway/src/bridge/bridgePrivacy.ts
+bridge_privacy_erase(p_server_id uuid, p_platform text, p_remote_user_id text, p_limit integer)	definer	jsonb	service_role	client	rpc in bot-gateway/src/bridge/bridgePrivacy.ts
+bridge_privacy_erase(p_server_id uuid, p_platform text, p_remote_user_id text, p_limit integer, p_bot_id uuid)	definer	jsonb	service_role	client	rpc in bot-gateway/src/bridge/bridgePrivacy.ts
 bridge_privacy_erase_continue	definer	jsonb	authenticated	client	rpc in src/components/settings/discord-bridge/bridgeApi.ts
-bridge_privacy_erase_core	definer	jsonb	-	client	called by bridge_privacy_erase, bridge_privacy_erase_continue, bridge_privacy_erase_tail, +3
+bridge_privacy_erase_core(p_server_id uuid, p_platform text, p_remote_user_id text, p_limit integer)	definer	jsonb	-	client	called by bridge_privacy_erase, bridge_privacy_erase_continue, bridge_privacy_erase_tail, +3
+bridge_privacy_erase_core(p_server_id uuid, p_platform text, p_remote_user_id text, p_limit integer, p_bot_ids uuid[])	definer	jsonb	-	client	called by bridge_privacy_erase, bridge_privacy_erase_continue, bridge_privacy_erase_tail, +3
 bridge_privacy_erase_stands	invoker	boolean	-	client	called by bridge_privacy_erase_tail, bridge_privacy_pending
 bridge_privacy_erase_tail	definer	jsonb	service_role	client	rpc in bot-gateway/src/bridge/bridgePrivacy.ts
 bridge_privacy_hides	invoker	boolean	-	client	called by bot_create_thread, bridge_import_thread
-bridge_privacy_mark_pending	definer	jsonb	-	client	called by bridge_privacy_erase, bridge_privacy_erase_continue, bridge_privacy_erase_tail, +1
+bridge_privacy_mark_pending(p_server_id uuid, p_platform text, p_remote_user_id text, p_asker text, p_result jsonb)	definer	jsonb	-	client	called by bridge_privacy_erase, bridge_privacy_erase_continue, bridge_privacy_erase_tail, +1
+bridge_privacy_mark_pending(p_server_id uuid, p_platform text, p_remote_user_id text, p_asker text, p_result jsonb, p_bot_ids uuid[])	definer	jsonb	-	client	called by bridge_privacy_erase, bridge_privacy_erase_continue, bridge_privacy_erase_tail, +1
 bridge_privacy_note_optin	definer	trigger	service_role	trigger	trigger public.bridge_remote_optouts AFTER DELETE (a_bridge_remote_optouts_note_optin)
 bridge_privacy_optout_ids	definer	jsonb	service_role	client	rpc in bot-gateway/src/bridge/bridgeConfig.ts, bot-gateway/src/bridge/bridgePrivacy.ts
 bridge_privacy_pending	definer	TABLE(server_id uuid, platform text, remote_user_id text)	service_role	client	rpc in bot-gateway/src/bridge/bridgePrivacy.ts
@@ -223,7 +228,8 @@ bridge_privacy_purge_instance	definer	jsonb	authenticated	client	rpc in src/comp
 bridge_privacy_purge_server	definer	jsonb	authenticated	client	rpc in src/components/settings/discord-bridge/bridgeApi.ts
 bridge_privacy_remove_remote_user	definer	jsonb	authenticated	client	rpc in src/components/settings/discord-bridge/bridgeApi.ts
 bridge_privacy_restore_remote_user	definer	boolean	authenticated	client	rpc in src/components/settings/discord-bridge/bridgeApi.ts
-bridge_privacy_set_optout	definer	jsonb	service_role	client	rpc in bot-gateway/src/bridge/bridgePrivacy.ts
+bridge_privacy_set_optout(p_server_id uuid, p_platform text, p_remote_user_id text, p_opted_out boolean)	definer	jsonb	service_role	client	rpc in bot-gateway/src/bridge/bridgePrivacy.ts
+bridge_privacy_set_optout(p_server_id uuid, p_platform text, p_remote_user_id text, p_opted_out boolean, p_bot_id uuid)	definer	jsonb	service_role	client	rpc in bot-gateway/src/bridge/bridgePrivacy.ts
 bridge_privacy_status	definer	jsonb	service_role	client	rpc in bot-gateway/src/bridge/bridgePrivacy.ts
 bridge_privacy_stop_imports	definer	void	-	client	called by bridge_privacy_purge_instance, bridge_privacy_purge_server
 bridge_relay_supersede_import	invoker	uuid	service_role	client	rpc in bot-gateway/src/api/BotRestAPI.ts
@@ -649,6 +655,7 @@ get_or_create_dm_conversation	definer	uuid	service_role	client	rpc in federation
 get_or_create_federated_group_conversation	definer	uuid	service_role	client	rpc in federation-backend/src/activitypub/ActivityProcessor.ts
 get_owned_bot_server_counts	definer	TABLE(bot_id uuid, server_count integer)	authenticated+service_role	client	rpc in src/components/settings/user/UserBotsManagement.vue
 get_owned_bot_servers	definer	TABLE(bot_id uuid, server_id uuid, server_name text)	authenticated+service_role	client	rpc in src/components/settings/user/UserBotsManagement.vue
+get_owned_bridge_bots	definer	TABLE(bot_id uuid, platform text, server_id uuid, server_name text)	authenticated+service_role	client	rpc in src/components/settings/user/UserBotsManagement.vue
 get_pending_reports_count	definer	integer	anon+authenticated+service_role	client	rpc in src/services/ReportService.ts
 get_post_emoji_reactions	invoker	TABLE(emoji_id uuid, emoji_name text, emoji_url text, custom_emoji_content text, reaction_count bigint, user_reactions jsonb, current_user_reacted boolean)	anon+authenticated+service_role	client	rpc in federation-backend/src/activitypub/postReactionCounts.ts, src/services/core/CorePostService.ts, src/stores/postReactions.ts
 get_post_with_context	invoker	jsonb	anon+authenticated+service_role	client	rpc in src/services/activityPubService.ts
@@ -707,6 +714,8 @@ get_voice_activity	definer	jsonb	authenticated+service_role	client	rpc in src/se
 get_voice_channel_participants	definer	TABLE(user_id uuid, username text, display_name text, avatar_url text, is_federated boolean, federated_domain text, joined_at timestamp with time zone, is_muted boolean, is_deafened boolean, is_video_enabled boolean, is_screen_sharing boolean)	service_role	service key	nothing references it
 guard_bot_permission_grants	invoker	trigger	service_role	trigger	trigger public.bot_server_permissions BEFORE INSERT/UPDATE (a_bot_server_permissions_grant_guard)
 guard_bridge_author_optout	definer	trigger	service_role	trigger	trigger public.messages BEFORE INSERT (a_messages_client_write_optout), public.messages BEFORE UPDATE (a_messages_client_write_optout_edit)
+guard_bridge_bot_client_write	invoker	trigger	service_role	trigger	trigger public.bots BEFORE DELETE/UPDATE (a_bots_bridge_bot_guard)
+guard_bridge_bot_token_client_write	invoker	trigger	service_role	trigger	trigger public.bot_tokens BEFORE INSERT/DELETE/UPDATE (a_bot_tokens_bridge_bot_guard)
 guard_bridge_reaction_optout	definer	trigger	service_role	trigger	trigger public.reactions BEFORE INSERT (a_reactions_client_write_optout)
 guard_category_client_write	invoker	trigger	service_role	trigger	trigger public.channel_categories BEFORE INSERT/UPDATE (a_channel_categories_client_write_guard)
 guard_channel_client_write	invoker	trigger	service_role	trigger	trigger public.channels BEFORE INSERT/UPDATE (a_channels_client_write_guard)
@@ -844,6 +853,7 @@ matrix_bot_is_managed	definer	boolean	-	client	called by configure_matrix_bridge
 matrix_bridge_admit_mode	definer	void	-	client	called by matrix_bridge_create
 matrix_bridge_bind_room	definer	jsonb	service_role	client	named in bot-gateway/src/api/__tests__/BotRestAPI.matrixBridge.test.ts, bot-gateway/src/bridge/matrixRooms.ts
 matrix_bridge_binding_json	definer	jsonb	-	client	called by get_server_matrix_bridges, set_matrix_bridge_sender_mode
+matrix_bridge_bound_rooms	definer	jsonb	-	client	called by matrix_bridge_json
 matrix_bridge_channel_member	definer	TABLE(id uuid, username text, display_name text, avatar_url text, nickname text, domain text, is_local boolean)	service_role	client	rpc in bot-gateway/src/bridge/matrixRooms.ts
 matrix_bridge_channel_members	definer	TABLE(id uuid, username text, display_name text, avatar_url text, nickname text, domain text, is_local boolean)	service_role	client	rpc in bot-gateway/src/bridge/matrixRooms.ts
 matrix_bridge_channels_changed	definer	trigger	-	trigger	trigger public.bridge_channels AFTER INSERT/DELETE/UPDATE (matrix_bridge_channels_changed)
