@@ -1,6 +1,8 @@
 import { describe, it, expect, vi } from 'vitest'
 import { createClient } from '@supabase/supabase-js'
-import { UpstreamBackoff, UPSTREAM_BACKOFF_MAX_MS, backoffFetch } from '../upstreamBackoff.js'
+import { UpstreamBackoff, UPSTREAM_BACKOFF_MAX_MS, backoffFetch, restUrlOf } from '../upstreamBackoff.js'
+
+const REST = 'http://kong.test/rest/v1/'
 
 function clock(start = 1_000_000) {
   let t = start
@@ -71,7 +73,7 @@ describe('backoffFetch', () => {
 
   it.each([502, 503, 504])('reads %i as the API down', async (status) => {
     const { g } = gate()
-    const res = await backoffFetch(respond(status), g)('http://kong.test/rest/v1/messages')
+    const res = await backoffFetch(respond(status), REST, g)('http://kong.test/rest/v1/messages')
     expect(res.status).toBe(status)
     expect(g.ready()).toBe(false)
   })
@@ -80,25 +82,74 @@ describe('backoffFetch', () => {
     const { g } = gate()
     g.failed('HTTP 503')
     expect(g.ready()).toBe(false)
-    await backoffFetch(respond(status), g)('http://kong.test/rest/v1/messages')
+    await backoffFetch(respond(status), REST, g)('http://kong.test/rest/v1/messages')
     expect(g.ready()).toBe(true)
   })
 
   it('reads a request with no answer as the API down and passes the error on', async () => {
     const { g } = gate()
     const inner = vi.fn(async () => { throw new TypeError('fetch failed') })
-    await expect(backoffFetch(inner, g)('http://kong.test/rest/v1/messages')).rejects.toThrow('fetch failed')
+    await expect(backoffFetch(inner, REST, g)('http://kong.test/rest/v1/messages')).rejects.toThrow('fetch failed')
     expect(g.ready()).toBe(false)
   })
 
-  it('leaves an aborted request out', async () => {
+  it.each([
+    ['aborted', new DOMException('aborted', 'AbortError')],
+    ['timed out by AbortSignal.timeout', new DOMException('signal timed out', 'TimeoutError')],
+  ])('leaves a request its caller %s out, either way', async (_name, error) => {
     const { g } = gate()
-    const inner = vi.fn(async () => { throw new DOMException('aborted', 'AbortError') })
-    await expect(backoffFetch(inner, g)('http://kong.test/rest/v1/messages')).rejects.toThrow('aborted')
+    const inner = vi.fn(async () => { throw error })
+    await expect(backoffFetch(inner, REST, g)('http://kong.test/rest/v1/messages')).rejects.toBe(error)
     expect(g.ready()).toBe(true)
+    g.failed('HTTP 503')
+    await expect(backoffFetch(inner, REST, g)('http://kong.test/rest/v1/messages')).rejects.toBe(error)
+    expect(g.ready()).toBe(false)
   })
 
-  it('sees the tables and RPCs of a Supabase client built with it', async () => {
+  it('throws what AbortSignal.timeout gives fetch, under the name it leaves out', async () => {
+    const signal = AbortSignal.timeout(1)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(signal.reason).toBeInstanceOf(DOMException)
+    expect((signal.reason as DOMException).name).toBe('TimeoutError')
+  })
+
+  it.each([
+    ['Storage', 'http://kong.test/storage/v1/object/avatars/a.png'],
+    ['Auth', 'http://kong.test/auth/v1/user'],
+    ['Functions', 'http://kong.test/functions/v1/hook'],
+    ['a Storage object whose key holds rest/v1/', 'http://kong.test/storage/v1/object/media/rest/v1/x'],
+  ])('leaves %s out, its outages and its answers', async (_name, url) => {
+    for (const status of [502, 503, 504]) {
+      const { g } = gate()
+      await backoffFetch(respond(status), REST, g)(url)
+      expect(g.ready()).toBe(true)
+    }
+    const { g } = gate()
+    await expect(backoffFetch(vi.fn(async () => { throw new TypeError('fetch failed') }), REST, g)(url)).rejects.toThrow('fetch failed')
+    expect(g.ready()).toBe(true)
+    g.failed('HTTP 503')
+    await backoffFetch(respond(200), REST, g)(url)
+    expect(g.ready()).toBe(false)
+  })
+
+  it('reads the URL of a Request and of a URL object', async () => {
+    const { g } = gate()
+    await backoffFetch(respond(503), REST, g)(new URL('http://kong.test/rest/v1/rpc/x'))
+    expect(g.ready()).toBe(false)
+    const other = gate()
+    await backoffFetch(respond(503), REST, other.g)(new Request('http://kong.test/storage/v1/object/a'))
+    expect(other.g.ready()).toBe(true)
+  })
+
+  it.each([
+    ['http://kong.test', 'http://kong.test/rest/v1/'],
+    ['http://kong.test/', 'http://kong.test/rest/v1/'],
+    ['https://example.test/supabase', 'https://example.test/supabase/rest/v1/'],
+  ])('finds PostgREST under %s', (base, rest) => {
+    expect(restUrlOf(base)).toBe(rest)
+  })
+
+  it('sees the tables and RPCs of a Supabase client built with it, not its Storage', async () => {
     const { c, g } = gate()
     let status = 503
     const inner = vi.fn(async (_input: string | URL | Request, _init?: RequestInit) => new Response(JSON.stringify({ message: 'name resolution failed' }), {
@@ -106,7 +157,7 @@ describe('backoffFetch', () => {
     }))
     const client = createClient('http://kong.test', 'service-key', {
       auth: { autoRefreshToken: false, persistSession: false },
-      global: { fetch: backoffFetch(inner, g) },
+      global: { fetch: backoffFetch(inner, restUrlOf('http://kong.test'), g) },
     })
 
     const rpc = await client.rpc('claim_bot_interactions', { p_bot_ids: [], p_limit: 50 })
@@ -118,6 +169,12 @@ describe('backoffFetch', () => {
     status = 200
     await client.from('messages').select('*').limit(1)
     expect(String(inner.mock.calls[1][0])).toContain('http://kong.test/rest/v1/messages?')
+    expect(g.ready()).toBe(true)
+
+    status = 504
+    const upload = await client.storage.from('stickers').upload('a.png', new Uint8Array([1]), { contentType: 'image/png' })
+    expect(upload.error).not.toBeNull()
+    expect(String(inner.mock.calls[2][0])).toBe('http://kong.test/storage/v1/object/stickers/a.png')
     expect(g.ready()).toBe(true)
   })
 })

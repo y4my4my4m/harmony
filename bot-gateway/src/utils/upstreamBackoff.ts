@@ -4,6 +4,11 @@
  * while no pause runs starts one: 1 s, doubling to UPSTREAM_BACKOFF_MAX_MS. Any other answer ends
  * it. ready() gates poll ticks only; requests made for a bot or a bridge go out regardless.
  *
+ * Only PostgREST's requests (/rest/v1/) count. The polls read tables and RPCs alone; Storage and
+ * Auth share the client, and a 504 from Kong on a slow upload says nothing of PostgREST. A request
+ * its caller aborted or timed out (AbortError; TimeoutError of AbortSignal.timeout) counts neither
+ * way: its deadline is the caller's, and a PostgREST that does not answer gets 504 from Kong.
+ *
  * At full rate the polls are 3 to 3.5 requests a second, 4 more with a bot connected; during an
  * outage each one is a Kong access log line and an error line here.
  */
@@ -58,18 +63,41 @@ export class UpstreamBackoff {
 
 export const upstream = new UpstreamBackoff()
 
-/** fetch that reports each answer, or its absence, to `gate`. */
-export function backoffFetch(inner: typeof fetch, gate: UpstreamBackoff = upstream): typeof fetch {
+/** Names of the errors fetch throws for a request its caller ended. */
+const CALLER_ENDED = new Set(['AbortError', 'TimeoutError'])
+
+function urlOf(input: string | URL | Request): string {
+  return typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+}
+
+/**
+ * fetch that reports each answer of a request under `restUrl` (the client's PostgREST,
+ * SUPABASE_URL/rest/v1/), or its absence, to `gate`; other requests pass through unreported.
+ */
+export function backoffFetch(inner: typeof fetch, restUrl: string, gate: UpstreamBackoff = upstream): typeof fetch {
+  const prefix = new URL(restUrl).href
   return async (input, init) => {
+    let url: string
+    try {
+      url = new URL(urlOf(input)).href
+    } catch {
+      url = ''
+    }
+    if (!url.startsWith(prefix)) return inner(input, init)
     let res: Response
     try {
       res = await inner(input, init)
     } catch (err) {
-      if (!(err instanceof Error && err.name === 'AbortError')) gate.failed(err instanceof Error ? err.message : String(err))
+      if (!(err instanceof Error && CALLER_ENDED.has(err.name))) gate.failed(err instanceof Error ? err.message : String(err))
       throw err
     }
     if (UPSTREAM_DOWN_STATUSES.has(res.status)) gate.failed(`HTTP ${res.status}`)
     else gate.succeeded()
     return res
   }
+}
+
+/** PostgREST's URL prefix for a Supabase client of `supabaseUrl`, as supabase-js builds it. */
+export function restUrlOf(supabaseUrl: string): string {
+  return new URL('rest/v1/', supabaseUrl.endsWith('/') ? supabaseUrl : `${supabaseUrl}/`).href
 }

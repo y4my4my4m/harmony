@@ -1,6 +1,6 @@
 import { createClient } from '@supabase/supabase-js'
 import * as dotenv from 'dotenv'
-import { backoffFetch } from '../utils/upstreamBackoff.js'
+import { backoffFetch, restUrlOf } from '../utils/upstreamBackoff.js'
 
 dotenv.config()
 
@@ -32,7 +32,7 @@ export const supabase = createClient(supabaseUrl, supabaseServiceKey, {
     headers: {
       apikey: supabaseServiceKey
     },
-    fetch: backoffFetch(fetch),
+    fetch: backoffFetch(fetch, restUrlOf(supabaseUrl)),
   }
 })
 
