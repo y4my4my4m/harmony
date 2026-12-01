@@ -231,9 +231,12 @@ class ThreadService {
       includeArchived?: boolean
       limit?: number
       offset?: number
+      /** Threads whose name contains this text, in any letter case. */
+      search?: string
     } = {}
   ): Promise<ThreadWithDetails[]> {
     const { includeArchived = false, limit = 50, offset = 0 } = options
+    const search = options.search?.trim()
 
     try {
       const { columns, profileId } = await this.listColumns()
@@ -248,6 +251,8 @@ class ThreadService {
       if (!includeArchived) {
         query = query.eq('archived', false)
       }
+      // LIKE wildcards in the text match themselves.
+      if (search) query = query.ilike('name', `%${search.replace(/[\\%_]/g, '\\$&')}%`)
 
       const { data, error } = await query
 
@@ -275,16 +280,18 @@ class ThreadService {
   }
 
   /**
-   * Get all threads for a server (across all channels)
+   * Threads of a server, across its channels, most recently active first. `joined`: only the
+   * threads this account is a member of, read through its memberships (none when signed out).
    */
   async getServerThreads(
     serverId: string,
     options: {
       archived?: boolean
       limit?: number
+      joined?: boolean
     } = {}
   ): Promise<ThreadWithDetails[]> {
-    const { archived = false, limit = 20 } = options
+    const { archived = false, limit = 20, joined = false } = options
 
     try {
       // First get all channels for this server
@@ -299,7 +306,8 @@ class ThreadService {
       const channelIds = channels.map(c => c.id)
       const channelMap = new Map(channels.map(c => [c.id, c.name]))
 
-      const { columns, profileId } = await this.listColumns()
+      const { columns, profileId } = await this.listColumns(joined)
+      if (joined && !profileId) return []
       let query = supabase
         .from('threads')
         .select(columns)
@@ -327,10 +335,14 @@ class ThreadService {
     }
   }
 
-  /** Membership embeds in the list's own request: no list row waits on a second round trip. */
-  private async listColumns(): Promise<{ columns: string; profileId: string | null }> {
+  /**
+   * Membership embeds in the list's own request: no list row waits on a second round trip.
+   * `joinedOnly`: an inner embed, so the list holds this account's threads only.
+   */
+  private async listColumns(joinedOnly = false): Promise<{ columns: string; profileId: string | null }> {
     const profileId = await authContextService.getCurrentProfileId().catch(() => null)
     if (!profileId) return { columns: '*', profileId }
+    if (joinedOnly) return { columns: '*, thread_members!inner(user_id)', profileId }
     const departures = hasCapability('thread-departures') ? ', thread_departures(user_id)' : ''
     return { columns: `*, thread_members(user_id)${departures}`, profileId }
   }
@@ -501,6 +513,19 @@ class ThreadService {
   }
 
   // Thread Membership
+
+  /** Whether this account is a member of the thread. */
+  async isThreadMember(threadId: string): Promise<boolean> {
+    const profileId = await authContextService.getCurrentProfileId()
+    const { data, error } = await supabase
+      .from('thread_members')
+      .select('id')
+      .eq('thread_id', threadId)
+      .eq('user_id', profileId)
+      .maybeSingle()
+    if (error) throw error
+    return !!data
+  }
 
   /**
    * Join a thread

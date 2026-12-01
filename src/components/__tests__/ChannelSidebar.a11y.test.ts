@@ -124,7 +124,7 @@ vi.mock('@/stores/useThreads', () => ({
   useThreadsStore: () => ({
     byId: {},
     upsert: vi.fn(),
-    activeChannelThreads: (id: string) => (id === 'general' ? [{ id: 'th1', name: 'side talk', channel_id: 'general' }] : []),
+    activeChannelThreads: (id: string) => (id === 'general' ? [{ id: 'th1', name: 'side talk', channel_id: 'general', is_member: true }] : []),
   }),
   isOptimisticThreadId: () => false,
 }))

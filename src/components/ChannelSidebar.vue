@@ -540,6 +540,8 @@ import ThreadContextMenu from './threads/ThreadContextMenu.vue';
 import ThreadEditModal from './ThreadEditModal.vue';
 import { threadService, type ThreadWithDetails } from '@/services/ThreadService';
 import { useThreadsStore, isOptimisticThreadId } from '@/stores/useThreads';
+import { userEventChannel } from '@/services/UserEventChannel';
+import { sidebarThreads } from '@/utils/threadSidebar';
 import { useUnreadCounts } from '@/composables/useUnreadCounts';
 import { supabase } from '@/supabase';
 import { stylePoint, styleRect } from '@/utils/appZoom';
@@ -613,6 +615,8 @@ const loadingThreads = ref(false);
 // entries current between fetches.
 const threadsFetchedAt = new Map<string, number>();
 const THREAD_CACHE_VALIDITY_MS = 60 * 1000; // 1 minute cache validity
+// Joined active threads read per server, most recently active first.
+const SIDEBAR_THREADS_LIMIT = 100;
 
 // Context menu state
 const showChannelContextMenu = ref(false);
@@ -1119,7 +1123,11 @@ const loadActiveThreads = async (forceRefresh = false) => {
       if (error) debug.warn('auto_archive_threads RPC failed:', error);
     });
 
-    const threads = await threadService.getServerThreads(serverId, { archived: false });
+    const threads = await threadService.getServerThreads(serverId, {
+      archived: false,
+      joined: true,
+      limit: SIDEBAR_THREADS_LIMIT,
+    });
 
     // The read is capped per server, so it adds and updates entries only.
     // Expired threads are filtered by activeChannelThreads.
@@ -1134,7 +1142,10 @@ const loadActiveThreads = async (forceRefresh = false) => {
 };
 
 const getChannelActiveThreads = (channelId: string): ThreadWithDetails[] => {
-  return threadsStore.activeChannelThreads(channelId).filter(thread => !thread.left);
+  return sidebarThreads(
+    threadsStore.activeChannelThreads(channelId),
+    selectedThreadId.value ?? threadsStore.panelThreadId,
+  );
 };
 
 // An optimistic thread has no server id to route to yet.
@@ -1770,11 +1781,18 @@ watch(bannerEndEl, (el) => {
   bannerObserver.observe(el);
 }, { flush: 'post' });
 
+// A thread this account joined elsewhere (a mention, another session) enters the list.
+let stopThreadJoined: (() => void) | null = null;
+
 onMounted(() => {
   if (sidebarEl.value) rovingObserver?.observe(sidebarEl.value, { childList: true, subtree: true });
+  stopThreadJoined = userEventChannel.on('thread:joined', (payload) => {
+    if (typeof payload.thread_id === 'string') void threadsStore.applyJoined(payload.thread_id);
+  });
 });
 
 onUnmounted(() => {
+  stopThreadJoined?.();
   cancelChannelPrefetch();
   rovingObserver?.disconnect();
   bannerObserver?.disconnect();

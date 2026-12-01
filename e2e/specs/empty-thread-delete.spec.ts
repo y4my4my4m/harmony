@@ -188,10 +188,14 @@ test('a viewer of a thread another member emptied returns to the channel when th
   const text = `only in ${name}`
   const id = await threadWithOneMessage(member, name, text)
 
+  // The owner has not joined the thread: the sidebar lists it only once it is open.
   await signIn(page, owner)
   await openChannel(page, server.id, server.generalChannelId)
-  const view = await openThreadFullView(page, name, id)
+  await page.goto(`/chat/${server.id}/thread/${id}`)
+  const view = page.locator('.thread-full-view')
+  await expect(view.locator('.thread-title')).toHaveText(name, { timeout: 15000 })
   await expect(rowIn(view, text)).toBeVisible({ timeout: 30000 })
+  await expect(sidebarThread(page, name)).toHaveCount(1)
 
   const client = await userClient(member)
   const removed = await client.from('messages').update({ is_deleted: true, content: [{ type: 'text', text: '[deleted]' }] })

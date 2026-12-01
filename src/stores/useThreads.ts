@@ -156,6 +156,8 @@ export const useThreadsStore = defineStore('threads', {
     byId: {} as Record<string, StoredThread>,
     /** Parent message id -> thread id. */
     byParent: {} as Record<string, string>,
+    /** The thread open in the side panel (ThreadView): the sidebar lists it while open. */
+    panelThreadId: null as string | null,
   }),
 
   getters: {
@@ -318,7 +320,12 @@ export const useThreadsStore = defineStore('threads', {
       return run
     },
 
-    /** server-structure `thread:*` event. Restricted events carry ids only. */
+    /**
+     * server-structure `thread:*` event. Restricted events carry ids only. No event carries
+     * this account's membership. A thread first seen here has none until thread:joined says so,
+     * except one an update reopens: the sidebar's read holds unarchived threads only, so its
+     * membership is read. A restricted update does not say whether it reopens, and is read too.
+     */
     async applyBroadcast(event: ThreadBroadcast): Promise<void> {
       const type = event?.type
       if (!type) return
@@ -331,14 +338,48 @@ export const useThreadsStore = defineStore('threads', {
       if (!id) return
       if (!event.restricted) {
         this.upsert(event.new as Partial<StoredThread> & { id: string })
+      } else {
+        try {
+          const row = await threadService.getThreadRow(id)
+          if (row) this.upsert(row)
+          else this.remove(id)
+        } catch (error) {
+          debug.warn('Restricted thread refresh failed:', error)
+        }
+      }
+      const thread = this.byId[id]
+      if (!thread || thread.is_member !== undefined) return
+      const reopened = type === 'thread:update'
+        && (!!event.restricted || (event.old?.archived === true && event.new?.archived === false))
+      if (reopened) await this.readMembership(id)
+      else thread.is_member = false
+    },
+
+    /** Reads this account's membership of a held thread whose membership is unknown. */
+    async readMembership(threadId: string): Promise<void> {
+      if (!this.byId[threadId] || this.byId[threadId].is_member !== undefined) return
+      try {
+        const member = await threadService.isThreadMember(threadId)
+        const thread = this.byId[threadId]
+        if (thread && thread.is_member === undefined) thread.is_member = member
+      } catch (error) {
+        debug.warn('Thread membership read failed:', error)
+      }
+    },
+
+    /** thread:joined user event: this account joined the thread (a mention, another session). */
+    async applyJoined(threadId: string): Promise<void> {
+      const held = this.byId[threadId]
+      if (held) {
+        held.is_member = true
+        held.left = false
         return
       }
       try {
-        const row = await threadService.getThreadRow(id)
-        if (row) this.upsert(row)
-        else this.remove(id)
+        const thread = await threadService.getThread(threadId, true)
+        if (thread) this.upsert({ ...thread, is_member: true, left: false })
       } catch (error) {
-        debug.warn('Restricted thread refresh failed:', error)
+        debug.warn('Joined thread read failed:', error)
       }
     },
 

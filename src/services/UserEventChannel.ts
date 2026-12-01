@@ -57,6 +57,9 @@ type UserEventType =
   | 'voice:moderation' | 'voice:moved'
   // Status or reply of the user's slash command invocation (20261110400001_bot_slash_commands.sql).
   | 'bot_interaction:update'
+  // This account joined a thread: by posting, from the thread menu, or by a mention
+  // (20261126300001_thread_mention_join.sql).
+  | 'thread:joined'
   | '_reconnected'
 type EventHandler = (payload: Record<string, any>) => void | Promise<void>
 

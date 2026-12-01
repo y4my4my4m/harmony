@@ -87,6 +87,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - **For federation developers:** `harmony:activitySession` on the notices of activities,
   `POST /api/federation/activities/ticket` and `/start`. See
   [Play together](https://docs.mony.lol/federation/reference#play-together).
+- **An @mention in a thread adds the person to the thread**, as on Discord. The thread appears in
+  their sidebar at once, and they are notified of its replies like any member; someone who left is
+  added again. Only people who can view the channel are added, and nobody who blocked the author.
+  Role, `@everyone` and `@here` mentions add no one. (#203, ROODAY)
+- **Search in View all threads finds any thread of the channel by name**, also one older than the
+  50 most recently active threads the list opens with.
 
 ### Changed
 
@@ -104,6 +110,14 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   window and tray icon were the mascot on a white square. (#223, ZaneH)
 - **An announcement's image shows above its text**, under the title, in the pop-up and in
   **Settings** → **Announcements**. It was below the text.
+- **The channel sidebar lists the threads you joined**, as on Discord: threads you started, posted
+  in, joined from the menu or were mentioned in, plus the thread you have open. It used to list the
+  20 most recently active threads of the server, joined or not, so a busy server pushed your own
+  threads off the list. Threads you have not joined are in **View all threads**; one opened from
+  there is listed while it is open. (#203, ROODAY)
+- **A reply in a thread sends one update of the thread to the server's members, not two or
+  three.** Each update goes to every member online, and the realtime service counts one event per
+  recipient against the instance's limit. A reply that adds people to the thread sends one as well.
 
 ### Fixed
 

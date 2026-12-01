@@ -162,11 +162,11 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, nextTick, onMounted } from 'vue'
+import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue'
 import { useDialog } from '@/composables/useDialog'
 import { useI18n } from 'vue-i18n'
 import { moderationRejectionFromError } from '@/services/AutoModService'
-import { useThreadsStore, isOptimisticThreadId } from '@/stores/useThreads'
+import { useThreadsStore, isOptimisticThreadId, CHANNEL_THREAD_PAGE } from '@/stores/useThreads'
 import { threadService } from '@/services/ThreadService'
 import { useServerPermissions } from '@/composables/useServerPermissions'
 import { useUserData } from '@/composables/useUserData'
@@ -217,6 +217,36 @@ const joinedThreads = computed(() =>
 const olderThreads = computed(() => 
   filteredThreads.value.filter(t => !t.is_member)
 )
+
+// The list holds the channel's most recently active threads (one page). A search also reads the
+// channel's threads of that name, so a thread past the page is found.
+const SEARCH_DELAY_MS = 250
+let searchTimer: ReturnType<typeof setTimeout> | null = null
+
+const searchChannel = async (channelId: string, text: string) => {
+  try {
+    const rows = await threadService.getChannelThreads(channelId, {
+      includeArchived: true,
+      limit: CHANNEL_THREAD_PAGE,
+      search: text,
+    })
+    threadsStore.ingestChannel(channelId, rows, { includeArchived: true, complete: false })
+  } catch (error) {
+    console.error('Failed to search threads:', error)
+  }
+}
+
+watch(searchQuery, (value) => {
+  if (searchTimer) clearTimeout(searchTimer)
+  const text = value.trim()
+  const channelId = props.channelId
+  if (!text || !channelId) return
+  searchTimer = setTimeout(() => void searchChannel(channelId, text), SEARCH_DELAY_MS)
+})
+
+onUnmounted(() => {
+  if (searchTimer) clearTimeout(searchTimer)
+})
 
 const loadThreads = async () => {
   if (!props.channelId) return

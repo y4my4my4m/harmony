@@ -451,6 +451,20 @@ const canManageThread = computed(() => canManageChannels.value)
 const profileStore = useProfileStore()
 const currentUserId = computed(() => profileStore.profileId)
 
+// The sidebar lists the open thread whether or not the account joined it.
+watch(
+  () => (props.isVisible ? (props.threadId || props.initialThread?.id || null) : null),
+  (id, previous) => {
+    if (id && !isOptimisticThreadId(id)) threadsStore.panelThreadId = id
+    else if (threadsStore.panelThreadId === previous) threadsStore.panelThreadId = null
+  },
+  { immediate: true },
+)
+onUnmounted(() => {
+  const id = props.threadId || props.initialThread?.id
+  if (id && threadsStore.panelThreadId === id) threadsStore.panelThreadId = null
+})
+
 /** Thread id for the composer; a draft thread's (draftThreadId) before its row exists. */
 const effectiveThreadIdForTyping = computed(() => {
   if (props.threadId) return props.threadId
