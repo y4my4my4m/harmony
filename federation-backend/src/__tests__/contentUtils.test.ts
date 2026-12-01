@@ -278,3 +278,15 @@ describe('contentUtils', () => {
     })
   })
 })
+
+describe('card parts', () => {
+  const CONTENT = [
+    { type: 'text', text: 'GG ' },
+    { type: 'card', title: 'Level 5', blocks: [{ kind: 'stats', items: [{ label: 'XP', value: '1' }] }] },
+    { type: 'text', text: '\nLevel up · <b>Mika</b>', cardFallback: true },
+  ];
+
+  it('reach other software as the text after them', () => {
+    expect(convertContentToHTML(CONTENT)).toBe('GG <br />Level up · &lt;b&gt;Mika&lt;/b&gt;');
+  });
+});

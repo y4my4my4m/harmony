@@ -191,6 +191,7 @@
                     :decryption-error="thread.parent_message.decryption_error"
                     :replayed="thread.parent_message.decryption_replayed || false"
                     :media-hidden="mediaHidden"
+                    :cards="!!thread.parent_message.bot_id"
                   />
                 </div>
               </div>

@@ -11060,6 +11060,11 @@
       "failed": "역할을 바꾸지 못했습니다. 다시 시도하세요."
     }
   },
+  "cards": {
+    "you": "나",
+    "card": "카드",
+    "openProfile": "{name}님의 프로필 보기"
+  },
   "roleMenu": {
     "defaultTitle": "역할 고르기",
     "otherServer": "이 역할 메뉴는 다른 서버의 것입니다.",

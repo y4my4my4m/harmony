@@ -243,6 +243,7 @@
                         :decryption-error="displayParentMessage.decryption_error"
                         :replayed="displayParentMessage.decryption_replayed || false"
                         :media-hidden="mediaHidden"
+                        :cards="!!displayParentMessage.bot_id"
                       />
                     </div>
                   </div>

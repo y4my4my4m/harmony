@@ -91,6 +91,7 @@
                     :message-id="message.id"
                     :embed-payloads="message.metadata?.embeds"
                     :media-hidden="mediaHidden"
+                    :cards="!!message.bot_id"
                   />
                 </div>
                 <div v-if="message.metadata?.pinner" class="pinned-by">

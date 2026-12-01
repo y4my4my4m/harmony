@@ -9,11 +9,14 @@
 //   - the Group's live Create is stored the same way and its Update edits it; the same Note
 //     signed by a member is not stored;
 //   - a Matrix person, sent as a webhook with bridgeId, is stored as a bridge author under the
-//     whole Matrix ID.
+//     whole Matrix ID;
+//   - a bot's mention of fx_bob by his own host is stored as a mention of him, and notifies him.
 //
 // Hosted here (the private server, the peer's user an accepted member):
 //   - a bot's message is queued; the channel collection serves it attributedTo the Group with
 //     the bot's name in harmony:author, never /users/undefined;
+//   - its mention of the peer's user leaves under that user's own host: the link, the Mention tag
+//     and harmony:rawContent;
 //   - the federation job delivers it to the peer's instance as the Group's Create, signed with
 //     the key the Group publishes;
 //   - a Matrix bridge bot's message (metadata.matrix_user) is served and delivered under the Matrix
@@ -44,6 +47,7 @@ export async function caseGroupAuthored(ctx: SystemEventsContext): Promise<void>
   const backend = (p: string) => import(pathToFileURL(path.join(ctx.backendRoot, 'src', p)).href)
   const bobUrl = `https://${instanceDomain}/users/fx_bob`
   const peerHost = new URL(peer.groupUrl).origin
+  const peerName = new URL(peer.groupUrl).hostname
   const row = async (id: string) => (await db.from('messages')
     .select('id, user_id, bot_id, channel_id, content, metadata').eq('id', id).maybeSingle()).data
   // https only: the receiver drops any other icon (parseGroupAuthor). The harness peer is http.
@@ -131,6 +135,34 @@ export async function caseGroupAuthored(ctx: SystemEventsContext): Promise<void>
   })
   assert(edited, 'the Group\'s edit reaches the stored message', await row(live))
 
+  // A greeting as the host's gateway stores it: the mentioned account by its own host, with the
+  // host's id of it.
+  const greeting = crypto.randomUUID()
+  const greet = JSON.stringify({
+    '@context': [AS, { harmony: 'https://mony.lol/ns#' }],
+    id: `${peer.groupUrl}/activities/${crypto.randomUUID()}`,
+    type: 'Create',
+    actor: peer.groupUrl,
+    to: [bobUrl],
+    object: {
+      ...groupNote(greeting, { kind: 'bot', id: crypto.randomUUID(), name: 'RT Greeter' }, '<p>@fx_bob joined</p>'),
+      'harmony:serverId': ids.remoteRef,
+      'harmony:rawContent': [
+        { type: 'mention', userId: crypto.randomUUID(), username: 'fx_bob', domain: instanceDomain, isLocal: false },
+        { type: 'text', text: ' joined' },
+      ],
+    },
+  })
+  eq(await deliver(ctx.post, ctx.signedHeaders, inbox, greet, peer.groupKey.privateKey, `${peer.groupUrl}#main-key`), 202,
+    'the inbox takes the Group\'s Create of a bot greeting fx_bob (202)')
+  const greeted = await poll(() => row(greeting))
+  const mentionOfBob = (greeted?.content as any[] | undefined)?.find((p) => p.type === 'mention')
+  eq(mentionOfBob?.userId, ids.bob, 'the mention is stored as fx_bob\'s own profile')
+  eq(mentionOfBob?.isLocal, true, 'as a member of this instance')
+  const noticed = await poll(async () => (await db.from('notifications').select('user_id')
+    .eq('type', 'mention').eq('data->>message_id', greeting).maybeSingle()).data)
+  eq(noticed?.user_id, ids.bob, 'and notifies him')
+
   // Hosted here.
   const on = await db.from('servers').update({ federation_enabled: true }).eq('id', ids.hostedServer)
   assert(!on.error, 'federate the hosted server', on.error?.message)
@@ -146,7 +178,13 @@ export async function caseGroupAuthored(ctx: SystemEventsContext): Promise<void>
   assert(!botError && bot, 'a bot of fx_alice\'s', botError?.message)
   if (!bot) return
   const { data: message, error: messageError } = await db.from('messages').insert({
-    channel_id: ids.hostedChannel, bot_id: bot.id, content: [{ type: 'text', text: 'a bot speaks' }],
+    channel_id: ids.hostedChannel,
+    bot_id: bot.id,
+    // The peer's user as the bot gateway stores a mention of them (bot-gateway mentionedAccounts).
+    content: [
+      { type: 'mention', userId: ids.remote, username: 'fx_remote', domain: peerName, isLocal: false },
+      { type: 'text', text: ' a bot speaks' },
+    ],
   }).select('id, federation_status').single()
   assert(!messageError && message, 'the bot posts in the hosted channel', messageError?.message)
   if (!message) return
@@ -181,6 +219,11 @@ export async function caseGroupAuthored(ctx: SystemEventsContext): Promise<void>
     eq(body.actor, group, 'as the Group\'s Create')
     eq(body.object?.attributedTo, group, 'attributed to the Group')
     eq(body.object?.['harmony:author']?.name, 'RT Bot', 'naming the bot')
+    const peerUserUrl = `https://${peerName}/users/fx_remote`
+    assert(String(body.object?.content).includes(`href="${peerUserUrl}"`), 'its mention links the peer\'s user', body.object?.content)
+    const tag = (body.object?.tag ?? []).find((t: any) => t.type === 'Mention')
+    eq(JSON.stringify([tag?.href, tag?.name]), JSON.stringify([peerUserUrl, `@fx_remote@${peerName}`]), 'in the Mention tag')
+    eq(body.object?.['harmony:rawContent']?.[0]?.domain, peerName, 'and in harmony:rawContent')
     const refusal = await strictReceiverRefusal(delivered, localUrl, instanceDomain)
     assert(refusal === null, 'signed with the key the Group publishes', refusal)
   }

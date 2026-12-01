@@ -11060,6 +11060,11 @@
       "failed": "Impossible de changer ton rôle. Réessaie."
     }
   },
+  "cards": {
+    "you": "Vous",
+    "card": "Carte",
+    "openProfile": "Voir le profil de {name}"
+  },
   "roleMenu": {
     "defaultTitle": "Choisis tes rôles",
     "otherServer": "Ce menu de rôles appartient à un autre serveur.",

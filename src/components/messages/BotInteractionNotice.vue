@@ -47,6 +47,7 @@
             :content="reply.content"
             :message-id="reply.id"
             :media-hidden="mediaHidden"
+            cards
           />
         </div>
         <p class="bot-interaction-private">

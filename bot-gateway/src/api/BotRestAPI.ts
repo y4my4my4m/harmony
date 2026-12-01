@@ -1772,8 +1772,8 @@ export class BotRestAPI {
 
   /**
    * A private reply's parts: content and embeds as POST /channels/:id/messages reads them
-   * (system parts dropped, embeds reduced, paths stripped, role and channel mentions resolved
-   * against the interaction's channel), with no message written.
+   * (system parts dropped, embeds reduced, paths stripped, mentions resolved against the
+   * interaction's channel), with no message written.
    */
   private async privateReplyParts(content: any, embeds: any, channelId: string, botId: string): Promise<any[]> {
     return resolveMentionParts(formatContent(content, embeds, { channelId, botId }), channelId, botId)
@@ -2195,20 +2195,17 @@ export class BotRestAPI {
         return res.status(403).json({ error: 'Bot not in server' })
       }
       
-      const { data: guild, error } = await supabase
-        .from('servers')
-        .select(`
-          *,
-          owner:profiles!servers_owner_fkey(id, username, display_name, avatar_url)
-        `)
-        .eq('id', serverId)
-        .single()
-      
+      const [{ data: guild, error }, { data: stats }] = await Promise.all([
+        supabase.from('servers').select('id, name, icon, owner, description').eq('id', serverId).single(),
+        // servers.member_count has no writer; triggers on user_servers keep this one.
+        supabase.from('server_member_stats').select('member_count').eq('server_id', serverId).maybeSingle(),
+      ])
+
       if (error) {
         return res.status(500).json({ error: error.message })
       }
-      
-      res.json(this.formatGuild(guild))
+
+      res.json(this.formatGuild({ ...guild, member_count: stats?.member_count }))
     } catch (error: any) {
       res.status(500).json({ error: error.message })
     }

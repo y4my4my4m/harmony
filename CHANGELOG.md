@@ -102,6 +102,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   set up for the Nix store, with Chromium's sandbox on, and it moves to each release within a day
   of publication. **Launch at startup** starts the profile's `harmony`, so it survives updates.
   (#223, ZaneH)
+- **Cards from bots.** A bot's message can hold cards: rankings, progress, stats, fields, command lists
+  and chips, drawn in each viewer's own theme, with live names and avatars. A ranking marks the
+  viewer's own row, and a name opens its profile. Search, notifications, AutoMod, other instances and
+  earlier apps read the card as text. Bot API: the `card` message part and the `cards` capability.
 
 ### Changed
 
@@ -200,6 +204,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   [Local changes stop an update](https://docs.mony.lol/self-host/troubleshooting#local-changes).
 - **Linux desktops match the Harmony window to its launcher.** The window carried no X11 class, so
   a taskbar could not tell it belonged to the Harmony entry. (#223, ZaneH)
+- **Bot API: `GET /servers/{server.id}` answers the owner's ID and the member count.** `owner_id` held
+  the owner's profile instead of its ID, and `member_count` was always 0.
+- **Bots mention members of other instances by their own account.** A bot that named such a member as a
+  local one sent other instances a link to whoever has that username here, or to nobody, and the member
+  got no notification. The server fills in the username and instance of every account a bot mentions.
 
 ## [1.9.8] - 2026-11-25
 

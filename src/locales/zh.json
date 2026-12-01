@@ -11060,6 +11060,11 @@
       "failed": "无法更改你的角色，请重试。"
     }
   },
+  "cards": {
+    "you": "你",
+    "card": "卡片",
+    "openProfile": "查看 {name} 的个人资料"
+  },
   "roleMenu": {
     "defaultTitle": "选择你的角色",
     "otherServer": "此角色菜单属于另一个服务器。",

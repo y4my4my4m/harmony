@@ -11060,6 +11060,11 @@
       "failed": "ロールを変更できませんでした。もう一度お試しください。"
     }
   },
+  "cards": {
+    "you": "あなた",
+    "card": "カード",
+    "openProfile": "{name}のプロフィールを見る"
+  },
   "roleMenu": {
     "defaultTitle": "ロールを選ぶ",
     "otherServer": "このロールメニューは別のサーバーのものです。",

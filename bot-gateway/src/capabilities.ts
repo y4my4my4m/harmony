@@ -10,4 +10,5 @@ export const GATEWAY_CAPABILITIES = [
   'bridge_privacy',
   'matrix_bridge_v2',
   'matrix_bridge_check',
+  'cards',
 ] as const

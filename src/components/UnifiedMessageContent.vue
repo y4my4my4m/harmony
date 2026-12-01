@@ -836,6 +836,12 @@
           :menu="roleMenu"
         />
 
+        <BotCard
+          v-else-if="part && typeof part === 'object' && part.type === 'card'"
+          :card="part"
+          @show-user-profile="(id, event) => $emit('show-user-profile', id, event)"
+        />
+
         <StickerView
           v-else-if="part && typeof part === 'object' && part.type === 'sticker'"
           :sticker="part"
@@ -904,6 +910,8 @@ import { useNativeVideoControls } from '@/composables/useVideoPlayerPreference';
 import ConfirmationModal from '@/components/ConfirmationModal.vue';
 import PollCard from '@/components/polls/PollCard.vue';
 import RoleMenuCard from '@/components/roles/RoleMenuCard.vue';
+import BotCard from '@/components/messages/BotCard.vue';
+import { withCardsDrawn } from '@/utils/cardParts';
 import { roleMenuPartOf } from '@/utils/roleMenu';
 import StickerView from '@/components/stickers/StickerView.vue';
 import { isStickerFallback, isStickerPart, withoutStickerFallbacks } from '@/utils/stickerParts';
@@ -979,6 +987,7 @@ export default defineComponent({
     RoleMentionCard,
     PollCard,
     RoleMenuCard,
+    BotCard,
     StickerView,
     VideoControls,
     InlineMarks,
@@ -1068,6 +1077,11 @@ export default defineComponent({
     },
     /** The server's media is hidden on this instance (utils/hiddenMedia.ts). */
     mediaHidden: {
+      type: Boolean,
+      default: false,
+    },
+    /** Draw card parts; set for a bot's message only (utils/cardParts.ts). */
+    cards: {
       type: Boolean,
       default: false,
     },
@@ -1535,7 +1549,7 @@ export default defineComponent({
       if (roleMenu.value) {
         return props.content.filter((part) => part && typeof part === 'object' && part.type === 'role_menu');
       }
-      const content = withUnmatchedMentionsAsText(withoutStickerFallbacks(props.content));
+      const content = withUnmatchedMentionsAsText(withoutStickerFallbacks(withCardsDrawn(props.content, props.cards)));
       if (props.mediaHidden) return withMediaHidden(content);
       return groupMediaGalleryParts(
         coalesceInlineContentForMarkdown(
@@ -1808,7 +1822,7 @@ export default defineComponent({
       );
     });
     // Parts drawn as a block below the text line: preview cards, media, files, polls, stickers.
-    const BLOCK_PART_TYPES = new Set(['file', 'poll', 'role_menu', 'sticker', 'media_gallery', 'media_hidden']);
+    const BLOCK_PART_TYPES = new Set(['file', 'poll', 'role_menu', 'card', 'sticker', 'media_gallery', 'media_hidden']);
     const drawsBlock = (partIndex: number): boolean => {
       const part = displayContent.value[partIndex] as any;
       if (!part || typeof part !== 'object') return false;

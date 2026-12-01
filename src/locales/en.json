@@ -11060,6 +11060,11 @@
       "failed": "Couldn’t change your role. Try again."
     }
   },
+  "cards": {
+    "you": "You",
+    "card": "Card",
+    "openProfile": "View {name}'s profile"
+  },
   "roleMenu": {
     "defaultTitle": "Pick your roles",
     "otherServer": "This role menu belongs to another server.",

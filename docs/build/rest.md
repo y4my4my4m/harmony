@@ -165,14 +165,71 @@ A message's content is an array of parts. These are the part types a bot sends; 
 |---|---|---|
 | `text` | `text` | Plain text. Markdown in it is rendered by the app. |
 | `url` | `url`, `preview`, optional `label` | A link. Unless `preview` is `false`, the instance fetches a link preview card for it, except for links to the instance itself. A link inside a `text` part gets no card. With `label`, the app shows the label in place of the URL, as a masked link `[label](url)` typed in the app; apps before 1.9.1 show the URL. A label that names another host than the URL's shows the URL instead. |
-| `mention` | `userId`, `username`, `domain`, `isLocal` | A member mention. |
+| `mention` | `userId`, `username`, `domain`, `isLocal` | A member mention; `userId` alone is enough. See [Mentions](#mentions). |
 | `role_mention` | `roleId`, `roleName`, `roleColor` | A role mention; `roleId` `here` is @here. See [Mentions](#mentions). |
 | `channel_mention` | `channelId`, `name`, optional `messageId` | A channel link. The server fills in `serverId` and the stored name. |
 | `emoji` | `emoji`: `{ "id", "name", "url" }` | A custom emoji. |
 | `file` | `url`, `fileType`, optional `fileName`, `fileSize`, `altText`, `path`, `mimeType` | An attachment by URL, or a file the bot [uploaded](#upload-a-file) to the same channel, sent as the upload returned it. `fileType` is `image`, `video`, `audio` or `file`: the app shows images and videos inline, plays `audio` in a player, and links the rest. |
 | `embed` | `url`, `provider`, `previewId`, optional `collapsed` | Kept only when `url` is an `http(s)` URL of at most 2048 characters, `provider` is one of `harmony-post`, `harmony-invite`, `fediverse-post`, `youtube`, `spotify`, `generic`, and `previewId` is a non-empty string; reduced to those fields. |
+| `card` | See [Cards](#cards) | A card the app draws. At most 3 in a message. |
 
 The server drops `system` parts a bot sends, and removes `path` from every part on create and edit, except a `file` part whose `path` is a file this bot uploaded to the message's channel.
+
+### Cards
+
+A `card` part is data the app draws in the viewer's own theme: a leaderboard, a member's progress, the details of a server. A card carries no colour, markup or image URL of its own. Send one only to a gateway whose [`capabilities`](/build/gateway#ready) hold `cards` (Harmony 1.9.9); an older one stores the part, and no app draws it.
+
+```json
+{
+  "content": [
+    { "type": "text", "text": "This week" },
+    {
+      "type": "card",
+      "eyebrow": "Town Hall",
+      "title": "Leaderboard",
+      "media": { "kind": "emoji", "emoji": "🏆" },
+      "blocks": [
+        {
+          "kind": "ranking",
+          "items": [
+            { "rank": 1, "user": "8a1f3b77-…", "name": "Leon", "note": "Level 10", "value": "5,312 XP", "progress": 1 },
+            { "rank": 2, "user": "0b9e5a61-…", "name": "Sumi", "note": "Level 9", "value": "3,890 XP", "progress": 0.73 }
+          ]
+        }
+      ],
+      "footer": "2 members with XP"
+    }
+  ]
+}
+```
+
+| Field | Type | Description |
+|---|---|---|
+| `eyebrow` | string | Small line above the title, at most 80 characters. |
+| `title` | string | At most 160 characters. |
+| `text` | string | Inline Markdown, at most 1500 characters. Every other field is plain text. |
+| `media` | object | `{ "kind": "user", "user", "ring", "badge" }`: an account's avatar, with a progress ring (0 to 1) and a label of at most 8 characters. `{ "kind": "server" }`: the server's icon. `{ "kind": "emoji", "emoji" }`. |
+| `aside` | object | `value` (at most 16 characters) and `label` (at most 24), at the end of the header. |
+| `blocks` | object[] | At most 10; see below. |
+| `footer` | string | At most 200 characters. |
+
+A card needs a `title`, a `text` or a block.
+
+| Block `kind` | Fields |
+|---|---|
+| `text` | `text`: inline Markdown, at most 1000 characters. |
+| `progress` | `value`: 0 to 1. `start` and `end`: labels under the bar, at most 40 characters. |
+| `stats` | Up to 6 `items` of `label` and `value` (at most 40 characters each). |
+| `fields` | Up to 12 `items` of `label` (at most 60 characters), `value` (at most 300) and optional `user`. |
+| `ranking` | Up to 25 `items` of `rank`, `name` (at most 80 characters) and optional `user`, `value`, `note` (at most 24 each) and `progress` (0 to 1). |
+| `commands` | `title` and up to 40 `items` of `name` (at most 60 characters) and `text` (at most 120). |
+| `chips` | `title` and up to 10 `items` of `text` (at most 60 characters) and `color` (`#rrggbb`, such as a role's). |
+
+`user` is an account's ID. The app shows that account's current name and avatar, opens its profile, and marks the viewer's own row of a `ranking`. A card notifies nobody: add a `mention` part beside it.
+
+Longer text is cut, and unknown fields, unknown blocks and malformed items are dropped. A card with nothing left to draw is dropped whole.
+
+After each card the server stores a `text` part with `cardFallback: true` that spells the card out, at most 1000 characters. Search, AutoMod, notifications, other instances, bridges and apps before 1.9.9 read it, and it counts toward the message length limit. A part with `cardFallback` that a bot sends is dropped, so content read back from a message can be sent again. Only a bot's message draws cards.
 
 ### Photo and video metadata
 
@@ -182,8 +239,9 @@ The text parts of a message may hold at most the instance's message length limit
 
 ### Mentions
 
-Before storing, the server checks `role_mention` and `channel_mention` parts against the channel's server:
+Before storing, the server checks `mention` parts against the accounts it knows, and `role_mention` and `channel_mention` parts against the channel's server:
 
+- A `mention` whose `userId` is an account's ID is stored with that account's `username`, `domain` and `isLocal`, whatever the bot sent. Events and interactions name a member without a host, so send the `userId`. Harmony before 1.9.9 stores the fields as sent. A `mention` of no known account, or of a person a bridge relays, stays as sent.
 - A `role_mention` naming a role of that server keeps its part, with the stored role name and color. A `channel_mention` naming a channel of that server keeps its part, with the stored name and the server's ID. Any other such part becomes the text `@roleName` or `#name`.
 - @everyone (the server's default role) and @here (`{ "type": "role_mention", "roleId": "here" }`) stay mentions only when the installation has `mention_everyone`; otherwise they become the text `@everyone` or `@here`. @here notifies the members who are online and can view the channel.
 - Another role notifies its members when it is mentionable, or when the installation has `mention_everyone`.
