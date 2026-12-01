@@ -1,9 +1,9 @@
 /**
  * A self-host instance on a full disk: container logs without rotation (one instance's supabase-kong
  * log reached 4.5 GB of 16 GB), harmony backup filling what was left, Redis then unable to load its
- * append-only file, and the stack waiting on Redis. The scripts run against a stand-in `docker`
- * and `df`; scripts/check-self-host-stack.sh renders the real stack, and the Redis repair was run
- * against redis:7-alpine with a damaged incr and base file.
+ * append-only file, and the stack waiting on Redis. The scripts run against a stand-in `docker`,
+ * `df` and, for backups' sizes, `du`; scripts/check-self-host-stack.sh renders the real stack, and
+ * the Redis repair was run against redis:7-alpine with a damaged incr and base file.
  */
 import { execFileSync, spawnSync } from 'node:child_process'
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, truncateSync, writeFileSync } from 'node:fs'
@@ -100,16 +100,25 @@ esac
 exit 0
 `.replace(/@\{/g, '${')
 
-// Stand-in df -Pk: $FAKE_STATE/df KiB available, or $FAKE_STATE/df_low once a partial dump has data.
+// Stand-in df -Pk PATH: $FAKE_STATE/df KiB available, or $FAKE_STATE/df_low once a partial dump has
+// data. With $FAKE_STATE/disk, the disk's KiB less the apparent size of self-host/backups. A PATH
+// absent here fails as df does.
 const FAKE_DF = String.raw`#!/usr/bin/env bash
 S="$FAKE_STATE"
+for p; do :; done
+[ -e "$p" ] || { echo "df: $p: No such file or directory" >&2; exit 1; }
 avail="$(cat "$S/df" 2>/dev/null || echo 52428800)"
+if [ -f "$S/disk" ]; then
+  avail=$(( $(cat "$S/disk") - $(du -sk --apparent-size "$S/../self-host/backups" | awk '{ print $1 }') ))
+fi
 for f in "$S"/../self-host/backups/*/database.dump.partial; do
   [ -s "$f" ] && [ -f "$S/df_low" ] && avail="$(cat "$S/df_low")"
 done
 echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'
 echo "/dev/root 16252928 15000000 $avail 97% /"
 `
+
+const REAL_DU = execFileSync('sh', ['-c', 'command -v du'], { encoding: 'utf8' }).trim()
 
 class Instance {
   root = mkdtempSync(join(tmpdir(), 'harmony-disk-'))
@@ -123,6 +132,7 @@ class Instance {
     mkdirSync(this.state)
     mkdirSync(join(this.root, 'bin'))
     mkdirSync(join(this.selfHost, 'supabase', 'volumes', 'storage'), { recursive: true })
+    mkdirSync(this.dockerRoot)
     for (const f of files) copyFileSync(join(SELF_HOST, f), join(this.selfHost, f))
     writeFileSync(join(this.selfHost, 'configure.sh'), 'exit 0\n')
     writeFileSync(join(this.selfHost, 'bootstrap.sh'), 'exit 0\n')
@@ -149,6 +159,25 @@ class Instance {
 
   backupDirs() {
     return existsSync(this.backups) ? readdirSync(this.backups).filter((n) => !n.startsWith('.')).sort() : []
+  }
+
+  /** A complete backup whose database.dump is BYTES long (sparse). */
+  seedBackup(name: string, bytes: number) {
+    mkdirSync(join(this.backups, name), { recursive: true })
+    writeFileSync(join(this.backups, name, 'manifest'), 'contents=database,config\n')
+    writeFileSync(join(this.backups, name, 'database.dump'), '')
+    truncateSync(join(this.backups, name, 'database.dump'), bytes)
+  }
+
+  /**
+   * A disk holding self-host/backups and FREE_KB more: df reports FREE_KB plus what deleted
+   * backups give back. du reads apparent sizes, so the sparse seeds count at their length.
+   */
+  disk(freeKb: number) {
+    const used = Number(execFileSync(REAL_DU, ['-sk', '--apparent-size', this.backups], { encoding: 'utf8' }).split('\t')[0])
+    this.set('disk', used + freeKb)
+    writeFileSync(join(this.root, 'bin', 'du'), `#!/bin/sh\nexec ${REAL_DU} --apparent-size "$@"\n`)
+    chmodSync(join(this.root, 'bin', 'du'), 0o755)
   }
 
   /** A container log of SIZE bytes (sparse), listed for container_logs. */
@@ -333,6 +362,88 @@ describe('harmony update and disk space', () => {
     expect(h.backupDirs()).toEqual([])
   })
 
+  it('skips a Docker data directory absent from this machine (remote daemon, Docker Desktop)', () => {
+    h.set('root', join(h.root, 'absent', 'docker'))
+    const r = update()
+    expect(r.status, r.stderr).toBe(0)
+    expect(r.stdout).toContain('Update complete (1.9.9).')
+    expect(h.calls()).toContain('compose pull')
+  })
+
+  describe('update backups on a nearly full disk', () => {
+    const moved = (day: number) => `202001${String(day).padStart(2, '0')}-000000-aaaa111-to-bbbb222`
+    const written = () => h.backupDirs().filter((n) => Number(n.slice(0, 4)) > 2020)
+
+    it('deletes the oldest update backups the new one needs the room of, and completes', () => {
+      for (let day = 1; day <= 5; day++) h.seedBackup(moved(day), 2 * GB * 1024)
+      h.disk(2.5 * GB)
+      const r = update()
+      expect(r.status, r.stderr).toBe(0)
+      expect(r.stdout).toContain(`Old update backups deleted to make room: 1 (2.0 GB): ${moved(1)}`)
+      expect(written()).toHaveLength(1)
+      expect(h.backupDirs()).toEqual([moved(2), moved(3), moved(4), moved(5), written()[0]])
+      expect(r.stdout).toContain('Update complete (1.9.9).')
+    })
+
+    it('deletes backups of a run at an unchanged commit before version changes', () => {
+      const same = '20200201-000000-cccc333-to-cccc333'
+      const newest = '20200301-000000-cccc333-to-dddd444'
+      h.seedBackup(moved(1), GB * 1024)
+      h.seedBackup(same, GB * 1024)
+      h.seedBackup(newest, GB * 1024)
+      h.disk(1.5 * GB)
+      const r = update()
+      expect(r.status, r.stderr).toBe(0)
+      expect(r.stdout).toContain(`deleted to make room: 1 (1.0 GB): ${same}`)
+      expect(h.backupDirs()).toEqual([moved(1), newest, written()[0]])
+    })
+
+    it('makes room for the space check before it pulls, then for the backup', () => {
+      for (let day = 1; day <= 3; day++) h.seedBackup(moved(day), GB * 1024)
+      h.disk(700 * MB)
+      const r = update()
+      expect(r.status, r.stderr).toBe(0)
+      const first = r.stdout.indexOf(`deleted to make room: 1 (1.0 GB): ${moved(1)}`)
+      expect(first).toBeGreaterThan(-1)
+      expect(first).toBeLessThan(r.stdout.indexOf('Pulling images'))
+      expect(r.stdout.indexOf(`deleted to make room: 1 (1.0 GB): ${moved(2)}`)).toBeGreaterThan(r.stdout.indexOf('Pulling images'))
+      expect(h.backupDirs()).toEqual([moved(3), written()[0]])
+    })
+
+    it('deletes nothing when what it may delete would not make the room, and stops at the backup', () => {
+      h.seedBackup('20190101-000000-nightly', 3 * GB * 1024)
+      h.seedBackup(moved(1), GB * 1024)
+      h.seedBackup(moved(2), 4 * GB * 1024)
+      h.disk(1.5 * GB)
+      const r = update()
+      expect(r.status).toBe(1)
+      expect(r.stderr).toContain('the backup needs about 4.0 GB')
+      expect(r.stderr).toContain('Update stopped during: backup')
+      expect(r.stdout).not.toContain('deleted to make room')
+      expect(h.backupDirs()).toEqual(['20190101-000000-nightly', moved(1), moved(2)])
+    })
+
+    it('never deletes the newest update backup or one of another name', () => {
+      h.seedBackup('20190101-000000-nightly', 5 * GB * 1024)
+      h.seedBackup('20190102-000000-aaaa111-to-bbbb222-keep', 5 * GB * 1024)
+      h.seedBackup(moved(1), 5 * GB * 1024)
+      h.disk(800 * MB)
+      const r = update()
+      expect(r.status).toBe(1)
+      expect(r.stderr).toContain('Update stopped during: space')
+      expect(h.backupDirs()).toEqual(['20190101-000000-nightly', '20190102-000000-aaaa111-to-bbbb222-keep', moved(1)])
+    })
+
+    it('keeps them all with HARMONY_KEEP_UPDATE_BACKUPS=0', () => {
+      for (let day = 1; day <= 5; day++) h.seedBackup(moved(day), 2 * GB * 1024)
+      h.disk(2.5 * GB)
+      const r = update({ HARMONY_KEEP_UPDATE_BACKUPS: '0' })
+      expect(r.status).toBe(1)
+      expect(r.stderr).toContain('Update stopped during: backup')
+      expect(h.backupDirs()).toEqual([1, 2, 3, 4, 5].map(moved))
+    })
+  })
+
   it('repairs a Redis that cannot load its append-only file once the containers are recreated', () => {
     h.set('redis', 'restarting/')
     h.set('aof_rc', 3)
@@ -392,6 +503,13 @@ describe('harmony repair', () => {
     expect(r.stderr).toContain('300 MB free on /')
     expect(r.stderr).toContain('free space first')
     expect(h.calls().some((x) => x.startsWith('compose up') || x.startsWith('compose run'))).toBe(false)
+  })
+
+  it('skips a Docker data directory absent from this machine', () => {
+    h.set('root', join(h.root, 'absent', 'docker'))
+    const r = repair()
+    expect(r.status, r.stderr).toBe(0)
+    expect(r.stdout).toContain('Done. Check the instance')
   })
 
   it('changes nothing in Redis when the copy of its file does not fit', () => {

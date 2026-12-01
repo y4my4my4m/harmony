@@ -111,7 +111,8 @@ Every service, Harmony's and Supabase's, writes its log with Docker's
 about 100 MB of log text per container. `docker logs` and `harmony logs` read
 all of them. `docker-compose.yml` and `supabase-overrides.yml` each set this
 in an `x-logging` block; it takes precedence over the log settings of Docker's
-`daemon.json`.
+`daemon.json`, `log-driver` included. To log a service with another driver,
+set its `logging:` in `self-host/docker-compose.override.yml`.
 
 Without `max-size` the driver keeps every line. Kong writes one per request,
 and the bot gateway's polls alone come to 3 to 3.5 requests a second, 4 more

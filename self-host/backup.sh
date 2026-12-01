@@ -87,15 +87,6 @@ space_hint() {
 	printf 'docker image prune removes unused images'
 }
 
-# KiB of the newest backup's database dump; 0 when there is none. A dump of the same database
-# compresses alike, so it stands for the next one.
-last_dump_kb() {
-	local f last=""
-	for f in "$BACKUP_DIR"/*/database.dump; do [[ -f "$f" ]] && last="$f"; done
-	[[ -n "$last" ]] || { echo 0; return; }
-	echo $(( $(stat -c %s "$last" 2>/dev/null || wc -c < "$last") / 1024 ))
-}
-
 # KiB under supabase/volumes/storage, read as root in the database image; 0 when unread.
 storage_kb() {
 	local kb

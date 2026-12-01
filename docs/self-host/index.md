@@ -225,17 +225,12 @@ needs about 1 Mbit/s.
 | Uploads | `supabase/volumes/storage`; the bucket instead when storage runs on S3 or Cloudflare R2 | Attachments, avatars, banners, emoji, stickers, Drive | [Upload limits](/self-host/configuration#upload-limits) and [Drive storage](/self-host/configuration#drive-storage) per account |
 | Media cache | Docker volume `media-cache-data` | Public files other servers fetch | 2 GB (`media-cache.conf`) |
 | Backups | `self-host/backups` | Each `harmony backup`, and each `harmony update` (database only) | `harmony update` keeps its newest 5 of each kind; nothing bounds the others ([Delete old backups](/self-host/update-backup#delete-old-backups)) |
-| Container output | `/var/lib/docker/containers` | Every service's log lines | Nothing, unless Docker rotates them (below) |
+| Container output | `/var/lib/docker/containers` | Every service's log lines | About 100 MB per container ([Container logs](/self-host/docker-compose#container-logs)) |
 | Log collection, when on | `_supabase._analytics`, and write-ahead log | Every request | Write-ahead log: 4 GB (`max_slot_wal_keep_size`). Stored logs: nothing; `harmony analytics off --delete-logs` deletes them |
 | Images | Docker's data directory | Each update downloads new images | `docker image prune` |
 
-Docker keeps container output without limit by default. To rotate it, put
-this in `/etc/docker/daemon.json` and restart Docker; it applies to
-containers created afterwards (`docker compose up -d --force-recreate`):
-
-```json
-{ "log-driver": "json-file", "log-opts": { "max-size": "50m", "max-file": "3" } }
-```
+The stack's Compose files set each container's log driver and rotation, so
+the log settings of `/etc/docker/daemon.json` do not apply to it.
 
 ## The database never faces the internet
 

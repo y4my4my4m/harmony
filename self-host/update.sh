@@ -23,11 +23,16 @@
 #      1.9.7 offered, without INSTANCE_NAME_CHOSEN, is named after its domain
 #      (instance_name_unchosen, lib.sh)
 #   3. empty container logs over 100 MB, which only a container created without
-#      log rotation reaches (trim_container_logs, lib.sh); stop when less than
-#      1 GB stays free beside self-host/ or Docker's data directory
+#      log rotation reaches (trim_container_logs, lib.sh); delete old update
+#      backups when that brings backups/ to 1 GB free (reclaim_update_backups,
+#      lib.sh); stop when less than 1 GB stays free beside self-host/ or Docker's
+#      data directory. A path absent from this machine (DockerRootDir of a remote
+#      daemon or of Docker Desktop's VM) is not checked
 #   4. pull the images (or build Harmony's with HARMONY_BUILD=1); the running
 #      stack is untouched
-#   5. back up the database and the config files into backups/
+#   5. back up the database and the config files into backups/, after deleting
+#      old update backups when that brings free space to the last dump's size
+#      plus 1 GB, which backup.sh requires
 #   6. apply new migrations while the old containers keep running; a name from
 #      step 2 replaces Harmony in instance_config (instance_name_default_renamed);
 #      invite and closed registration move from the auth service's sign-up switch
@@ -50,7 +55,8 @@
 #   HARMONY_KEEP_UPDATE_BACKUPS=N update backups kept of each kind (also read
 #                         from .env; default 5, 0 keeps all)
 #
-# Nothing here deletes volumes, data directories or any other backup.
+# Nothing here deletes volumes, data directories or any other backup, and the
+# newest update backup stays.
 # =============================================================================
 set -euo pipefail
 # shellcheck source=lib.sh
@@ -130,6 +136,7 @@ main() {
 	# --- 3. disk space ------------------------------------------------------------
 	STEP=space
 	trim_container_logs || true
+	reclaim_update_backups "$DISK_RESERVE_KB"
 	local dir free
 	for dir in "$SCRIPT_DIR" "$(docker_root)"; do
 		[[ -n "$dir" ]] || continue
@@ -149,6 +156,7 @@ main() {
 	if [[ "${HARMONY_SKIP_BACKUP:-}" == 1 ]]; then
 		warn "HARMONY_SKIP_BACKUP=1: no backup taken"
 	else
+		reclaim_update_backups $(( $(last_dump_kb) + DISK_RESERVE_KB ))
 		bash "$SCRIPT_DIR/backup.sh" create --no-storage \
 			--label "$(git -C "$REPO_DIR" rev-parse --short "$prev")-to-$(git -C "$REPO_DIR" rev-parse --short "$now")"
 		BACKUP_PATH="$(latest_backup)"

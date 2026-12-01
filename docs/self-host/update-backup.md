@@ -38,30 +38,37 @@ In order, it:
    them from ([A restrictive umask](/self-host/troubleshooting#umask)).
 3. **Checks disk space.** Container logs over 100 MB, which only containers
    created without [log rotation](/self-host/docker-compose#container-logs)
-   reach, are emptied, with one line naming the space freed. The update stops
-   when less than 1 GB stays free where `self-host/` lives or in Docker's data
-   directory.
+   reach, are emptied, with one line naming the space freed. When less than
+   1 GB is free where `self-host/backups/` lives and old update backups hold
+   enough, the oldest go (see [Delete old backups](#delete-old-backups)). The
+   update stops when less than 1 GB stays free where `self-host/` lives or in
+   Docker's data directory. A data directory that is not on this machine, as
+   with a remote Docker host or Docker Desktop, is not checked.
 4. **Downloads the new images**, or builds Harmony's with `HARMONY_BUILD=1`.
    The running instance is untouched so far, log collection and container
    logs aside.
 5. **Backs up** the database, the database roles and the configuration into
-   `self-host/backups/TIME-OLD-to-NEW/` (no uploads). `HARMONY_SKIP_BACKUP=1`
-   skips this, for when a backup was taken another way.
+   `self-host/backups/TIME-OLD-to-NEW/` (no uploads). The backup needs the size
+   of the last dump plus 1 GB free; old update backups make that room when they
+   can, as in step 3. `HARMONY_SKIP_BACKUP=1` skips this, for when a backup was
+   taken another way.
 6. **Applies new database migrations** while the old containers keep
    running. A name step 2 gave replaces Harmony in the database too, with one
    line saying so; a name set in the admin panel stays.
 7. **Recreates the containers** whose image or configuration changed, and
-   restarts Caddy when the Caddyfile changed. A Redis that cannot load its
-   append-only file gets it repaired, as
+   restarts Caddy when the Caddyfile changed. Every container logs with
+   Docker's `json-file` driver and [rotation](/self-host/docker-compose#container-logs),
+   whatever `log-driver` `/etc/docker/daemon.json` names. A Redis that cannot
+   load its append-only file gets it repaired, as
    [harmony repair](/self-host/cli#harmony-repair) does.
 8. **Deletes old update backups**, keeping the newest 5 of each kind (see
    [Delete old backups](#delete-old-backups)).
 
 It ends with a table of the containers and `Update complete (VERSION).`;
 then run `harmony doctor`. Nothing in an update deletes volumes, data
-directories or any other backup. It empties container logs over 100 MB
-(step 3), and deletes the logs of log collection only when it turns log
-collection off (step 2).
+directories or any backup but its own older ones. It empties container logs
+over 100 MB (step 3), and deletes the logs of log collection only when it
+turns log collection off (step 2).
 
 ### The apps and an older instance
 
@@ -276,11 +283,20 @@ keeping the newest 5 of each kind:
 | Version change | `TIME-OLD-to-NEW` | An update that moved the code. A [rollback](#roll-back-an-update) restores this one |
 | Same version | `TIME-OLD-to-OLD` | An update with no new code, such as a re-run after a failure or a scheduled `harmony update` |
 
-An update that stops, or runs with `HARMONY_SKIP_BACKUP=1`, deletes nothing.
+An update that stops, or runs with `HARMONY_SKIP_BACKUP=1`, deletes none for
+being past the newest 5.
+
+On a disk without the room an update needs, 1 GB free and, for its backup,
+the size of the last dump above that, the update deletes its own backups
+before the step that would stop: same version first, then version changes,
+oldest first within each, until the room is there. It names what it deleted.
+It deletes nothing when all it may delete would not make the room, and never
+the newest update backup.
 
 To keep more, set `HARMONY_KEEP_UPDATE_BACKUPS=N` in `self-host/.env`, or in
-the command's environment for one run; `0` keeps them all. To keep one backup
-for good, add `-keep` to the end of its directory name.
+the command's environment for one run; `0` keeps them all, even when an update
+then stops for room. To keep one backup for good, add `-keep` to the end of its
+directory name.
 
 Nothing deletes what `harmony backup` and restores write, including backups
 with uploads, or the `restore-TIME.log` files restores leave. Delete those

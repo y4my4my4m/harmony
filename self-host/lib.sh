@@ -753,6 +753,53 @@ prune_update_backups() {
 	fi
 }
 
+# KiB of the newest backup's database dump; 0 when there is none. A dump of the same database
+# compresses alike, so it stands for the next one.
+last_dump_kb() {
+	local f last=""
+	for f in "$BACKUP_DIR"/*/database.dump; do [[ -f "$f" ]] && last="$f"; done
+	[[ -n "$last" ]] || { echo 0; return; }
+	echo $(( $(stat -c %s "$last" 2>/dev/null || wc -c < "$last") / 1024 ))
+}
+
+# reclaim_update_backups NEED_KB: when the filesystem of backups/ has less than NEED_KB free,
+# deletes complete update backups (TIME-OLD-to-NEW) until their sizes (du -sk) cover the shortfall:
+# OLD-to-OLD before OLD-to-NEW, as prune_update_backups ranks them, oldest first within each. The
+# newest update backup and every backup of another name stay. Deletes nothing when all it may
+# delete would not cover the shortfall, or when HARMONY_KEEP_UPDATE_BACKUPS is 0 or not a number.
+reclaim_update_backups() {
+	local need="$1" free kb total=0 dir m
+	local keep="${HARMONY_KEEP_UPDATE_BACKUPS:-$(env_get "$ENV_FILE" HARMONY_KEEP_UPDATE_BACKUPS)}"
+	keep="${keep:-5}"
+	[[ "$keep" =~ ^[0-9]+$ ]] && (( 10#$keep > 0 )) || return 0
+	free="$(free_kb "$BACKUP_DIR")"
+	[[ "$free" =~ ^[0-9]+$ ]] && (( free < need )) || return 0
+	local re='^[0-9]{8}-[0-9]{6}-([0-9a-f]+)-to-([0-9a-f]+)(-[0-9]+)?$'
+	local -a all=() same=() changed=() picked=()
+	for m in "$BACKUP_DIR"/*/manifest; do
+		dir="${m%/manifest}"
+		[[ -f "$m" && "${dir##*/}" =~ $re ]] && all+=("$dir")
+	done
+	[[ ${#all[@]} -gt 1 ]] || return 0
+	for dir in "${all[@]:0:${#all[@]}-1}"; do
+		[[ "${dir##*/}" =~ $re ]] || continue
+		if [[ "${BASH_REMATCH[1]}" == "${BASH_REMATCH[2]}" ]]; then same+=("$dir"); else changed+=("$dir"); fi
+	done
+	for dir in ${same[@]+"${same[@]}"} ${changed[@]+"${changed[@]}"}; do
+		(( free + total < need )) || break
+		kb="$(du -sk "$dir" 2>/dev/null | awk 'NR == 1 { print $1 }')" || kb=0
+		[[ "$kb" =~ ^[0-9]+$ ]] || kb=0
+		picked+=("$dir")
+		total=$((total + kb))
+	done
+	(( ${#picked[@]} > 0 && free + total >= need )) || return 0
+	if rm -rf -- "${picked[@]}"; then
+		info "Old update backups deleted to make room: ${#picked[@]} ($(human_kb "$total")): ${picked[*]##*/}"
+	else
+		warn "Some old update backups in $BACKUP_DIR were not deleted."
+	fi
+}
+
 # --- local edits -----------------------------------------------------------------
 # self-host/docker-compose.override.yml holds an instance's own Compose settings; git ignores it.
 # Compose loads it by itself while COMPOSE_FILE is unset, merged after `include:` is resolved, so
@@ -1097,11 +1144,13 @@ override_changes_warn() {
 # shellcheck disable=SC2034
 DISK_RESERVE_KB=1048576
 
-# free_kb PATH: KiB an unprivileged writer may use on PATH's filesystem; empty when unknown.
-free_kb() { df -Pk "$1" 2>/dev/null | awk 'NR == 2 { print $4 }'; }
+# free_kb PATH: KiB an unprivileged writer may use on PATH's filesystem; empty when unknown, as for
+# a path absent from this machine (DockerRootDir of a remote daemon or of Docker Desktop's VM).
+# Status 0: with errexit and pipefail, a failed df in an assignment ends the script.
+free_kb() { { df -Pk "$1" 2>/dev/null || true; } | awk 'NR == 2 { print $4 }'; }
 
-# mount_of PATH: mount point of PATH's filesystem.
-mount_of() { df -Pk "$1" 2>/dev/null | awk 'NR == 2 { print $6 }'; }
+# mount_of PATH: mount point of PATH's filesystem; empty when unknown. Status 0, as free_kb.
+mount_of() { { df -Pk "$1" 2>/dev/null || true; } | awk 'NR == 2 { print $6 }'; }
 
 # human_kb KB: N.N GB from 1 GB, else N MB.
 human_kb() { awk -v k="${1:-0}" 'BEGIN { if (k >= 1048576) printf "%.1f GB", k / 1048576; else printf "%d MB", k / 1024 }'; }
