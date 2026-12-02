@@ -427,13 +427,12 @@ test('a call plays DrawinPhone on its stage, and the frame takes input over the 
   const row = await must('session', admin.from('activity_sessions').select('context, status').eq('channel_id', voiceId).eq('status', 'active').single())
   expect(row.data!.context).toBe('voice')
 
-  // Leaving the call keeps him in its game: away from the voice channel's chat it runs behind the
-  // corner card (voice-channel-play.spec.ts follows it back to the chat).
+  // Hanging up leaves the game he played in the call: no corner card.
   await leaveCall(b.page)
   await expect(b.page.locator('.voice-overlay')).toHaveCount(0)
-  await expect(b.page.getByTestId('play-together-mini')).toBeVisible()
-  await expect(b.page.getByTestId('play-together-host')).toHaveCount(1)
-  await expect(stage.locator('.pt-panel__people')).toHaveAttribute('aria-label', '2 playing')
+  await expect(b.page.getByTestId('play-together-panel')).toHaveCount(0)
+  await expect(b.page.getByTestId('play-together-mini')).toHaveCount(0)
+  await expect(stage.locator('.pt-panel__people')).toHaveAttribute('aria-label', '1 playing', { timeout: 30_000 })
 
   await a.page.getByTestId('play-together-end').click()
   await expect(a.page.getByTestId('play-together-status')).toHaveText(/Ended/)
@@ -732,18 +731,19 @@ test('a member who cannot send, or is timed out, cannot join a channel\'s game',
   const a = await open(browser, alice)
   const b = await open(browser, bob)
 
-  /** The header holds no Activities button; the message box's + menu does. */
-  const startInChannel = async (page: Page, channelId: string) => {
+  /** A text channel offers Activities in its header and in the message box's + menu. */
+  const startInChannel = async (page: Page, channelId: string, via: 'header' | 'menu') => {
     await openChannel(page, server.id, channelId)
-    await expect(page.locator('.chat-header .search-btn')).toBeVisible()
-    await expect(page.locator('.chat-header .icon-popcorn')).toHaveCount(0)
-    await openActivities(page)
+    const header = page.locator('.chat-header').getByTestId('activities-button')
+    await expect(header).toBeVisible()
+    if (via === 'header') await header.click()
+    else await openActivities(page)
     await page.getByTestId('play-together-app-drawinphone').click()
     await expect(game(page).getByTestId('dp-lobby')).toBeVisible({ timeout: 30_000 })
   }
 
   await test.step('read-only in the channel: no Join, and the reason, on the banner and the card', async () => {
-    await startInChannel(a.page, quietId)
+    await startInChannel(a.page, quietId, 'header')
     await openChannel(b.page, server.id, quietId)
     await expect(b.page.getByTestId('play-together-refusal')).toHaveText('You can’t send messages in this channel.', { timeout: 30_000 })
     await expect(b.page.getByTestId('play-together-join')).toHaveCount(0)
@@ -757,7 +757,7 @@ test('a member who cannot send, or is timed out, cannot join a channel\'s game',
     await must('timeout', admin.from('server_member_timeouts').insert({
       server_id: server.id, user_id: bob.id, until: new Date(Date.now() + 3_600_000).toISOString(), reason: 'journey',
     }))
-    await startInChannel(a.page, server.generalChannelId)
+    await startInChannel(a.page, server.generalChannelId, 'menu')
     await openChannel(b.page, server.id, server.generalChannelId)
     await expect(b.page.getByTestId('play-together-refusal')).toHaveText('You are timed out in this server.', { timeout: 30_000 })
     await expect(b.page.getByTestId('play-together-join')).toHaveCount(0)

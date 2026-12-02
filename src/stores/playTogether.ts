@@ -34,9 +34,10 @@ import { PROTOCOL_VERSION, type SessionContext, type ThemeInfo } from '../../act
  *
  * A voice channel's game is one for its call and its chat. In that channel's call (onCallStage) it
  * plays on the call stage; elsewhere it docks above the channel's chat as a text channel's does.
- * Joining, leaving or moving calls moves its frame between those slots and leaves the game running;
- * only Leave, the session's end or a refusal leaves it. A start in the call this client is in reaches
- * it as voice-channel-event {event: game} (receiveVoiceGame, 20261201300001).
+ * Joining the call moves its frame to the stage. Leaving or moving away from that call leaves the
+ * game, as on Discord; a member playing from the chat without the call keeps it until Leave, the
+ * session's end or a refusal. A start in the call this client is in reaches it as
+ * voice-channel-event {event: game} (receiveVoiceGame, 20261201300001).
  *
  * A session another instance hosts (session.host) is joined with a ticket this instance asks the host
  * for, on the host's relay, running this instance's own copy of the app: a built-in of the same
@@ -409,9 +410,16 @@ export const usePlayTogetherStore = defineStore('playTogether', () => {
   watch(visible, (value) => joined.value?.runtime.setVisible(value))
 
   // Entering the call of the voice channel whose game this client plays: the call view opens with
-  // the game on its stage. Leaving it docks the game above the channel's chat, or behind the mini card.
+  // the game on its stage. Leaving that call, or moving to another, leaves the game. A reconnecting
+  // call keeps its channel; a game left or ended first is not left again.
   watch(onCallStage, (now, before) => {
-    if (now && !before) useUnifiedVoiceChannelStore().isOverlayVisible = true
+    if (now && !before) {
+      useUnifiedVoiceChannelStore().isOverlayVisible = true
+      return
+    }
+    const target = joined.value?.target
+    if (before && !now && target?.kind === 'channel' && target.voice
+      && useUnifiedVoiceChannelStore().currentChannelId !== target.id) leave()
   })
 
   /* Voice channel games announced to the call ------------------------------------------------- */

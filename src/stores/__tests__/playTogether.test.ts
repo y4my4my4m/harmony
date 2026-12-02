@@ -169,22 +169,42 @@ describe('a voice channel\'s game', () => {
     expect(voice.isOverlayVisible).toBe(true)
   })
 
-  it('stays joined when the member leaves the call, on the same runtime, docked', async () => {
+  it('leaves the game when the member leaves the call it played in', async () => {
     const store = await inCallGame()
-    const runtime = store.joined!.runtime
     leaveCall()
     await nextTick()
-    expect(store.joined?.runtime).toBe(runtime)
-    expect(h.runtimes.at(-1)).toMatchObject({ destroyed: false })
-    expect(store.onCallStage).toBe(false)
+    expect(store.joined).toBeNull()
+    expect(h.runtimes.at(-1)).toMatchObject({ destroyed: true })
   })
 
-  it('stays joined when the member moves to another channel\'s call', async () => {
+  it('leaves the game when the member moves to another channel\'s call', async () => {
     const store = await inCallGame()
     voice.currentChannelId = 'v2'
     await nextTick()
+    expect(store.joined).toBeNull()
+  })
+
+  it('keeps the game through a call that reconnects to its channel', async () => {
+    const store = await inCallGame()
+    voice.isConnected = false
+    await nextTick()
+    voice.isConnected = true
+    await nextTick()
     expect(store.joined?.session.id).toBe('s2')
-    expect(store.onCallStage).toBe(false)
+    expect(store.onCallStage).toBe(true)
+  })
+
+  it('keeps the game of a member who plays from the chat, never in the call', async () => {
+    h.getSessions.mockResolvedValue([voiceSession])
+    const store = usePlayTogetherStore()
+    await store.join(voiceSession)
+    voice.isConnected = true
+    voice.currentChannelId = 'v9'
+    await nextTick()
+    voice.currentChannelId = null
+    voice.isConnected = false
+    await nextTick()
+    expect(store.joined?.session.id).toBe('s2')
   })
 
   it('joined outside the call docks; entering the call takes it to the stage without a new runtime', async () => {
@@ -221,9 +241,12 @@ describe('a voice channel\'s game', () => {
     await store.returnTo()
     expect(voice.isOverlayVisible).toBe(true)
     expect(h.push).not.toHaveBeenCalled()
+  })
 
-    leaveCall()
-    await nextTick()
+  it('Return from a game played from the chat opens the voice channel\'s chat', async () => {
+    h.getSessions.mockResolvedValue([voiceSession])
+    const store = usePlayTogetherStore()
+    await store.join(voiceSession)
     await store.returnTo()
     expect(h.push).toHaveBeenCalledWith('/chat/srv/v1')
     expect(voice.isOverlayVisible).toBe(false)

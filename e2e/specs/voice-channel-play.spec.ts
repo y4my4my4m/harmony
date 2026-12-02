@@ -257,7 +257,7 @@ test('a voice channel\'s chat starts its game without the call, and another memb
   await b.context.close()
 })
 
-test('a player who leaves the call stays in the game, and the frame moves between stage and chat without reloading', async ({ browser }) => {
+test('hanging up leaves the game played in the call; a player from the chat keeps it, and the frame moves to the stage without reloading', async ({ browser }) => {
   test.setTimeout(180_000)
   const a = await open(browser, alice)
   const b = await open(browser, bob)
@@ -268,12 +268,12 @@ test('a player who leaves the call stays in the game, and the frame moves betwee
   await expect(game(a.page).getByTestId('dp-lobby')).toBeVisible({ timeout: 30_000 })
 
   /** The frame's document carries a mark a reload would lose. */
-  const frame = () => {
-    const found = b.page.frames().find((f) => f.url().includes('/activities/frame/drawinphone'))
+  const frame = (page: Page) => {
+    const found = page.frames().find((f) => f.url().includes('/activities/frame/drawinphone'))
     if (!found) throw new Error('no game frame')
     return found
   }
-  const mark = () => frame().evaluate(() => (window as unknown as { __journey?: string }).__journey ?? null)
+  const mark = (page: Page) => frame(page).evaluate(() => (window as unknown as { __journey?: string }).__journey ?? null)
 
   await test.step('bob, in the call, joins from its tile; the game takes the stage', async () => {
     await openChannel(b.page, server.id, voiceId)
@@ -283,56 +283,47 @@ test('a player who leaves the call stays in the game, and the frame moves betwee
     await tile.getByTestId('play-together-join').click()
     await expect(b.page.locator('.voice-overlay [data-testid="play-together-panel"]')).toHaveClass(/is-stage/)
     await expect(game(b.page).getByTestId('dp-player')).toHaveCount(2, { timeout: 30_000 })
-    await frame().evaluate(() => { (window as unknown as { __journey?: string }).__journey = 'first load' })
   })
 
-  await test.step('leaving the call docks the game above the voice channel\'s chat, same frame', async () => {
+  await test.step('bob hangs up: his game closes with the call, and alice plays on alone', async () => {
     await leaveCall(b.page, bob)
     await expect(b.page.getByTestId('voice-overlay')).toHaveCount(0)
-    const docked = b.page.getByTestId('play-together-panel')
-    await expect(docked).toBeVisible()
-    await expect(docked).not.toHaveClass(/is-stage/)
+    await expect(b.page.getByTestId('play-together-panel')).toHaveCount(0)
     await expect(b.page.getByTestId('play-together-mini')).toHaveCount(0)
-    expect(await mark()).toBe('first load')
+    await expect(game(a.page).getByTestId('dp-player')).toHaveCount(1, { timeout: 15_000 })
+    await expect(b.page.getByTestId('play-together-join')).toBeVisible({ timeout: 15_000 })
   })
 
-  await test.step('past the relay\'s 30 s readmit he is still a player', async () => {
-    await b.page.waitForTimeout(35_000)
-    await expect(game(a.page).getByTestId('dp-player')).toHaveCount(2)
-    await expect(game(b.page).getByTestId('dp-player')).toHaveCount(2)
-    await expect(b.page.getByTestId('play-together-status')).toHaveCount(0)
-    expect(await mark()).toBe('first load')
-  })
-
-  await test.step('elsewhere it runs behind the corner card; Return brings back the voice channel\'s chat', async () => {
-    await b.page.evaluate((path) => {
+  await test.step('alice, never in the call, runs it behind the corner card elsewhere; Return brings back the chat', async () => {
+    await frame(a.page).evaluate(() => { (window as unknown as { __journey?: string }).__journey = 'first load' })
+    await a.page.evaluate((path) => {
       const root = document.querySelector('#app') as unknown as {
         __vue_app__: { config: { globalProperties: { $router: { push: (p: string) => Promise<unknown> } } } }
       }
       return root.__vue_app__.config.globalProperties.$router.push(path)
     }, `/chat/${server.id}/${server.generalChannelId}`)
-    await expect(b.page.getByTestId('play-together-mini')).toBeVisible()
-    await expect(b.page.getByTestId('play-together-panel')).toHaveCount(0)
-    await b.page.getByTestId('play-together-return').click()
-    await expect(b.page).toHaveURL(new RegExp(`/chat/${server.id}/${voiceId}`))
-    await expect(b.page.getByTestId('play-together-panel')).toBeVisible()
-    expect(await mark()).toBe('first load')
+    await expect(a.page.getByTestId('play-together-mini')).toBeVisible()
+    await expect(a.page.getByTestId('play-together-panel')).toHaveCount(0)
+    await a.page.getByTestId('play-together-return').click()
+    await expect(a.page).toHaveURL(new RegExp(`/chat/${server.id}/${voiceId}`))
+    await expect(a.page.getByTestId('play-together-panel')).toBeVisible()
+    expect(await mark(a.page)).toBe('first load')
   })
 
-  await test.step('entering the call again takes the game to the stage, same frame', async () => {
-    await enterCall(b.page, bob, false)
-    await expect(b.page.locator('.voice-overlay [data-testid="play-together-panel"]')).toHaveClass(/is-stage/, { timeout: 15_000 })
-    await expect(b.page.locator('main [data-testid="play-together-panel"]')).toHaveCount(0)
-    expect(await mark()).toBe('first load')
-    await leaveCall(b.page, bob)
+  await test.step('entering the call takes her game to the stage, same frame', async () => {
+    await enterCall(a.page, alice, false)
+    await expect(a.page.locator('.voice-overlay [data-testid="play-together-panel"]')).toHaveClass(/is-stage/, { timeout: 15_000 })
+    await expect(a.page.locator('main [data-testid="play-together-panel"]')).toHaveCount(0)
+    expect(await mark(a.page)).toBe('first load')
   })
 
   await a.page.getByTestId('play-together-end').click()
+  await leaveCall(a.page, alice)
   await a.context.close()
   await b.context.close()
 })
 
-test('in a voice channel he cannot write in, the call lets him play; leaving it ends his game with the reason', async ({ browser }) => {
+test('in a voice channel he cannot write in, the call lets him play; hanging up ends his game and says why he cannot rejoin', async ({ browser }) => {
   test.setTimeout(150_000)
   const booth = await must('booth', admin.from('channels').insert({ server_id: server.id, name: 'booth', type: 1 }).select('id').single())
   const boothId = booth.data!.id
@@ -363,9 +354,8 @@ test('in a voice channel he cannot write in, the call lets him play; leaving it 
       await expect(game(a.page).getByTestId('dp-player')).toHaveCount(2)
     })
 
-    await test.step('out of the call, the relay\'s next readmit refuses him and the client says why', async () => {
+    await test.step('hanging up ends his game, and out of the call he is told why he cannot rejoin', async () => {
       await leaveCall(b.page, bob, boothId)
-      await expect(b.page.locator('.Vue-Toastification__toast')).toContainText('You can’t send messages in this channel.', { timeout: 45_000 })
       await expect(b.page.getByTestId('play-together-panel')).toHaveCount(0)
       await expect(b.page.getByTestId('play-together-mini')).toHaveCount(0)
       await expect(b.page.getByTestId('play-together-refusal')).toHaveText('You can’t send messages in this channel.', { timeout: 15_000 })

@@ -31,7 +31,7 @@ A voice channel has one activity, shared by its call and its chat. Start or join
 
 - **In the call**, the activity takes the call's stage, the way a shared screen does, with the call's people in a strip beneath it. Joining the call while you play moves the activity onto the stage.
 - **Outside the call**, it sits in a panel above the channel's messages, as in a text channel.
-- **Leaving the call** keeps you in the activity when you can send messages in the channel: it moves to the panel above the channel's messages, or to the card in the corner when you are elsewhere. If the call was what let you play, the activity closes within 30 seconds and says why.
+- **Hanging up** leaves an activity you played in the call, as on Discord. Played from the channel's chat without joining the call, it stays until you leave it: in the panel above the channel's messages, or in the card in the corner when you are elsewhere.
 - **When someone starts one**, everyone in the call sees it at once as a tile beside the participants, with **Join**, and hears a short sound. **Voice activity sounds** under **User settings** → **Notifications** turns the sound off; deafened, you hear nothing.
 
 ## The panel
