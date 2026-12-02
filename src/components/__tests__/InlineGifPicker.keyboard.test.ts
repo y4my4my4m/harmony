@@ -113,9 +113,22 @@ describe('InlineGifPicker keyboard and magnification', () => {
     expect(document.querySelector('.gif-dock-tile.focus')?.getAttribute('data-dock-tile')).toBe('g1')
     expect(document.querySelector('.gif-dock-full')).toBeNull()
 
-    vi.advanceTimersByTime(120)
+    // A short rest loads nothing; the full rendition comes after 300 ms on the result.
+    vi.advanceTimersByTime(250)
+    await wrapper.vm.$nextTick()
+    expect(document.querySelector('.gif-dock-full')).toBeNull()
+    vi.advanceTimersByTime(50)
     await wrapper.vm.$nextTick()
     const full = Array.from(document.querySelectorAll('.gif-dock-full')).map((el) => el.getAttribute('src'))
+    // It fades in over the still preview, which stays beneath until the fade ends.
+    expect(document.querySelector('.gif-dock-full')?.classList.contains('shown')).toBe(false)
+    document.querySelector('.gif-dock-full')!.dispatchEvent(new Event('load'))
+    await wrapper.vm.$nextTick()
+    expect(document.querySelector('.gif-dock-full')?.classList.contains('shown')).toBe(true)
+    expect(document.querySelector('[data-dock-tile="g1"] img:not(.gif-dock-full)')).not.toBeNull()
+    vi.advanceTimersByTime(180)
+    await wrapper.vm.$nextTick()
+    expect(document.querySelector('[data-dock-tile="g1"] img:not(.gif-dock-full)')).toBeNull()
     expect(full).toEqual(['https://m.test/full/1.gif'])
     expect(thumbs()).toEqual(['https://m.test/thumb/0.jpg', 'https://m.test/thumb/1.jpg', 'https://m.test/thumb/2.jpg'])
   })

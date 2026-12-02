@@ -3,12 +3,13 @@
     <div
       v-if="frame && boxes"
       class="gif-dock"
-      :class="{ animate: easing, collapsing: !state }"
+      :class="{ collapsing: !state, still: reducedMotion }"
       :style="{
         left: `${frame.left}px`,
         top: `${frame.top}px`,
         width: `${frame.width}px`,
         height: `${frame.height}px`,
+        '--gif-dock-move': `${moveMs}ms`,
       }"
       data-testid="gif-dock"
       aria-hidden="true"
@@ -25,7 +26,7 @@
           @wheel="emit('wheel', $event)"
         >
           <img
-            v-if="!(i === focusRendered && loadedFor === entry.item.id)"
+            v-if="!(i === focusRendered && fadedFor === entry.item.id)"
             class="gif-dock-media"
             :src="entry.item.thumb"
             alt=""
@@ -35,6 +36,7 @@
             <video
               v-if="entry.item.video"
               class="gif-dock-media gif-dock-full"
+              :class="{ shown: loadedFor === entry.item.id }"
               :src="entry.item.full"
               autoplay
               loop
@@ -45,6 +47,7 @@
             <img
               v-else
               class="gif-dock-media gif-dock-full"
+              :class="{ shown: loadedFor === entry.item.id }"
               :src="entry.item.full"
               alt=""
               draggable="false"
@@ -102,16 +105,23 @@ const emit = defineEmits<{
   (e: 'active', active: boolean): void
   /**
    * Horizontal move of each ad from its place in the strip to its place in the spread row, CSS px,
-   * and whether the move eases. Empty at rest. The strip's own ad moves: its iframe reloads when
-   * cloned or reparented.
+   * and the length of its ease in ms, the tiles' own. Empty at rest. The strip's own ad moves: its
+   * iframe reloads when cloned or reparented.
    */
-  (e: 'adShift', shifts: Record<string, number>, eased: boolean): void
+  (e: 'adShift', shifts: Record<string, number>, easeMs: number): void
 }>()
 
-/** Dwell on a result before its full rendition loads, so a sweep along the strip loads none. */
-const FULL_DWELL_MS = 120
-/** Length of the CSS transition; a collapse keeps the overlay this long. */
+/**
+ * Rest on a result before its full rendition loads. The full rendition is another file that
+ * starts at its first frame over the still preview; a sweep along the strip swaps none.
+ */
+const FULL_DWELL_MS = 300
+/** Fade of a loaded full rendition over the preview, which goes once it ends. */
+const FULL_FADE_MS = 180
+/** Ease of growing, settling, keyboard and touch moves; a collapse keeps the overlay this long. */
 const SETTLE_MS = 140
+/** Ease of a pointer-followed move: smooths a fast sweep's large per-frame steps, lags a slow one little. */
+const FOLLOW_MS = 80
 /** Room kept between the magnified tiles and the viewport's top edge. */
 const TOP_MARGIN_PX = 8
 /** Results this far beyond the strip's sides are laid out, for the ones the spread pulls in. */
@@ -125,17 +135,20 @@ const boundsRect = shallowRef<StyleRect | null>(null)
 const aspects = new Map<string, number>()
 const aspectVersion = ref(0)
 const fullFor = ref<string | null>(null)
-/** The focus whose full rendition has loaded; its thumbnail is dropped so transparent media shows once. */
+/** The focus whose full rendition has loaded, and fades in. */
 const loadedFor = ref<string | null>(null)
+/** The focus whose full rendition has faded in; its preview is dropped so transparent media shows once. */
+const fadedFor = ref<string | null>(null)
 const audioFor = ref<string | null>(null)
 
 let collapseTimer: ReturnType<typeof setTimeout> | null = null
 let dwellTimer: ReturnType<typeof setTimeout> | null = null
+let fadeTimer: ReturnType<typeof setTimeout> | null = null
 let raf = 0
 
 const keyboard = computed(() => shown.value?.mode === 'focus')
 
-// Easing runs while the strip grows or settles back and for keyboard and touch moves; a pointer is followed at once.
+// The long ease runs while the strip grows or settles back and for keyboard and touch moves; a pointer is followed with the short one.
 const settling = ref(false)
 let settleTimer: ReturnType<typeof setTimeout> | null = null
 function markSettling() {
@@ -146,7 +159,10 @@ function markSettling() {
     settling.value = false
   }, SETTLE_MS + 40)
 }
-const easing = computed(() => !reducedMotion.value && (settling.value || shown.value?.mode !== 'pointer'))
+const moveMs = computed(() => {
+  if (reducedMotion.value) return 0
+  return settling.value || shown.value?.mode !== 'pointer' ? SETTLE_MS : FOLLOW_MS
+})
 
 function readReducedMotion(): boolean {
   if (typeof window === 'undefined') return true
@@ -287,7 +303,7 @@ const adShifts = computed<Record<string, number>>(() => {
   return out
 })
 
-watch([adShifts, easing], ([shifts, eased]) => emit('adShift', shifts, eased))
+watch([adShifts, moveMs], ([shifts, ms]) => emit('adShift', shifts, ms))
 
 /** Position of the focus within `rendered`. */
 const focusRendered = computed(() => rendered.value.findIndex((r) => r.index === focusIndex.value))
@@ -298,7 +314,12 @@ watch(focusId, (id) => {
   if (dwellTimer) clearTimeout(dwellTimer)
   dwellTimer = null
   if (fullFor.value !== id) fullFor.value = null
-  if (loadedFor.value !== id) loadedFor.value = null
+  if (loadedFor.value !== id) {
+    loadedFor.value = null
+    if (fadeTimer) clearTimeout(fadeTimer)
+    fadeTimer = null
+  }
+  if (fadedFor.value !== id) fadedFor.value = null
   if (audioFor.value !== id) audioFor.value = null
   if (!id) return
   dwellTimer = setTimeout(() => {
@@ -312,6 +333,14 @@ function onFullLoaded(id: string, event: Event) {
   const w = el instanceof HTMLVideoElement ? el.videoWidth : el.naturalWidth
   const h = el instanceof HTMLVideoElement ? el.videoHeight : el.naturalHeight
   loadedFor.value = id
+  if (fadeTimer) clearTimeout(fadeTimer)
+  if (reducedMotion.value) fadedFor.value = id
+  else {
+    fadeTimer = setTimeout(() => {
+      fadeTimer = null
+      if (loadedFor.value === id) fadedFor.value = id
+    }, FULL_FADE_MS)
+  }
   if (w > 0 && h > 0 && Math.abs(w / h - (aspects.get(id) ?? 1)) > 0.01) {
     // The full rendition's aspect differs from the thumbnail's: the resize eases.
     markSettling()
@@ -359,6 +388,7 @@ watch(
       shown.value = null
       fullFor.value = null
       loadedFor.value = null
+      fadedFor.value = null
       audioFor.value = null
       listen(false)
       emit('active', false)
@@ -379,6 +409,7 @@ onBeforeUnmount(() => {
   if (raf) cancelAnimationFrame(raf)
   if (collapseTimer) clearTimeout(collapseTimer)
   if (dwellTimer) clearTimeout(dwellTimer)
+  if (fadeTimer) clearTimeout(fadeTimer)
   if (settleTimer) clearTimeout(settleTimer)
   if (shown.value) emit('active', false)
 })
@@ -426,9 +457,24 @@ onBeforeUnmount(() => {
   pointer-events: none;
 }
 
-.gif-dock.animate .gif-dock-tile,
-.gif-dock.animate .gif-dock-slot {
-  transition: left 0.14s ease-out, top 0.14s ease-out, width 0.14s ease-out, height 0.14s ease-out;
+.gif-dock-tile,
+.gif-dock-slot {
+  transition-property: left, top, width, height;
+  transition-duration: var(--gif-dock-move, 0ms);
+  transition-timing-function: ease-out;
+}
+
+.gif-dock-full {
+  opacity: 0;
+  transition: opacity 0.18s ease-out;
+}
+
+.gif-dock-full.shown {
+  opacity: 1;
+}
+
+.gif-dock.still .gif-dock-full {
+  transition: none;
 }
 
 .gif-dock-media {
@@ -479,8 +525,9 @@ onBeforeUnmount(() => {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .gif-dock.animate .gif-dock-tile,
-  .gif-dock.animate .gif-dock-slot {
+  .gif-dock-tile,
+  .gif-dock-slot,
+  .gif-dock-full {
     transition: none;
   }
 }

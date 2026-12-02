@@ -279,14 +279,14 @@ const onDockActive = (active: boolean) => {
 };
 
 // KLIPY's ads stay on screen while the strip magnifies, beside the spread results.
-const adShift = shallowRef<{ shifts: Record<string, number>; eased: boolean }>({ shifts: {}, eased: false });
-const onAdShift = (shifts: Record<string, number>, eased: boolean) => {
-  adShift.value = { shifts, eased };
+const adShift = shallowRef<{ shifts: Record<string, number>; easeMs: number }>({ shifts: {}, easeMs: 0 });
+const onAdShift = (shifts: Record<string, number>, easeMs: number) => {
+  adShift.value = { shifts, easeMs };
 };
 const adStyle = (id: string) => {
-  const { shifts, eased } = adShift.value;
+  const { shifts, easeMs } = adShift.value;
   if (!(id in shifts)) return undefined;
-  return { transform: `translateX(${shifts[id]}px)`, transition: eased ? 'transform 0.14s ease-out' : 'none' };
+  return { transform: `translateX(${shifts[id]}px)`, transition: easeMs > 0 ? `transform ${easeMs}ms ease-out` : 'none' };
 };
 
 const selectById = (id: string) => {
