@@ -236,23 +236,42 @@ test('reduced motion drops the easing', async ({ page }) => {
   test.setTimeout(120_000)
   await start(page)
   await openStrip(page)
-  // Longest transition on the focused tile, in seconds. Keyboard moves ease; the app's reduced
-  // motion leaves at most 0.01 ms.
-  const longest = () =>
-    focusTile(page).evaluate((el) => Math.max(...getComputedStyle(el).transitionDuration.split(',').map((d) => parseFloat(d))))
+  /** Sizes drawn on the way: neither the size before the move nor the size it ends at. */
+  const between = (widths: number[], end: number) => widths.filter((w) => w > 0 && Math.abs(w - widths[0]) > 1 && Math.abs(w - end) > 1)
+  /** Widths of result `id` over the next frames after `key`, read every frame. */
+  const widthsAfter = (key: string, id: string) =>
+    Promise.all([
+      page.evaluate((tile) => new Promise<number[]>((resolve) => {
+        const out: number[] = []
+        const read = () => {
+          const el = document.querySelector(`[data-dock-tile="${tile}"]`)
+          out.push(el ? el.getBoundingClientRect().width : 0)
+          if (out.length < 12) requestAnimationFrame(read)
+          else resolve(out)
+        }
+        requestAnimationFrame(read)
+      }), id),
+      page.keyboard.press(key),
+    ]).then(([widths]) => widths)
 
   await page.keyboard.press('ArrowUp')
-  await page.keyboard.press('ArrowRight')
+  await expectFocus(page, 0)
+  // A keyboard move grows the next result over several frames.
+  const eased = await widthsAfter('ArrowRight', 'g1')
   await expectFocus(page, 1)
-  expect(await longest()).toBeGreaterThan(0.05)
+  const full = (await focusTile(page).boundingBox())!.width
+  expect(between(eased, full).length).toBeGreaterThan(1)
   await page.keyboard.press('Escape')
   await expect(dock(page)).toHaveCount(0)
 
+  // Reduced motion: it is at full size from the first frame it is drawn.
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.keyboard.press('ArrowUp')
-  await page.keyboard.press('ArrowRight')
+  await expectFocus(page, 1)
+  const instant = await widthsAfter('ArrowRight', 'g2')
   await expectFocus(page, 2)
-  expect(await longest()).toBeLessThan(0.001)
+  const fullNext = (await focusTile(page).boundingBox())!.width
+  expect(between(instant, fullNext)).toEqual([])
 })
 
 test('a touch long-press magnifies a result and its release sends nothing', async ({ page }) => {

@@ -9,7 +9,6 @@
         top: `${frame.top}px`,
         width: `${frame.width}px`,
         height: `${frame.height}px`,
-        '--gif-dock-move': `${moveMs}ms`,
       }"
       data-testid="gif-dock"
       aria-hidden="true"
@@ -105,10 +104,10 @@ const emit = defineEmits<{
   (e: 'active', active: boolean): void
   /**
    * Horizontal move of each ad from its place in the strip to its place in the spread row, CSS px,
-   * and the length of its ease in ms, the tiles' own. Empty at rest. The strip's own ad moves: its
-   * iframe reloads when cloned or reparented.
+   * every frame the row moves. Empty at rest. The strip's own ad moves: its iframe reloads when
+   * cloned or reparented.
    */
-  (e: 'adShift', shifts: Record<string, number>, easeMs: number): void
+  (e: 'adShift', shifts: Record<string, number>): void
 }>()
 
 /**
@@ -118,10 +117,15 @@ const emit = defineEmits<{
 const FULL_DWELL_MS = 300
 /** Fade of a loaded full rendition over the preview, which goes once it ends. */
 const FULL_FADE_MS = 180
-/** Ease of growing, settling, keyboard and touch moves; a collapse keeps the overlay this long. */
-const SETTLE_MS = 140
-/** Ease of a pointer-followed move: smooths a fast sweep's large per-frame steps, lags a slow one little. */
-const FOLLOW_MS = 80
+/**
+ * Time constant of the row's motion, ms. Every frame each box moves the same fraction of the way
+ * to the row laid out for the pointer (or the keyboard or long-press focus), so the row shown is
+ * a blend of two gapless rows and has no gap itself. CSS transitions per box property, restarted
+ * by every move, let sizes and positions drift apart: holes and overlaps of up to 170px in a sweep.
+ */
+const MOTION_TAU_MS = 32
+/** Closer than this, px, the row has arrived. */
+const ARRIVED_PX = 0.25
 /** Room kept between the magnified tiles and the viewport's top edge. */
 const TOP_MARGIN_PX = 8
 /** Results this far beyond the strip's sides are laid out, for the ones the spread pulls in. */
@@ -129,7 +133,8 @@ const CULL_MARGIN_PX = 320
 
 const reducedMotion = ref(false)
 const shown = shallowRef<GifDockState | null>(null)
-const amount = ref(0)
+/** The row as drawn, item for item; null at rest. */
+const shownBoxes = shallowRef<DockBox[] | null>(null)
 const rects = shallowRef<Map<string, StyleRect>>(new Map())
 const boundsRect = shallowRef<StyleRect | null>(null)
 const aspects = new Map<string, number>()
@@ -141,28 +146,13 @@ const loadedFor = ref<string | null>(null)
 const fadedFor = ref<string | null>(null)
 const audioFor = ref<string | null>(null)
 
-let collapseTimer: ReturnType<typeof setTimeout> | null = null
 let dwellTimer: ReturnType<typeof setTimeout> | null = null
 let fadeTimer: ReturnType<typeof setTimeout> | null = null
 let raf = 0
+let motionRaf = 0
+let lastStep = 0
 
 const keyboard = computed(() => shown.value?.mode === 'focus')
-
-// The long ease runs while the strip grows or settles back and for keyboard and touch moves; a pointer is followed with the short one.
-const settling = ref(false)
-let settleTimer: ReturnType<typeof setTimeout> | null = null
-function markSettling() {
-  settling.value = true
-  if (settleTimer) clearTimeout(settleTimer)
-  settleTimer = setTimeout(() => {
-    settleTimer = null
-    settling.value = false
-  }, SETTLE_MS + 40)
-}
-const moveMs = computed(() => {
-  if (reducedMotion.value) return 0
-  return settling.value || shown.value?.mode !== 'pointer' ? SETTLE_MS : FOLLOW_MS
-})
 
 function readReducedMotion(): boolean {
   if (typeof window === 'undefined') return true
@@ -202,13 +192,17 @@ function scheduleMeasure() {
   if (!raf) raf = requestAnimationFrame(measure)
 }
 
-let listening = false
+let listening: HTMLElement | null | false = false
 function listen(on: boolean) {
-  if (on === listening || typeof window === 'undefined') return
-  listening = on
+  if (on === (listening !== false) || typeof window === 'undefined') return
   const method = on ? 'addEventListener' : 'removeEventListener'
   window[method]('scroll', scheduleMeasure, { capture: true, passive: true } as AddEventListenerOptions)
   window[method]('resize', scheduleMeasure)
+  // A thumbnail that loads after the row opened gives its result's aspect.
+  const strip = on ? props.strip : listening || null
+  strip?.[method]('load', scheduleMeasure, true)
+  strip?.[method]('loadeddata', scheduleMeasure, true)
+  listening = on ? strip : false
 }
 
 /** Strip items with a measured box, in strip order. */
@@ -239,17 +233,25 @@ const frame = computed(() => {
   return { left: b.left, width: b.width, top, height: Math.max(b.top + b.height, bottom) - top, bottom, maxLong }
 })
 
-/** The magnified row: around the pointer, or centred on the keyboard or long-press focus. */
-const layout = computed<DockLayout | null>(() => {
+/** The keyboard or long-press focus, index in `laidOut`; -1 under a pointer or when absent. */
+const heldIndex = computed(() => {
+  const id = shown.value?.focusId
+  return id ? laidOut.value.findIndex((e) => e.item.id === id) : -1
+})
+
+/**
+ * The row the motion heads for: magnified around the pointer or the held focus while the dock
+ * is asked for, the strip at rest once it is not.
+ */
+const target = computed<DockLayout | null>(() => {
   const s = shown.value
   const f = frame.value
   const tile = baseTile.value
   if (!s || !f || !tile) return null
   let at: { x: number } | { focus: number }
   if (s.focusId) {
-    const i = laidOut.value.findIndex((e) => e.item.id === s.focusId)
-    if (i < 0) return null
-    at = { focus: i }
+    if (heldIndex.value < 0) return null
+    at = { focus: heldIndex.value }
   } else if (s.x !== null) {
     at = { x: s.x }
   } else {
@@ -259,14 +261,31 @@ const layout = computed<DockLayout | null>(() => {
     base: tile.height,
     maxLong: f.maxLong,
     bounds: { left: f.left + 4, right: f.left + f.width - 4 },
-    amount: amount.value,
+    amount: props.state ? 1 : 0,
   })
   return result.focus < 0 ? null : result
 })
 
-const focusIndex = computed(() => layout.value?.focus ?? -1)
+const boxes = computed<DockBox[] | null>(() => shownBoxes.value)
 
-const boxes = computed<DockBox[] | null>(() => layout.value?.boxes ?? null)
+/** The held focus, else the magnifiable box under the pointer as drawn, else the nearest. */
+const focusIndex = computed(() => {
+  if (heldIndex.value >= 0) return heldIndex.value
+  const all = boxes.value
+  const x = shown.value?.x
+  if (!all || x === null || x === undefined) return -1
+  let best = -1
+  let bestDistance = Infinity
+  all.forEach((b, i) => {
+    if (!laidOut.value[i]?.dock.magnify) return
+    const distance = x < b.left ? b.left - x : x > b.left + b.width ? x - b.left - b.width : 0
+    if (distance < bestDistance) {
+      best = i
+      bestDistance = distance
+    }
+  })
+  return best
+})
 
 const rendered = computed(() => {
   const f = frame.value
@@ -303,7 +322,7 @@ const adShifts = computed<Record<string, number>>(() => {
   return out
 })
 
-watch([adShifts, moveMs], ([shifts, ms]) => emit('adShift', shifts, ms))
+watch(adShifts, (shifts) => emit('adShift', shifts))
 
 /** Position of the focus within `rendered`. */
 const focusRendered = computed(() => rendered.value.findIndex((r) => r.index === focusIndex.value))
@@ -342,61 +361,88 @@ function onFullLoaded(id: string, event: Event) {
     }, FULL_FADE_MS)
   }
   if (w > 0 && h > 0 && Math.abs(w / h - (aspects.get(id) ?? 1)) > 0.01) {
-    // The full rendition's aspect differs from the thumbnail's: the resize eases.
-    markSettling()
     aspects.set(id, w / h)
     aspectVersion.value++
   }
 }
 
+function finish() {
+  shown.value = null
+  shownBoxes.value = null
+  fullFor.value = null
+  loadedFor.value = null
+  fadedFor.value = null
+  audioFor.value = null
+  listen(false)
+  emit('active', false)
+}
+
+/** One frame of motion: every box the same fraction of the way to the target; a row back at rest goes. */
+function step(now: number) {
+  motionRaf = 0
+  const goal = target.value
+  if (!goal) {
+    lastStep = 0
+    if (!props.state && shown.value) finish()
+    return
+  }
+  const dt = lastStep ? Math.min(64, now - lastStep) : 16
+  lastStep = now
+  const from = shownBoxes.value
+  let arrived = true
+  if (!from || from.length !== goal.boxes.length || reducedMotion.value) {
+    shownBoxes.value = goal.boxes
+  } else {
+    const k = 1 - Math.exp(-dt / MOTION_TAU_MS)
+    const next = from.map((b, i) => {
+      const g = goal.boxes[i]
+      const box = { left: b.left + (g.left - b.left) * k, width: b.width + (g.width - b.width) * k, height: b.height + (g.height - b.height) * k }
+      if (Math.abs(g.left - box.left) > ARRIVED_PX || Math.abs(g.width - box.width) > ARRIVED_PX || Math.abs(g.height - box.height) > ARRIVED_PX) arrived = false
+      return box
+    })
+    shownBoxes.value = arrived ? goal.boxes : next
+  }
+  if (!arrived) {
+    motionRaf = requestAnimationFrame(step)
+    return
+  }
+  lastStep = 0
+  if (!props.state) finish()
+}
+
+function animate() {
+  if (!motionRaf) motionRaf = requestAnimationFrame(step)
+}
+
+watch(target, () => {
+  if (shown.value) animate()
+})
+
 watch(
   () => props.state,
   (next) => {
-    if (collapseTimer) {
-      clearTimeout(collapseTimer)
-      collapseTimer = null
-    }
     if (next) {
       const starting = !shown.value
       shown.value = next
-      if (!starting) {
-        amount.value = 1
-        return
+      if (starting) {
+        reducedMotion.value = readReducedMotion()
+        measure()
+        listen(true)
+        emit('active', true)
+        // The row grows from the strip as it is.
+        const tile = baseTile.value
+        shownBoxes.value = tile ? laidOut.value.map((e) => ({ left: e.rect.left, width: e.rect.width, height: tile.height })) : null
+        if (reducedMotion.value) shownBoxes.value = target.value?.boxes ?? shownBoxes.value
       }
-      reducedMotion.value = readReducedMotion()
-      measure()
-      listen(true)
-      emit('active', true)
-      if (reducedMotion.value) {
-        amount.value = 1
-        return
-      }
-      // One frame at rest, then the transition to full magnification.
-      amount.value = 0
-      markSettling()
-      requestAnimationFrame(() => requestAnimationFrame(() => {
-        if (shown.value) {
-          markSettling()
-          amount.value = 1
-        }
-      }))
+      animate()
       return
     }
     if (!shown.value) return
-    const finish = () => {
-      collapseTimer = null
-      shown.value = null
-      fullFor.value = null
-      loadedFor.value = null
-      fadedFor.value = null
-      audioFor.value = null
-      listen(false)
-      emit('active', false)
+    if (reducedMotion.value) {
+      finish()
+      return
     }
-    markSettling()
-    amount.value = 0
-    if (reducedMotion.value) finish()
-    else collapseTimer = setTimeout(finish, SETTLE_MS)
+    animate()
   },
 )
 
@@ -407,10 +453,9 @@ watch(() => props.items, () => {
 onBeforeUnmount(() => {
   listen(false)
   if (raf) cancelAnimationFrame(raf)
-  if (collapseTimer) clearTimeout(collapseTimer)
+  if (motionRaf) cancelAnimationFrame(motionRaf)
   if (dwellTimer) clearTimeout(dwellTimer)
   if (fadeTimer) clearTimeout(fadeTimer)
-  if (settleTimer) clearTimeout(settleTimer)
   if (shown.value) emit('active', false)
 })
 </script>
@@ -455,13 +500,6 @@ onBeforeUnmount(() => {
   border: 2px solid var(--border-focus);
   border-radius: inherit;
   pointer-events: none;
-}
-
-.gif-dock-tile,
-.gif-dock-slot {
-  transition-property: left, top, width, height;
-  transition-duration: var(--gif-dock-move, 0ms);
-  transition-timing-function: ease-out;
 }
 
 .gif-dock-full {
@@ -525,8 +563,6 @@ onBeforeUnmount(() => {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .gif-dock-tile,
-  .gif-dock-slot,
   .gif-dock-full {
     transition: none;
   }

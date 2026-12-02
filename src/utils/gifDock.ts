@@ -147,8 +147,8 @@ const reach = (growth: number) => {
 }
 
 /**
- * Boxes of the magnified strip, item for item: around a pointer at `x`, or on the centre of
- * item `focus` (keyboard, long-press).
+ * Boxes of the magnified strip, item for item: around `x`, or on the centre of item `focus`
+ * (keyboard, long-press). With both, the row is laid out around `x` and `focus` is the focus.
  *
  * The profile is centred on the pointer. The anchor, the item whose cell holds the pointer
  * (dockFocusIndex), keeps the pointer at the same fraction of its magnified cell as of its
@@ -163,7 +163,7 @@ const reach = (growth: number) => {
  * continuous in the pointer, so the move is too. The focus is the box under the pointer.
  * At amount 0 every box is the unmagnified one.
  */
-export function dockLayout(items: DockItem[], at: { x: number } | { focus: number }, options: DockOptions): DockLayout {
+export function dockLayout(items: DockItem[], at: { x: number; focus?: number } | { focus: number }, options: DockOptions): DockLayout {
   const unmagnified = { boxes: items.map((it) => ({ left: it.left, width: it.width, height: options.base })), focus: -1 }
   if (!items.length || !items.some((it) => it.magnify)) return unmagnified
   const amount = clamp01(options.amount ?? 1)
@@ -173,15 +173,16 @@ export function dockLayout(items: DockItem[], at: { x: number } | { focus: numbe
 
   let x: number
   let anchor: number
-  if ('focus' in at) {
+  if ('x' in at) {
+    x = at.x
+    anchor = dockFocusIndex(items, x)
+  } else {
     const f = items[at.focus]
     if (!f) return unmagnified
     anchor = at.focus
     x = f.left + f.width / 2
-  } else {
-    x = at.x
-    anchor = dockFocusIndex(items, x)
   }
+  if (at.focus !== undefined && !items[at.focus]) return unmagnified
 
   const row = rowAt(items, x, pitch, amount, options)
   const before = gapBefore(items, anchor) / 2
@@ -215,7 +216,7 @@ export function dockLayout(items: DockItem[], at: { x: number } | { focus: numbe
     Math.min(Math.max(0, pushLeft), roomRight, Math.max(0, softLeft - options.bounds.left))
 
   const boxes = items.map((_, i) => ({ left: lefts[i] + shift, width: row.sizes[i].width, height: row.sizes[i].height }))
-  let focus = 'focus' in at ? at.focus : -1
+  let focus = at.focus ?? -1
   if (focus < 0) {
     let best = Infinity
     boxes.forEach((b, i) => {

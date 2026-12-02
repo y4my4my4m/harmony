@@ -91,7 +91,7 @@ describe('InlineGifDock and the ad', () => {
     return wrapper
   }
 
-  const shifts = () => wrapper!.emitted('adShift') as [Record<string, number>, number][] | undefined
+  const shifts = () => wrapper!.emitted('adShift') as [Record<string, number>][] | undefined
 
   it('draws no box for the ad and reports its move in the spread row', async () => {
     const dock = mountDock()
@@ -100,14 +100,13 @@ describe('InlineGifDock and the ad', () => {
 
     expect(document.querySelectorAll('.gif-dock-tile')).toHaveLength(4)
     expect(document.querySelectorAll('.gif-dock-slot')).toHaveLength(0)
-    const [moved, easeMs] = shifts()!.at(-1)!
+    const [moved] = shifts()!.at(-1)!
     expect(Object.keys(moved)).toEqual(['ad:0'])
     // The focus to its right grows leftwards; the ad keeps its gap to it.
     expect(moved['ad:0']).toBeLessThan(-50)
     const focus = document.querySelector('[data-dock-tile="g1"]') as HTMLElement
     const frameLeft = parseFloat((document.querySelector('[data-testid="gif-dock"]') as HTMLElement).style.left)
     expect(2 + moved['ad:0'] + 200 + 4).toBeCloseTo(frameLeft + parseFloat(focus.style.left), 3)
-    expect(easeMs).toBe(0)
   })
 
   it('reports no move once the strip is back to rest', async () => {
@@ -116,7 +115,7 @@ describe('InlineGifDock and the ad', () => {
     await nextTick()
     await dock.setProps({ state: null })
     await nextTick()
-    expect(shifts()!.at(-1)).toEqual([{}, 0])
+    expect(shifts()!.at(-1)).toEqual([{}])
   })
 })
 
@@ -134,13 +133,13 @@ describe('InlineGifPicker and the ad', () => {
     const ad = () => place.find('gif-ad-slot-stub').element as HTMLElement
     expect(ad().style.transform).toBe('')
 
-    wrapper.findComponent(InlineGifDock).vm.$emit('adShift', { 'ad:0': -42 }, 140)
+    wrapper.findComponent(InlineGifDock).vm.$emit('adShift', { 'ad:0': -42 })
     await nextTick()
     expect(ad().style.transform).toBe('translateX(-42px)')
-    expect(ad().style.transition).toBe('transform 140ms ease-out')
+    expect(ad().style.transition).toBe('')
     expect(place.element.getAttribute('style')).toBeNull()
 
-    wrapper.findComponent(InlineGifDock).vm.$emit('adShift', {}, 0)
+    wrapper.findComponent(InlineGifDock).vm.$emit('adShift', {})
     await nextTick()
     expect(ad().style.transform).toBe('')
   })
