@@ -73,7 +73,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
-import { styleRect, styleViewport, type StyleRect } from '@/utils/appZoom'
+import { styleRect, type StyleRect } from '@/utils/appZoom'
 import { DOCK_FULL_PX, dockLayout, type DockBox, type DockItem, type DockLayout } from '@/utils/gifDock'
 import type { GifDockState } from '@/composables/useGifDock'
 
@@ -128,8 +128,6 @@ const MOTION_TAU_MS = 32
 const ARRIVED_PX = 0.25
 /** Room kept between the magnified tiles and the viewport's top edge. */
 const TOP_MARGIN_PX = 8
-/** Room kept between the magnified tiles and the window's side edges. */
-const VIEW_MARGIN_PX = 8
 /** Results this far beyond the strip's sides are laid out, for the ones the spread pulls in. */
 const CULL_MARGIN_PX = 320
 
@@ -225,28 +223,17 @@ const laidOut = computed(() => {
 
 const baseTile = computed(() => laidOut.value.find((e) => e.item.kind === 'gif')?.rect ?? null)
 
-/**
- * The overlay's box, which clips the magnified row. Horizontally it is the results area, widened
- * to the window's edge (less VIEW_MARGIN_PX) on a side where the strip ends in view: the row
- * spreads past the area there, as nothing of the strip is hidden on that side. A side where
- * results are scrolled out clips at the area's edge.
- */
+/** The overlay's box: the results area across, which clips the magnified row. */
 const frame = computed(() => {
   const tile = baseTile.value
   const b = boundsRect.value
-  const all = laidOut.value
-  if (!tile || !b || !all.length) return null
+  if (!tile || !b) return null
   const bottom = tile.top + tile.height
   // The full box keeps its shape when the room above the strip is short.
   const fullHeight = Math.max(tile.height, Math.min(DOCK_FULL_PX.height, bottom - TOP_MARGIN_PX))
   const full = { width: (DOCK_FULL_PX.width * fullHeight) / DOCK_FULL_PX.height, height: fullHeight }
   const top = bottom - fullHeight - TOP_MARGIN_PX / 2
-  const first = all[0].rect
-  const last = all[all.length - 1].rect
-  const view = styleViewport(props.strip)
-  const left = first.left >= b.left - 0.5 ? Math.min(b.left, VIEW_MARGIN_PX) : b.left
-  const right = last.left + last.width <= b.left + b.width + 0.5 ? Math.max(b.left + b.width, view.width - VIEW_MARGIN_PX) : b.left + b.width
-  return { left, width: right - left, top, height: Math.max(b.top + b.height, bottom) - top, bottom, full }
+  return { left: b.left, width: b.width, top, height: Math.max(b.top + b.height, bottom) - top, bottom, full }
 })
 
 /** The keyboard or long-press focus, index in `laidOut`; -1 under a pointer or when absent. */
@@ -276,7 +263,7 @@ const target = computed<DockLayout | null>(() => {
   const result = dockLayout(laidOut.value.map((e) => e.dock), at, {
     base: tile.height,
     full: f.full,
-    room: { left: f.left, right: f.left + f.width },
+    room: { left: f.left + 4, right: f.left + f.width - 4 },
     amount: props.state ? 1 : 0,
   })
   return result.focus < 0 ? null : result

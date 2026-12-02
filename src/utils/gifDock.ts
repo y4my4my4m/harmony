@@ -26,8 +26,8 @@ export interface DockOptions {
   /** Box every result fits at full magnification, with its own aspect. */
   full: { width: number; height: number }
   /**
-   * Where the magnified row may be seen: the results area, widened on a side where the strip ends
-   * in view. The row is drawn clipped to it; the result under the pointer is kept inside it.
+   * The results area. The row is drawn clipped to it, its ends sliding under its edges as it
+   * spreads; the result under the pointer is kept inside it.
    */
   room: { left: number; right: number }
   /** 0 is the strip as laid out, 1 full magnification; values between animate the change. */
