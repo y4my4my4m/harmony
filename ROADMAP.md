@@ -62,7 +62,7 @@ These ship before anything else. Nothing is open.
 ## Community features
 
 14. **Forum channels.**
-    A channel whose posts are threads, each with a title and tags, listed by activity. Standalone threads (`create_channel_thread`) already give threads a parent of their own; a forum channel type, tag definitions per channel and a post list view remain.
+    A channel whose posts are threads, each with a title and tags, listed by activity. A forum is a server channel like any other: members read and post under the server's roles, bans, timeouts, automod and rules, and members on other Harmony instances take part as they do in threads. Standalone threads (`create_channel_thread`) already give threads a parent of their own; a forum channel type, tag definitions per channel and a post list view remain. Opening a forum to the wider fediverse is item 18.
 
 15. **Scheduled events.**
     Server events with a start time, location (voice channel or text) and RSVPs, with reminders through notifications. Federate as ActivityPub `Event` so Mobilizon and Gancio users can see and join them.
@@ -72,6 +72,9 @@ These ship before anything else. Nothing is open.
 
 17. **Federated Drive sharing.**
     "Share with @user@other.instance" sends a direct message carrying the Drive file; the remote server fetches it as it fetches a federated DM attachment (signed fetch, domain admitted by the room rules). Per-user privacy is the remote server's to honour, as for DMs. "Anyone with the link" already reaches fediverse users.
+
+18. **Forums open to the fediverse** (opt-in, after item 14).
+    A server is membership-only: reading and posting need joining, its rules, roles, bans and automod. A Lemmy-style community (FEP-1b12 `Group`) is the opposite: anyone on a federating instance follows, posts and comments, and moderators act afterwards. An owner of a public server could open one forum channel as a `Group` (`!forum@instance`) for Lemmy, PieFed and Mbin users: posts as `Page`, comments as `Note`, votes as reactions; the FEP-1b12 handling of the social feed (1.8.7) is the starting point. Open: a read-only mirror or posting by non-members; how the server's rules, bans and automod reach them; how their posts appear to members. Item 16 publishes a channel outward the same way; item 12 tests against a real Lemmy.
 
 *(Outgoing webhooks, push for the official Android app from any instance and reactions on public post pages shipped in 1.9.0.)*
 
