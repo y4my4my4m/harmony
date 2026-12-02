@@ -229,7 +229,9 @@ A card needs a `title`, a `text` or a block.
 
 Longer text is cut, and unknown fields, unknown blocks and malformed items are dropped. A card with nothing left to draw is dropped whole.
 
-After each card the server stores a `text` part with `cardFallback: true` that spells the card out, at most 1000 characters. Search, AutoMod, notifications, other instances, bridges and apps before 1.9.9 read it, and it counts toward the message length limit. A part with `cardFallback` that a bot sends is dropped, so content read back from a message can be sent again. Only a bot's message draws cards.
+After each card the server stores a `text` part with `cardFallback: true` that spells the card out, at most 1000 characters. Search, AutoMod, notifications, bridges and apps before 1.9.9 read it, and it counts toward the message length limit. A part with `cardFallback` that a bot sends is dropped, so content read back from a message can be sent again. Only a bot's message draws cards.
+
+Members on other Harmony instances (1.9.9 and later) see the card too. Their instance takes cards only from the server's own signed message for a bot, reduces each card by the same limits and writes its text part itself. A `user` reaches it as the account's address and shows as that account only when the instance already knows it; otherwise the item keeps its name and loses the link. Instances before 1.9.9 and other fediverse software read the text.
 
 ### Photo and video metadata
 

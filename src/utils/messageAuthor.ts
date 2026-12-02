@@ -106,6 +106,14 @@ export function getRemoteAuthor(message: Message | null | undefined): MessageRem
 }
 
 /**
+ * Whether a message draws its card parts (utils/cardParts.ts): a bot's message here, or in a copy
+ * of a federated server one its host names as a bot's. A member's content is the member's own.
+ */
+export function messageDrawsCards(message: Message | null | undefined): boolean {
+  return !!message?.bot_id || getRemoteAuthor(message)?.kind === 'bot'
+}
+
+/**
  * The shown author of a message a channel webhook posted: metadata.webhook, written by
  * execute_channel_webhook and reserved for the server, or in a copy the webhook its host
  * names (getRemoteAuthor). Null for any other message.

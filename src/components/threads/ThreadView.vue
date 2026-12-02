@@ -243,7 +243,7 @@
                         :decryption-error="displayParentMessage.decryption_error"
                         :replayed="displayParentMessage.decryption_replayed || false"
                         :media-hidden="mediaHidden"
-                        :cards="!!displayParentMessage.bot_id"
+                        :cards="messageDrawsCards(displayParentMessage)"
                       />
                     </div>
                   </div>
@@ -391,7 +391,7 @@ import { useConfirmDialog } from '@/composables/useConfirmDialog'
 import { useOpenThreadGone } from '@/composables/useOpenThreadGone'
 import { useThreadDraft } from '@/composables/useThreadDraft'
 import { useThreadMessageDecryption } from '@/composables/useThreadMessageDecryption'
-import { getForeignAuthor, getBridgeSource } from '@/utils/messageAuthor'
+import { getForeignAuthor, getBridgeSource, messageDrawsCards } from '@/utils/messageAuthor'
 import BridgeSourceBadge from '@/components/messages/BridgeSourceBadge.vue'
 import { useDialog } from '@/composables/useDialog'
 import { useMenu, useMenuButton } from '@/composables/useMenu'

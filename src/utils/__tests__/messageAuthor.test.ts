@@ -4,7 +4,7 @@
  * user's message the bridge relayed out.
  */
 import { describe, it, expect } from 'vitest'
-import { bridgedAuthorHandle, bridgedAuthorName, bridgePlatformLabel, getBridgedAuthor, getBridgeSource, getForeignAuthor, getHarmonyProfileUserId, getRemoteAuthor, getWebhookAuthor, isBotAuthorMessage, isBridgedAuthorMessage, messageAuthorKey } from '@/utils/messageAuthor'
+import { bridgedAuthorHandle, bridgedAuthorName, bridgePlatformLabel, getBridgedAuthor, getBridgeSource, getForeignAuthor, getHarmonyProfileUserId, getRemoteAuthor, getWebhookAuthor, isBotAuthorMessage, isBridgedAuthorMessage, messageAuthorKey, messageDrawsCards } from '@/utils/messageAuthor'
 import type { Message } from '@/types'
 
 const message = (metadata: Record<string, unknown> | undefined, extra: Partial<Message> = {}) =>
@@ -154,5 +154,23 @@ describe('messageAuthorKey', () => {
   it('treats a missing bot_id as none, and a bot apart from a person', () => {
     expect(messageAuthorKey(message(undefined, { bot_id: undefined }))).toBe(messageAuthorKey(message(undefined, { bot_id: null } as Partial<Message>)))
     expect(messageAuthorKey(message(undefined, { user_id: null, bot_id: 'b1' }))).not.toBe(messageAuthorKey(message(undefined)))
+  })
+})
+
+describe('messageDrawsCards', () => {
+  const remote = (kind: string) => ({ remote_author: { kind, id: 'x', name: 'Ody' } })
+
+  it('draws a bot\'s cards here and a host\'s bot\'s in a copy', () => {
+    expect(messageDrawsCards(message(undefined, { user_id: null, bot_id: 'b1' } as Partial<Message>))).toBe(true)
+    expect(messageDrawsCards(message(remote('bot'), { user_id: null } as Partial<Message>))).toBe(true)
+  })
+
+  it('draws no cards of a member, a webhook or a bridged person', () => {
+    expect(messageDrawsCards(message(undefined))).toBe(false)
+    // A member's row naming a bot author is a member's: the server reserves remote_author.
+    expect(messageDrawsCards(message(remote('bot')))).toBe(false)
+    expect(messageDrawsCards(message(remote('webhook'), { user_id: null } as Partial<Message>))).toBe(false)
+    expect(messageDrawsCards(message(remote('bridge'), { user_id: null } as Partial<Message>))).toBe(false)
+    expect(messageDrawsCards(null)).toBe(false)
   })
 })

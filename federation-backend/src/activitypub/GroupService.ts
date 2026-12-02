@@ -39,6 +39,7 @@ import { HARMONY_CONTEXT, HARMONY_NS } from './harmonyContext.js';
 import { categoryFlagProperties, channelFlagProperties } from './channelFlags.js';
 import { groupDiscoverability, instanceFederationOpen } from './serverDirectory.js';
 import { channelMessageActivity, messageObjectId, withParentObjectIds } from './channelMessageActivity.js';
+import { withCardActors } from '../utils/cardUsers.js';
 import { withMessagePolls } from './messagePolls.js';
 import { groupAuthorOf } from './groupAuthor.js';
 import { addresses } from './audience.js';
@@ -664,6 +665,7 @@ async function channelNotes(
 ): Promise<any[]> {
   const hostDomain = config.INSTANCE_DOMAIN;
   await withParentObjectIds(supabase, rows.filter((m: any) => !m.is_system));
+  await withCardActors(supabase, rows.filter((m: any) => !m.is_system));
   await withMessagePolls(supabase, rows);
   const people = await loadSystemPeople(supabase, rows.filter((m: any) => m.is_system));
   const server = await serverNameRow(supabase, ctx.serverId);
@@ -1044,6 +1046,7 @@ router.get(
     }
 
     await withParentObjectIds(supabase, messages.filter((m: any) => !m.is_system));
+    await withCardActors(supabase, messages.filter((m: any) => !m.is_system));
     await withMessagePolls(supabase, messages);
     const server = await serverNameRow(supabase, serverId);
     const people = await loadSystemPeople(supabase, messages.filter((m: any) => m.is_system));

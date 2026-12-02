@@ -91,7 +91,7 @@
                     :message-id="message.id"
                     :embed-payloads="message.metadata?.embeds"
                     :media-hidden="mediaHidden"
-                    :cards="!!message.bot_id"
+                    :cards="messageDrawsCards(message)"
                   />
                 </div>
                 <div v-if="message.metadata?.pinner" class="pinned-by">
@@ -127,7 +127,7 @@ import DisplayName from '@/components/DisplayName.vue'
 import UnifiedMessageContent from '@/components/UnifiedMessageContent.vue'
 import type { Message } from '@/types'
 import { isUndecrypted } from '@/utils/channelEncryption'
-import { getBridgedAuthor, getBridgeSource, getForeignAuthor, getWebhookAuthor, isBotAuthorMessage, isBridgedAuthorMessage } from '@/utils/messageAuthor'
+import { getBridgedAuthor, getBridgeSource, getForeignAuthor, getWebhookAuthor, isBotAuthorMessage, isBridgedAuthorMessage, messageDrawsCards } from '@/utils/messageAuthor'
 import { bridgedAuthorColor } from '@/services/bridgedChannelUsersService'
 import { ensureBot, getCachedBot } from '@/composables/useMessageAuthorPresentation'
 import { BOT_NAME_COLOR } from '@/utils/botUtils'

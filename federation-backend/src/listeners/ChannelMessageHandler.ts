@@ -17,6 +17,7 @@ import { getChannelRecipientGroups, type RemoteMemberGroup } from '../utils/fede
 import { LIVE_SYSTEM_NOTE_TYPES, loadSystemPeople, systemNote } from '../activitypub/systemNotes.js';
 import { HARMONY_CONTEXT } from '../activitypub/harmonyContext.js';
 import { channelMessageActivity, withParentObjectIds } from '../activitypub/channelMessageActivity.js';
+import { withCardActors } from '../utils/cardUsers.js';
 import { withMessagePolls } from '../activitypub/messagePolls.js';
 import { groupAuthorOf, type GroupAuthor } from '../activitypub/groupAuthor.js';
 
@@ -90,6 +91,7 @@ export async function handleChannelMessageFederation(
       }
     }
     await withParentObjectIds(supabase, [message]);
+    await withCardActors(supabase, [message]);
     await withMessagePolls(supabase, [message]);
 
     const { data: server } = await supabase
@@ -333,6 +335,7 @@ export async function handleChannelMessageUpdate(
       }
     }
     await withParentObjectIds(supabase, [message]);
+    await withCardActors(supabase, [message]);
     await withMessagePolls(supabase, [message]);
 
     const { data: server } = await supabase

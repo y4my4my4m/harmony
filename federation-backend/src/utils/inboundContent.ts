@@ -1,3 +1,4 @@
+import { inboundCardParts } from './cardParts.js';
 import { normalizeInboundMentions } from './mentionParts.js';
 import { withoutPollParts } from './polls.js';
 import { stripIncomingMediaPaths } from './privateMedia.js';
@@ -49,11 +50,13 @@ export function urlFormEmojis(content: any, domain: string): any {
  * Incoming `harmony:rawContent` as stored here: file parts lose `path` and poll parts are
  * dropped (both name rows of the sending instance only), mention locality is re-derived for
  * this instance, sticker parts are checked and marked with their instance, and emoji parts
- * lose the sending instance's row ids.
+ * lose the sending instance's row ids. Card parts are kept, reduced, only with `cards`: a Note
+ * of the Group hosting the channel for a bot (cardParts.ts inboundCardParts); their accounts
+ * stay actor URLs until cardUsers.ts withKnownCardUsers.
  */
-export function inboundRawContent(content: any[], senderHost: string | null): any[] {
+export function inboundRawContent(content: any[], senderHost: string | null, cards = false): any[] {
   return withRemoteEmojiIds(normalizeInboundStickers(
-    normalizeInboundMentions(withoutPollParts(stripIncomingMediaPaths(content)), senderHost),
+    normalizeInboundMentions(withoutPollParts(stripIncomingMediaPaths(inboundCardParts(content, cards))), senderHost),
     senderHost,
   ));
 }

@@ -109,8 +109,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   (#223, ZaneH)
 - **Cards from bots.** A bot's message can hold cards: rankings, progress, stats, fields, command lists
   and chips, drawn in each viewer's own theme, with live names and avatars. A ranking marks the
-  viewer's own row, and a name opens its profile. Search, notifications, AutoMod, other instances and
-  earlier apps read the card as text. Bot API: the `card` message part and the `cards` capability.
+  viewer's own row, and a name opens its profile. Members on other Harmony instances see the cards of
+  a server's bots too: their instance takes a card only from the server's own signed message for a
+  bot, re-checks every field and writes the card's text itself, and shows only the accounts it
+  already knows. Search, notifications, AutoMod and earlier apps read the card as text. Bot API: the
+  `card` message part and the `cards` capability.
 
 ### Changed
 

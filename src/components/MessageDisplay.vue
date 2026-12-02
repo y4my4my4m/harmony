@@ -385,7 +385,7 @@
               :can-decrypt="canDecryptMessages"
               :can-edit-attachments="canEditAttachments(item.message)"
               :media-hidden="serverMediaHidden"
-              :cards="!!item.message.bot_id"
+              :cards="messageDrawsCards(item.message)"
               @image-loaded="handleImageLoaded"
               @embed-loaded="handleEmbedLoaded(item.message.id)"
               @update:message="saveEdit"
@@ -431,7 +431,7 @@
               :can-decrypt="canDecryptMessages"
               :can-edit-attachments="canEditAttachments(item.message)"
               :media-hidden="serverMediaHidden"
-              :cards="!!item.message.bot_id"
+              :cards="messageDrawsCards(item.message)"
               @image-loaded="handleImageLoaded"
               @embed-loaded="handleEmbedLoaded(item.message.id)"
               @update:message="saveEdit"
@@ -676,7 +676,7 @@ import { debug } from '@/utils/debug'
 import type { PropType, Ref, ComputedRef } from 'vue';
 import type { Message, MessagePart, User, Emoji, ReactionActor, ReactionGroup, StickerContent } from '@/types';
 import { hasCopyableText, hasSubstantiveMessageContent, messagePartsToPlainText, removeFilePartByUrl } from '@/utils/messageContentUtils';
-import { bridgedAuthorName, getBridgedAuthor, getBridgeSource, getForeignAuthor, getHarmonyProfileUserId, getRemoteAuthor, getWebhookAuthor, isBotAuthorMessage, isBridgedAuthorMessage, messageAuthorKey } from '@/utils/messageAuthor';
+import { bridgedAuthorName, getBridgedAuthor, getBridgeSource, getForeignAuthor, messageDrawsCards, getHarmonyProfileUserId, getRemoteAuthor, getWebhookAuthor, isBotAuthorMessage, isBridgedAuthorMessage, messageAuthorKey } from '@/utils/messageAuthor';
 import { pollPartOf } from '@/utils/messagePoll';
 import { roleMenuPartOf } from '@/utils/roleMenu';
 import { remoteServerHost } from '@/utils/serverUtils';

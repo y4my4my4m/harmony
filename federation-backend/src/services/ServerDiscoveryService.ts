@@ -9,6 +9,7 @@ import { asyncHandler } from '../middleware/errorHandler.js';
 import { logger } from '../utils/logger.js';
 import { actorHostname } from '../utils/mentionParts.js';
 import { inboundRawContent } from '../utils/inboundContent.js';
+import { withKnownCardUsers } from '../utils/cardUsers.js';
 import config from '../config/index.js';
 import { validateExternalHostname, safeFetch } from '../utils/ssrfProtection.js';
 import { discoveryLimiter } from '../middleware/rateLimit.js';
@@ -1060,8 +1061,9 @@ export async function cacheChannelItems(
     const thread = threadRef ? await resolveThreadInChannel(supabase, threadRef, channelId) : null;
     if (thread && thread.status !== 'found') return null;
     const messageUuid = note.id?.match(/\/messages\/([a-f0-9-]{36})$/i)?.[1];
+    // A bot's cards are kept, reduced, their accounts as profiles known here (utils/cardParts.ts).
     const content = Array.isArray(note['harmony:rawContent'])
-      ? inboundRawContent(note['harmony:rawContent'], actorHostname(groupUrl))
+      ? await withKnownCardUsers(inboundRawContent(note['harmony:rawContent'], actorHostname(groupUrl), groupAuthor.kind === 'bot'))
       : [{ type: 'text', text: noteContentText(note.content) }];
     const createdAt = note.published || new Date().toISOString();
     const metadata = { ap_id: note.id, is_remote: true, federated: true, ...remoteAuthorMetadata(groupAuthor) };

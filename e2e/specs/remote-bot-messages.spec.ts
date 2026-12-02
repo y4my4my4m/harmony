@@ -17,7 +17,7 @@ let member: SpecUser
 
 const host = 'bots.example'
 const hostOwner = { id: crypto.randomUUID(), username: `rbh${Date.now().toString(36)}`, displayName: 'Host owner' }
-const remote = { id: crypto.randomUUID(), name: 'Remote Workshop', channel: crypto.randomUUID() }
+const remote = { id: crypto.randomUUID(), name: 'Remote Workshop', channel: crypto.randomUUID(), cards: crypto.randomUUID() }
 const groupUrl = `https://${host}/servers/${remote.id}`
 const hookIcon = `https://${host}/storage/v1/object/public/avatars/deployer.png`
 // 1x1 PNG: the Avatar shows the default picture for an image that fails to load.
@@ -30,11 +30,11 @@ async function must<T extends { error: { message: string } | null }>(what: strin
 }
 
 /** A row as the federation backend stores one of the Group's Notes. */
-function cached(text: string, minutesAgo: number, metadata: Record<string, unknown>, author: Record<string, unknown> = {}) {
+function cached(text: string, minutesAgo: number, metadata: Record<string, unknown>, author: Record<string, unknown> = {}, channel = remote.channel) {
   const id = crypto.randomUUID()
   const at = new Date(Date.now() - minutesAgo * 60_000).toISOString()
   return {
-    id, channel_id: remote.channel, content: [{ type: 'text', text }], created_at: at, updated_at: at,
+    id, channel_id: channel, content: [{ type: 'text', text }] as unknown[], created_at: at, updated_at: at,
     federation_status: 'skipped', ...author,
     metadata: { ap_id: `https://${host}/messages/${id}`, is_remote: true, federated: true, ...metadata },
   }
@@ -51,9 +51,10 @@ test.beforeAll(async () => {
     ap_id: groupUrl, federation_inbox_url: `${groupUrl}/inbox`, federation_domain: host,
   }))
   await admin.from('channels').delete().eq('server_id', remote.id)
-  await must('remote channel', admin.from('channels').insert({
-    id: remote.channel, server_id: remote.id, name: 'general', type: 0, is_remote: true, ap_id: `${groupUrl}/channels/${remote.channel}`,
-  }))
+  await must('remote channels', admin.from('channels').insert([
+    { id: remote.channel, server_id: remote.id, name: 'general', type: 0, is_remote: true, ap_id: `${groupUrl}/channels/${remote.channel}` },
+    { id: remote.cards, server_id: remote.id, name: 'levels', type: 0, is_remote: true, ap_id: `${groupUrl}/channels/${remote.cards}` },
+  ]))
   await must('remote membership', admin.from('user_servers').upsert(
     { server_id: remote.id, user_id: member.id, status: 'accepted', member_instance: 'localhost' },
     { onConflict: 'user_id,server_id' },
@@ -70,6 +71,24 @@ test.beforeAll(async () => {
       bridge_source: 'discord',
     }),
   ]))
+
+  // A leaderboard card as the federation backend stores one (utils/cardParts.ts): from the host's
+  // Group for its bot, reduced, its account mapped to the member's profile here; and the same card
+  // in a member's and in a webhook's message, which a copy never draws.
+  const board = (title: string) => [
+    { type: 'card', eyebrow: 'Levels', title, blocks: [{ kind: 'ranking', items: [{ rank: 1, name: 'member', user: member.id, value: '900 XP' }] }] },
+    { type: 'text', text: `Levels · ${title}\n1. member · 900 XP`, cardFallback: true },
+  ]
+  const ody = { kind: 'bot', id: crypto.randomUUID(), name: 'Ody', avatar_url: null }
+  const rows = [
+    cached('', 3, { remote_author: ody }, {}, remote.cards),
+    cached('', 2, {}, { user_id: hostOwner.id }, remote.cards),
+    cached('', 1, { remote_author: hook }, {}, remote.cards),
+  ]
+  rows[0].content = board('Ody board')
+  rows[1].content = board('Member board')
+  rows[2].content = board('Webhook board')
+  await must('card rows', admin.from('messages').insert(rows))
 })
 
 test.afterAll(async () => {
@@ -111,5 +130,28 @@ test('a copy shows its host\'s bot, webhook and bridged messages under their own
     await header('RT Deployer').locator('.username').click()
     await expect(page.getByText('Profile not found')).toHaveCount(0)
     await expect(page.locator('.profile-modal-content')).toHaveCount(0)
+  })
+})
+
+test('a copy draws its host\'s bot\'s cards, never a member\'s or a webhook\'s', async ({ page }) => {
+  test.setTimeout(150_000)
+  await page.route('**/servers/*/status', (route) => route.fulfill({ json: { federationClosed: false } }))
+  await page.route(`https://${host}/**`, (route) => route.fulfill({ contentType: 'image/png', body: PIXEL }))
+  await signIn(page, member)
+  await openChannel(page, remote.id, remote.cards)
+  const list = messageList(page)
+  await expect(list.getByText('Webhook board')).toBeVisible({ timeout: 30000 })
+
+  await test.step('the bot\'s card draws, its ranking naming the viewer', async () => {
+    const card = list.getByTestId('bot-card')
+    await expect(card).toHaveCount(1)
+    await expect(card).toContainText('Ody board')
+    await expect(card.getByTestId('bot-card-rank-row').first()).toHaveClass(/is-you/)
+    await expect(list.getByText('1. member · 900 XP')).toHaveCount(2)
+  })
+
+  await test.step('a member\'s and a webhook\'s card read as their text', async () => {
+    await expect(list.getByText(/Levels · Member board/)).toBeVisible()
+    await expect(list.getByText(/Levels · Webhook board/)).toBeVisible()
   })
 })

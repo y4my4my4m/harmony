@@ -5,6 +5,7 @@ import { mergeQuestionPoll, questionPollMetadata } from '../utils/polls.js';
 import { isPollVoteNote, preparePoll, receivePollState, receivePollVote, storeInboundPoll } from './messagePolls.js';
 import { actorHostname } from '../utils/mentionParts.js';
 import { inboundRawContent, urlFormEmojis } from '../utils/inboundContent.js';
+import { withKnownCardUsers } from '../utils/cardUsers.js';
 import { withInboundSticker } from '../utils/stickers.js';
 import { actorToProfile, asNoteObject, isPostObjectType, objectLanguage, noteToContent, extractFollowData, extractLikeData, extractAnnounceData, extractDeleteData, extractMediaAttachments, normalizeActor, parseAlsoKnownAs, parseMovedTo, noteQuoteUrl, ownNoteUrl, noteContext, noteAudience } from './converters/fromActivityPub.js';
 import { VoiceActivityHandler } from './VoiceActivityHandler.js';
@@ -4176,7 +4177,7 @@ export class ActivityProcessor {
     const { error } = await supabase.from('messages').insert({
       id: messageId,
       channel_id: channelId,
-      content: await this.channelMessageContent(object, actorUrl),
+      content: await this.channelMessageContent(object, actorUrl, author.kind === 'bot'),
       created_at: notAfterNow(object.published),
       updated_at: object.updated ? notAfterNow(object.updated) : null,
       reply_to: replyTo,
@@ -4649,8 +4650,9 @@ export class ActivityProcessor {
       }
       const author = parseGroupAuthor(object[HARMONY_AUTHOR]);
       const metadata = stored?.metadata && typeof stored.metadata === 'object' ? stored.metadata : {};
+      const kind = author ? author.kind : remoteAuthor?.kind;
       const { error } = await supabase.from('messages').update({
-        content: await this.channelMessageContent(object, actorUrl),
+        content: await this.channelMessageContent(object, actorUrl, kind === 'bot'),
         updated_at: notAfterNow(object.updated),
         ...(author ? { metadata: { ...metadata, ...remoteAuthorMetadata(author) } } : {}),
       }).eq('id', message.id);
@@ -4701,15 +4703,17 @@ export class ActivityProcessor {
   /**
    * Content of a channel message Note as stored here: mention locality re-derived, file
    * paths and polls dropped, mention ids mapped to local profiles, emoji in the URL form.
+   * Card parts are kept only with `botCards`, for the Group's Note of a bot (utils/cardParts.ts),
+   * their accounts mapped to profiles known here.
    */
-  private static async channelMessageContent(object: any, actorUrl: string): Promise<any> {
+  private static async channelMessageContent(object: any, actorUrl: string, botCards = false): Promise<any> {
     let content: any;
     if (object['harmony:rawContent'] && Array.isArray(object['harmony:rawContent'])) {
-      content = inboundRawContent(object['harmony:rawContent'], actorHostname(actorUrl));
+      content = inboundRawContent(object['harmony:rawContent'], actorHostname(actorUrl), botCards);
     } else if (typeof object.content === 'string') {
       content = noteToContent(object);
     } else if (Array.isArray(object.content)) {
-      content = inboundRawContent(object.content, actorHostname(actorUrl));
+      content = inboundRawContent(object.content, actorHostname(actorUrl), botCards);
     } else {
       content = [{ type: 'text', text: String(object.content || '') }];
     }
@@ -4718,6 +4722,7 @@ export class ActivityProcessor {
     if (Array.isArray(content)) {
       const { resolveMentionUserIds } = await import('../utils/mentionResolver.js');
       content = await resolveMentionUserIds(content);
+      if (botCards) content = await withKnownCardUsers(content);
     }
     
     return urlFormEmojis(content, new URL(actorUrl).hostname);

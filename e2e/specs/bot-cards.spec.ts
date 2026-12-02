@@ -2,7 +2,7 @@
 //
 // Covered: each viewer's own row marked; the text part hidden beside a drawn card and stored for
 // text readers; an account in a card opening its profile; the accent following the viewer's theme;
-// the text of a card in a member's own message and in a bot's message of a server on another
+// the text of a card in a member's own message; the card of a bot's message of a server on another
 // instance; GET /servers/{id} answering the owner's id and the member count.
 
 import { test, expect, type Page } from '@playwright/test'
@@ -149,8 +149,9 @@ test('a member\'s own message draws no card', async ({ page }) => {
 })
 
 // A copy stores a bot's message with no profile and no bot, the author in metadata.remote_author
-// (federation-backend/src/activitypub/groupAuthor.ts); the account ids in its card are the host's.
-test('a bot\'s message of a server on another instance shows the card\'s text', async ({ page }) => {
+// (federation-backend/src/activitypub/groupAuthor.ts), its card reduced and its text written by the
+// copy's federation backend (utils/cardParts.ts).
+test('a bot\'s message of a server on another instance draws its card', async ({ page }) => {
   test.setTimeout(60_000)
   const { error } = await admin.from('messages').insert({
     channel_id: server.generalChannelId,
@@ -160,6 +161,6 @@ test('a bot\'s message of a server on another instance shows the card\'s text', 
   expect(error).toBeNull()
   await signIn(page, bob)
   await openChannel(page, server.id, server.generalChannelId)
-  await expect(messageList(page)).toContainText('Remote board · 1. Leon', { timeout: 20000 })
-  await expect(cards(page).filter({ hasText: 'Remote board' })).toHaveCount(0)
+  await expect(cards(page).filter({ hasText: 'Remote board' })).toHaveCount(1, { timeout: 20000 })
+  await expect(messageList(page)).not.toContainText('Remote board · 1. Leon')
 })

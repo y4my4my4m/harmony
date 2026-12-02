@@ -17,6 +17,7 @@ import { withoutPollParts } from '../utils/polls.js';
 import { harmonyPollExtension, type FederatedPoll } from './messagePolls.js';
 import { HARMONY_NS } from './harmonyContext.js';
 import { HARMONY_AUTHOR, wireGroupAuthor, type GroupAuthor } from './groupAuthor.js';
+import { contentWithCardActors } from '../utils/cardUsers.js';
 
 /**
  * The Note id of a stored message: the id another instance sent it under (metadata.ap_id), else
@@ -47,7 +48,8 @@ export async function withParentObjectIds(supabase: any, rows: any[]): Promise<v
 
 /**
  * `message.reply_to_ap_id` and `message.thread_parent_ap_id`, when the caller loaded them, name
- * the reply's and the thread's parent by messageObjectId. `message.poll`, when the caller loaded
+ * the reply's and the thread's parent by messageObjectId. Accounts a card names go out only as
+ * `message.card_actors` maps them (utils/cardUsers.ts withCardActors); unloaded, they are left out. `message.poll`, when the caller loaded
  * it (messagePolls.ts withMessagePolls), goes out as `harmony:poll`; the poll part stays out of
  * harmony:rawContent, whose text part spells the poll out for Harmony before 1.9.3.
  */
@@ -81,9 +83,10 @@ export function channelMessageActivity(
     ...fileAttachmentsToAp(message.content, audience),
   ];
 
-  // Emoji URLs become absolute; attachments carry the audience's capability URLs.
+  // Emoji URLs become absolute; attachments carry the audience's capability URLs; card accounts
+  // are actor URLs (message.card_actors, utils/cardUsers.ts withCardActors).
   const federatedContent = Array.isArray(message.content)
-    ? federateContentParts(withoutPollParts(message.content), audience).map((item: any) => {
+    ? federateContentParts(withoutPollParts(contentWithCardActors(message.content, message.card_actors)), audience).map((item: any) => {
         if (item.type === 'emoji' && item.emoji?.url) {
           let emojiUrl = item.emoji.url;
           if (!emojiUrl.startsWith('http://') && !emojiUrl.startsWith('https://')) {
