@@ -72,7 +72,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { styleRect, type StyleRect } from '@/utils/appZoom'
-import { DOCK_MAX_LONG_PX, dockFocusIndex, dockLayout, type DockBox, type DockItem } from '@/utils/gifDock'
+import { DOCK_MAX_LONG_PX, dockLayout, type DockBox, type DockItem, type DockLayout } from '@/utils/gifDock'
 import type { GifDockState } from '@/composables/useGifDock'
 
 export interface DockMedia {
@@ -213,13 +213,6 @@ const laidOut = computed(() => {
 
 const baseTile = computed(() => laidOut.value.find((e) => e.item.kind === 'gif')?.rect ?? null)
 
-const focusIndex = computed(() => {
-  const s = shown.value
-  if (!s) return -1
-  if (s.focusId) return laidOut.value.findIndex((e) => e.item.id === s.focusId)
-  return s.x === null ? -1 : dockFocusIndex(laidOut.value.map((e) => e.dock), s.x)
-})
-
 const frame = computed(() => {
   const tile = baseTile.value
   const b = boundsRect.value
@@ -230,21 +223,34 @@ const frame = computed(() => {
   return { left: b.left, width: b.width, top, height: Math.max(b.top + b.height, bottom) - top, bottom, maxLong }
 })
 
-const boxes = computed<DockBox[] | null>(() => {
+/** The magnified row: around the pointer, or centred on the keyboard or long-press focus. */
+const layout = computed<DockLayout | null>(() => {
   const s = shown.value
   const f = frame.value
-  const i = focusIndex.value
   const tile = baseTile.value
-  if (!s || !f || !tile || i < 0) return null
-  const focus = laidOut.value[i].rect
-  const x = s.x ?? focus.left + focus.width / 2
-  return dockLayout(laidOut.value.map((e) => e.dock), i, x, {
+  if (!s || !f || !tile) return null
+  let at: { x: number } | { focus: number }
+  if (s.focusId) {
+    const i = laidOut.value.findIndex((e) => e.item.id === s.focusId)
+    if (i < 0) return null
+    at = { focus: i }
+  } else if (s.x !== null) {
+    at = { x: s.x }
+  } else {
+    return null
+  }
+  const result = dockLayout(laidOut.value.map((e) => e.dock), at, {
     base: tile.height,
     maxLong: f.maxLong,
     bounds: { left: f.left + 4, right: f.left + f.width - 4 },
     amount: amount.value,
   })
+  return result.focus < 0 ? null : result
 })
+
+const focusIndex = computed(() => layout.value?.focus ?? -1)
+
+const boxes = computed<DockBox[] | null>(() => layout.value?.boxes ?? null)
 
 const rendered = computed(() => {
   const f = frame.value
@@ -307,6 +313,8 @@ function onFullLoaded(id: string, event: Event) {
   const h = el instanceof HTMLVideoElement ? el.videoHeight : el.naturalHeight
   loadedFor.value = id
   if (w > 0 && h > 0 && Math.abs(w / h - (aspects.get(id) ?? 1)) > 0.01) {
+    // The full rendition's aspect differs from the thumbnail's: the resize eases.
+    markSettling()
     aspects.set(id, w / h)
     aspectVersion.value++
   }
