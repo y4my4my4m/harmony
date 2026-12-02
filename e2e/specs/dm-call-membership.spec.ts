@@ -375,6 +375,9 @@ test('a DM call lists the members the database recorded: a presence claim adds n
 
     await test.step('Bob closes his tab: his page leaves on its way out, with no sweep', async () => {
       const since = await sql('SELECT now()::timestamp::text')
+      // A page.route holds every request of the page; one held while the page unloads is
+      // cancelled (10 of 30 keepalive POSTs lost, Chromium 2026-12-02). Browsers have no routes.
+      await b.unrouteAll({ behavior: 'wait' })
       await b.goto('about:blank')
       await expect.poll(members, { timeout: 5_000 }).toBe(alice.id)
       expect(await announced(bob, since)).toBe('left/left')

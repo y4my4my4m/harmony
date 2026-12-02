@@ -75,9 +75,13 @@ async function latestMentions(): Promise<Array<Record<string, unknown>>> {
 test('a mention typed with the host serving a split-domain account opens that account', async ({ page }) => {
   test.setTimeout(180_000)
   const lookups: string[] = []
+  // The open profile card re-reads a remote account's totals by the account's own handle
+  // (refreshRemoteProfile); only lookups that resolve the mention are recorded.
+  const cardRefresh = `${remote.username}@${accountDomain}`
   page.on('request', (request) => {
     if (!request.url().includes('/api/federation/lookup-user')) return
-    lookups.push(String(JSON.parse(request.postData() ?? '{}').handle ?? ''))
+    const handle = String(JSON.parse(request.postData() ?? '{}').handle ?? '')
+    if (handle !== cardRefresh) lookups.push(handle)
   })
   await backend.route(page)
   await signIn(page, owner)
