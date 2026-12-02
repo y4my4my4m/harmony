@@ -102,16 +102,18 @@ async function pointAt(page: Page, i: number, dx = 0) {
   await page.mouse.move(b.x + b.width / 2 + dx, b.y + b.height / 2, { steps: 4 })
 }
 
-/** The result in focus is `i`, at full size with its aspect, on the strip's bottom edge. */
+/** The result in focus is `i`, at full size with its aspect (the 320x180 box), on the strip's bottom edge. */
 async function expectFocus(page: Page, i: number) {
   await expect(focusTile(page)).toHaveAttribute('data-dock-tile', `g${i}`)
   // Settled: the transition to full size has run.
-  await expect.poll(async () => (await focusTile(page).boundingBox())!.height, { timeout: 3000 }).toBeGreaterThan(150)
+  await expect.poll(async () => (await focusTile(page).boundingBox())!.height, { timeout: 3000 }).toBeGreaterThan(170)
   await page.waitForTimeout(200)
   const b = (await focusTile(page).boundingBox())!
   const [w, h] = size(i)
   expect(b.width / b.height).toBeCloseTo(w / h, 1)
-  expect(Math.max(b.width, b.height)).toBeGreaterThan(260)
+  // Up to 16:9 every result reaches the box height.
+  expect(b.height).toBeGreaterThan(175)
+  expect(b.height).toBeLessThan(181)
   const tile = (await stripTiles(page).nth(i).boundingBox())!
   expect(Math.abs(b.y + b.height - (tile.y + tile.height))).toBeLessThan(1.5)
   return b

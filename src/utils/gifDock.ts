@@ -23,10 +23,13 @@ export interface DockBox {
 export interface DockOptions {
   /** Height of an unmagnified tile. */
   base: number
-  /** Long side of a result at full magnification. */
-  maxLong: number
-  /** The results area. A strip end inside it stays put; the magnified row is pulled back into it. */
-  bounds: { left: number; right: number }
+  /** Box every result fits at full magnification, with its own aspect. */
+  full: { width: number; height: number }
+  /**
+   * Where the magnified row may be seen: the results area, widened on a side where the strip ends
+   * in view. The row is drawn clipped to it; the result under the pointer is kept inside it.
+   */
+  room: { left: number; right: number }
   /** 0 is the strip as laid out, 1 full magnification; values between animate the change. */
   amount?: number
 }
@@ -37,8 +40,13 @@ export interface DockLayout {
   focus: number
 }
 
-/** Long side a result grows to: about three unmagnified tiles. */
-export const DOCK_MAX_LONG_PX = 280
+/**
+ * Box every result fits at full magnification. One box for all, 16:9: results up to 16:9 wide
+ * reach its height, so in the bottom-aligned row the tallest is the one grown most, the one
+ * under the pointer. A box per result's long side let a tall neighbour three quarters grown
+ * (232px) stand over a wide result at full size (158px).
+ */
+export const DOCK_FULL_PX = { width: 320, height: 180 }
 /** Half-width of the full-growth plateau of the magnification profile, tile pitches. */
 export const DOCK_PLATEAU = 0.5
 /**
@@ -47,13 +55,13 @@ export const DOCK_PLATEAU = 0.5
  * neighbours by a quarter; one on the boundary between two grows both by three quarters.
  */
 export const DOCK_FALLOFF = 0.5
-/** The pointer stays at least this far inside the big region when the row is moved. */
+/** The pointer stays at least this far inside its result when the row is moved. */
 const PIN_MARGIN_PX = 12
 
-/** Largest box of `aspect` with long side `long`. */
-export function fitLong(aspect: number, long: number): { width: number; height: number } {
+/** Largest box of `aspect` inside `box`. */
+export function fitBox(aspect: number, box: { width: number; height: number }): { width: number; height: number } {
   const a = Number.isFinite(aspect) && aspect > 0 ? aspect : 1
-  return a >= 1 ? { width: long, height: long / a } : { width: long * a, height: long }
+  return a >= box.width / box.height ? { width: box.width, height: box.width / a } : { width: box.height * a, height: box.height }
 }
 
 /** Index of the magnifiable item under `x` (half a gap either side counts), else the nearest one; -1 when none. */
@@ -128,40 +136,37 @@ function rowAt(items: DockItem[], centre: number, pitch: number, amount: number,
   })
   const sizes = items.map((it, i) => {
     if (!it.magnify) return { width: it.width, height: options.base }
-    const full = fitLong(it.aspect, options.maxLong)
+    const full = fitBox(it.aspect, options.full)
     return { width: lerp(it.width, full.width, growth[i]), height: lerp(options.base, full.height, growth[i]) }
   })
   const rel = new Array<number>(items.length)
   rel[0] = 0
-  for (let i = 1; i < items.length; i++) rel[i] = rel[i - 1] + sizes[i - 1].width + gapAfter(items, i - 1)
+  for (let i = 1; i < items.length; i++) rel[i] = rel[i - 1] + sizes[i - 1].width + gapBetween(items, i - 1)
   return { sizes, growth, rel }
 }
 
-const gapAfter = (items: DockItem[], i: number) =>
-  i < items.length - 1 ? Math.max(0, items[i + 1].left - (items[i].left + items[i].width)) : 0
-const gapBefore = (items: DockItem[], i: number) => (i > 0 ? gapAfter(items, i - 1) : 0)
-/** 0 at a neighbour's growth when the pointer is on the anchor's centre, 1 at its growth on their shared boundary. */
-const reach = (growth: number) => {
-  const t = clamp01((growth - 0.25) / 0.5)
-  return t * t * (3 - 2 * t)
-}
-
+/** Gap between items `i` and `i + 1`; 0 past the strip's ends. */
+const gapBetween = (items: DockItem[], i: number) =>
+  i >= 0 && i < items.length - 1 ? Math.max(0, items[i + 1].left - (items[i].left + items[i].width)) : 0
+/**
+ * Gaps either side of item `i`, for its cell. An end item takes its one neighbour's gap on its
+ * outer side too: cells of one width give a profile centred on a boundary the same mean on both
+ * sides, so the result under the pointer is never grown less than its neighbour.
+ */
+const gapAfter = (items: DockItem[], i: number) => (i < items.length - 1 ? gapBetween(items, i) : gapBetween(items, i - 1))
+const gapBefore = (items: DockItem[], i: number) => (i > 0 ? gapBetween(items, i - 1) : gapBetween(items, i))
 /**
  * Boxes of the magnified strip, item for item: around `x`, or on the centre of item `focus`
  * (keyboard, long-press). With both, the row is laid out around `x` and `focus` is the focus.
  *
- * The profile is centred on the pointer. The anchor, the item whose cell holds the pointer
- * (dockFocusIndex), keeps the pointer at the same fraction of its magnified cell as of its
- * unmagnified one, a cell being the tile plus half of each gap; the rest follow with their
- * original gaps. Two neighbouring cells meet at the same point on either side of their
- * boundary, so the row does not jump when the anchor changes.
- *
- * A strip end in view stays inside the area, and a magnified result stays inside it: the row
- * moves as far as the pointer stays inside the big region around it, which is the anchor
- * plus a part of each neighbour that grows from none, with the pointer on the anchor's
- * centre, to the whole neighbour, on their shared boundary. The region's edges are
- * continuous in the pointer, so the move is too. The focus is the box under the pointer.
- * At amount 0 every box is the unmagnified one.
+ * The profile is centred on the pointer, so the result under it is the one grown most. The
+ * anchor, the item whose cell holds the pointer (dockFocusIndex), keeps the pointer at the
+ * same fraction of its magnified cell as of its unmagnified one, a cell being the tile plus
+ * half of each gap; the rest follow with their original gaps. Two neighbouring cells meet at
+ * the same point on either side of their boundary, so the row does not jump when the anchor
+ * changes. The row spreads both ways from the pointer and moves under it only to keep the
+ * anchor inside `room`, and no further than keeps the pointer on the anchor. A held focus is
+ * kept inside `room` whole. At amount 0 every box is the unmagnified one.
  */
 export function dockLayout(items: DockItem[], at: { x: number; focus?: number } | { focus: number }, options: DockOptions): DockLayout {
   const unmagnified = { boxes: items.map((it) => ({ left: it.left, width: it.width, height: options.base })), focus: -1 }
@@ -169,11 +174,11 @@ export function dockLayout(items: DockItem[], at: { x: number; focus?: number } 
   const amount = clamp01(options.amount ?? 1)
   const first = items.findIndex((it) => it.magnify)
   const pitch = Math.max(1, items[first].width + gapAfter(items, first))
-  const last = items.length - 1
 
   let x: number
   let anchor: number
-  if ('x' in at) {
+  const pointer = 'x' in at
+  if (pointer) {
     x = at.x
     anchor = dockFocusIndex(items, x)
   } else {
@@ -191,29 +196,20 @@ export function dockLayout(items: DockItem[], at: { x: number; focus?: number } 
   const t = clamp01((x - (items[anchor].left - before)) / cellWidth)
   const anchorLeft = x - t * (row.sizes[anchor].width + before + after) + before
   const lefts = row.rel.map((r) => anchorLeft - row.rel[anchor] + r)
-  const right = (i: number) => lefts[i] + row.sizes[i].width
 
-  const prev = anchor > 0 && items[anchor - 1].magnify ? anchor - 1 : -1
-  const next = anchor < last && items[anchor + 1].magnify ? anchor + 1 : -1
-  const softLeft = lefts[anchor] - (prev >= 0 ? (lefts[anchor] - lefts[prev]) * reach(row.growth[prev]) : 0)
-  const softRight = right(anchor) + (next >= 0 ? (right(next) - right(anchor)) * reach(row.growth[next]) : 0)
-  // A pointer nearer an area edge than the margin keeps what room it has.
-  const marginLeft = Math.min(PIN_MARGIN_PX, Math.max(0, x - options.bounds.left))
-  const marginRight = Math.min(PIN_MARGIN_PX, Math.max(0, options.bounds.right - x))
-  const roomLeft = Math.max(0, x - softLeft - marginLeft)
-  const roomRight = Math.max(0, softRight - x - marginRight)
-
-  const start = items[0].left
-  const startVisible = start >= options.bounds.left - 0.5
-  const endVisible = items[last].left + items[last].width <= options.bounds.right + 0.5
-  // Rightward move a strip start in view, or the region poking out on the left, asks for;
-  // leftward on the right. Neither pushes the region out of the area on the other side, so
-  // when both ends ask the region stays inside.
-  const pushRight = startVisible ? start - lefts[0] : options.bounds.left - softLeft
-  const pushLeft = endVisible ? right(last) - options.bounds.right : softRight - options.bounds.right
-  const shift =
-    Math.min(Math.max(0, pushRight), roomLeft, Math.max(0, options.bounds.right - softRight)) -
-    Math.min(Math.max(0, pushLeft), roomRight, Math.max(0, softLeft - options.bounds.left))
+  // Into `room`: a held focus whole; under a pointer, as far as the pointer stays on the anchor.
+  const kept = 'focus' in at && at.focus !== undefined ? at.focus : anchor
+  const keptLeft = lefts[kept]
+  const keptRight = keptLeft + row.sizes[kept].width
+  let shift = Math.max(0, options.room.left - keptLeft) - Math.max(0, keptRight - options.room.right)
+  if (pointer && kept === anchor) {
+    // A move only as far as the pointer stays on the anchor, and never out of `room` on the other side.
+    // A pointer nearer the room's edge than the margin keeps what room it has.
+    const marginLeft = Math.min(PIN_MARGIN_PX, Math.max(0, x - options.room.left))
+    const marginRight = Math.min(PIN_MARGIN_PX, Math.max(0, options.room.right - x))
+    if (shift > 0) shift = Math.min(shift, Math.max(0, x - keptLeft - marginLeft), Math.max(0, options.room.right - keptRight))
+    else if (shift < 0) shift = Math.max(shift, -Math.max(0, keptRight - x - marginRight), -Math.max(0, keptLeft - options.room.left))
+  }
 
   const boxes = items.map((_, i) => ({ left: lefts[i] + shift, width: row.sizes[i].width, height: row.sizes[i].height }))
   let focus = at.focus ?? -1

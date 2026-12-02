@@ -103,7 +103,7 @@ describe('InlineGifDock and the ad', () => {
     const [moved] = shifts()!.at(-1)!
     expect(Object.keys(moved)).toEqual(['ad:0'])
     // The focus to its right grows leftwards; the ad keeps its gap to it.
-    expect(moved['ad:0']).toBeLessThan(-50)
+    expect(moved['ad:0']).toBeLessThan(-40)
     const focus = document.querySelector('[data-dock-tile="g1"]') as HTMLElement
     const frameLeft = parseFloat((document.querySelector('[data-testid="gif-dock"]') as HTMLElement).style.left)
     expect(2 + moved['ad:0'] + 200 + 4).toBeCloseTo(frameLeft + parseFloat(focus.style.left), 3)

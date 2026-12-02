@@ -1,17 +1,25 @@
 import { describe, expect, it } from 'vitest'
-import { dockFocusIndex, dockGrowth, dockLayout, fitLong, type DockBox, type DockItem } from '../gifDock'
+import { dockFocusIndex, dockGrowth, dockLayout, fitBox, type DockBox, type DockItem } from '../gifDock'
 
 // The /gif strip: 88px tiles 4px apart from x = 0, inside a 648px results area.
 const strip = (n: number, aspect = 16 / 9): DockItem[] =>
   Array.from({ length: n }, (_, i) => ({ left: i * 92, width: 88, aspect, magnify: true }))
-const options = { base: 88, maxLong: 280, bounds: { left: 0, right: 648 } }
+const options = { base: 88, full: { width: 320, height: 180 }, room: { left: 0, right: 648 } }
+// Room past every strip below: nothing clamps the row.
+const open = { ...options, room: { left: -5000, right: 5000 } }
+// Width and height a 16:9 result adds at full size.
+const GROW_W = 320 - 88
+const GROW_H = 180 - 88
 const centre = (i: number) => i * 92 + 44
 
-describe('fitLong', () => {
-  it('puts the long side at the given length, aspect kept', () => {
-    expect(fitLong(16 / 9, 280)).toEqual({ width: 280, height: 157.5 })
-    expect(fitLong(3 / 4, 280)).toEqual({ width: 210, height: 280 })
-    expect(fitLong(NaN, 100)).toEqual({ width: 100, height: 100 })
+describe('fitBox', () => {
+  it('fits the aspect inside the box: up to 16:9 by its height, wider by its width', () => {
+    const box = { width: 320, height: 180 }
+    expect(fitBox(16 / 9, box)).toEqual({ width: 320, height: 180 })
+    expect(fitBox(3 / 4, box)).toEqual({ width: 135, height: 180 })
+    expect(fitBox(1, box)).toEqual({ width: 180, height: 180 })
+    expect(fitBox(2, box)).toEqual({ width: 320, height: 160 })
+    expect(fitBox(NaN, { width: 100, height: 100 })).toEqual({ width: 100, height: 100 })
   })
 })
 
@@ -74,35 +82,42 @@ describe('dockLayout', () => {
       if (x < 14 || x > 634) return
       const { boxes, focus } = dockLayout(items, { x }, options)
       expect(focus).toBe(i)
-      expect(boxes[i].width).toBeCloseTo(280, 3)
-      expect(boxes[i].height).toBeCloseTo(157.5, 3)
+      expect(boxes[i].width).toBeCloseTo(320, 3)
+      expect(boxes[i].height).toBeCloseTo(180, 3)
       expect(x).toBeGreaterThanOrEqual(boxes[i].left + 11.5)
       expect(x).toBeLessThanOrEqual(boxes[i].left + boxes[i].width - 11.5)
     })
   })
 
-  it.each(cases)('keeps a box at least a third grown under the pointer anywhere (%s)', (_, items) => {
-    for (let x = 14; x <= 634; x += 3) {
-      const { boxes, focus } = dockLayout(items, { x }, options)
-      expect(under(boxes, x)).toBe(focus)
-      expect(boxes[focus].width).toBeGreaterThanOrEqual(88 + 192 / 3)
-      expect(boxes[focus].height).toBeCloseTo(88 + ((boxes[focus].width - 88) / 192) * (157.5 - 88), 6)
+  // Wide, tall, square and 4:3 results side by side.
+  const mixed = (n: number) => strip(n).map((it, i) => ({ ...it, aspect: [16 / 9, 3 / 4, 1, 4 / 3][i % 4] }))
+  it.each([
+    ['start in view', mixed(16)],
+    ['both ends in view', mixed(7)],
+    ['end in view', shifted(mixed(16), -824)],
+    ['scrolled to the middle', shifted(mixed(24), -700)],
+  ] as [string, DockItem[]][])('draws the result under the pointer as the tallest, whatever their shapes (%s)', (_, items) => {
+    for (const room of [options, open]) {
+      for (let x = 14; x <= 634; x += 1) {
+        const { boxes, focus } = dockLayout(items, { x }, room)
+        expect(under(boxes, x)).toBe(focus)
+        expect(boxes[focus].height).toBeGreaterThanOrEqual(Math.max(...boxes.map((b) => b.height)) - 0.01)
+      }
     }
   })
 
-  // Measured slope at most 10.5px of size or position per px of pointer (both ends in view;
-  // 7.5 otherwise), the same at 0.1px steps: continuous everywhere, the change of result under
-  // the pointer included.
+  // Spread both ways from the pointer, nothing clamped: continuous everywhere, the change of
+  // result under the pointer included. Measured at most 3.3px of size or position per px.
   it.each(cases)('moves no box by more than a few px for a 1px pointer move (%s)', (_, items) => {
     for (const step of [1, 0.1]) {
       let previous: DockBox[] | null = null
       for (let x = 0; x <= 648; x += step) {
-        const { boxes } = dockLayout(items, { x }, options)
+        const { boxes } = dockLayout(items, { x }, open)
         if (previous) {
           boxes.forEach((b, i) => {
-            expect(Math.abs(b.width - previous![i].width)).toBeLessThan(11 * step)
-            expect(Math.abs(b.height - previous![i].height)).toBeLessThan(11 * step)
-            expect(Math.abs(b.left - previous![i].left)).toBeLessThan(11 * step)
+            expect(Math.abs(b.width - previous![i].width)).toBeLessThan(4 * step)
+            expect(Math.abs(b.height - previous![i].height)).toBeLessThan(4 * step)
+            expect(Math.abs(b.left - previous![i].left)).toBeLessThan(4 * step)
           })
         }
         previous = boxes
@@ -112,8 +127,8 @@ describe('dockLayout', () => {
 
   it('grows neighbours by distance and leaves far tiles alone', () => {
     const { boxes } = dockLayout(strip(9), { focus: 4 }, options)
-    expect(boxes[4].width).toBe(280)
-    expect(boxes[3].width).toBeCloseTo(88 + 0.25 * 192, 6)
+    expect(boxes[4].width).toBe(320)
+    expect(boxes[3].width).toBeCloseTo(88 + 0.25 * GROW_W, 6)
     expect(boxes[5].width).toBeCloseTo(boxes[3].width, 6)
     expect(boxes[2].width).toBe(88)
     expect(boxes[6].height).toBe(88)
@@ -128,34 +143,34 @@ describe('dockLayout', () => {
     }
   })
 
-  it('keeps a strip start that is in view in place under a pointer on its first result', () => {
-    for (let x = 0; x <= 80; x += 4) expect(dockLayout(strip(16), { x }, options).boxes[0].left).toBeCloseTo(0, 6)
+  it('keeps the pointer at the same fraction of its result\'s cell, the row spreading both ways', () => {
+    const x = 5 * 92 + 22
+    const { boxes } = dockLayout(strip(16), { x }, open)
+    // Unmagnified cell 458-550: the pointer is 24/92 into it.
+    expect(boxes[5].left - 2).toBeCloseTo(x - (24 / 92) * (boxes[5].width + 4), 6)
+    expect(boxes[0].left).toBeLessThan(0)
   })
 
-  it('pulls the row back towards a strip start in view, the pointer still on its result', () => {
-    const x = centre(1)
-    const { boxes } = dockLayout(strip(16), { x }, options)
-    expect(boxes[0].left).toBeGreaterThan(-20)
-    expect(boxes[1].left).toBeCloseTo(x - 12, 0)
-  })
-
-  it('pulls a short strip that fits back towards its start, the pointer still on its result', () => {
-    const x = centre(1)
-    const { boxes } = dockLayout(strip(3), { x }, options)
-    // Anchored at the pointer alone the first tile would start at x - 140 - 4 - its width (-144).
-    expect(boxes[0].left).toBeGreaterThan(-20)
-    expect(boxes[1].left).toBeCloseTo(x - 12, 0)
-  })
-
-  it('keeps the results of a strip end in view inside the area', () => {
-    for (const items of [strip(7), shifted(strip(16), -824)]) {
-      const lastIndex = items.length - 1
-      const x = items[lastIndex].left + items[lastIndex].width / 2
-      const { boxes, focus } = dockLayout(items, { x }, options)
-      expect(focus).toBe(lastIndex)
-      expect(boxes[lastIndex].left + boxes[lastIndex].width).toBeLessThanOrEqual(648 + 0.01)
-      expect(boxes[lastIndex].width).toBeCloseTo(280, 3)
+  it('moves the row only to keep the result under the pointer inside the room, the pointer still on it', () => {
+    for (const x of [4, 20, centre(0), 80]) {
+      const { boxes, focus } = dockLayout(strip(16), { x }, options)
+      expect(focus).toBe(0)
+      expect(boxes[0].left).toBeGreaterThanOrEqual(-0.01)
+      expect(x).toBeGreaterThanOrEqual(boxes[0].left + Math.min(12, x) - 0.01)
     }
+    const end = shifted(strip(16), -824)
+    const x = end[15].left + 44
+    const { boxes } = dockLayout(end, { x }, options)
+    expect(boxes[15].left + boxes[15].width).toBeLessThanOrEqual(648.01)
+    expect(boxes[15].width).toBeCloseTo(320, 3)
+  })
+
+  it('keeps a held focus inside the room whole', () => {
+    const { boxes } = dockLayout(strip(16), { focus: 0 }, options)
+    expect(boxes[0].left).toBeGreaterThanOrEqual(-0.01)
+    expect(boxes[0].width).toBe(320)
+    const end = dockLayout(shifted(strip(16), -824), { focus: 15 }, options)
+    expect(end.boxes[15].left + end.boxes[15].width).toBeLessThanOrEqual(648.01)
   })
 
   it('moves fixed slots without resizing them', () => {
@@ -174,9 +189,9 @@ describe('dockLayout', () => {
     }
   })
 
-  it('sizes a tall result by its height', () => {
+  it('sizes a tall result by the box height', () => {
     const { boxes } = dockLayout(strip(5, 3 / 4), { focus: 2 }, options)
-    expect(boxes[2].width).toBe(210)
-    expect(boxes[2].height).toBe(280)
+    expect(boxes[2].width).toBe(135)
+    expect(boxes[2].height).toBe(180)
   })
 })
