@@ -120,8 +120,12 @@ cp "$tools/sharun-x86_64" "$appdir/sharun"
 cp "$tools/fix-namespaces.hook" "$tools/vulkan-check.hook" "$tools/fix-gnome-csd.hook" "$appdir/bin/"
 cc -shared -fPIC -O2 "$tools/anylinux.c" -o "$appdir/lib/anylinux.so"
 
-# NSS loads these with dlopen; the strace pass does not always see them.
-nss_dir=$(dirname "$(find /usr/lib /usr/lib64 -name libsoftokn3.so -print -quit)")
+# NSS loads these with dlopen; the strace pass does not always see them. The host's NSS, from
+# the linker cache: a private copy elsewhere (/usr/lib/firefox on GitHub's ubuntu-24.04 image
+# since 2026-12) needs NSS symbols the host's libnssutil3 lacks, and quick-sharun aborts on it.
+nss_lib=$(ldconfig -p | awk '$1 == "libsoftokn3.so" && /x86-64/ { print $NF; exit }')
+[ -n "$nss_lib" ] || { echo "libsoftokn3.so is not in the linker cache" >&2; exit 1; }
+nss_dir=$(dirname "$(realpath "$nss_lib")")
 set --
 find "$appdir/bin" -type f >"$work/files"
 while IFS= read -r f; do

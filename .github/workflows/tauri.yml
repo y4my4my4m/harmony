@@ -16,6 +16,7 @@ on:
       - src-tauri/gen/android/**/*.gradle.kts
       - src-tauri/gen/android/gradle/wrapper/gradle-wrapper.properties
       - src-tauri/linux/package.sh
+      - src-tauri/linux/smoke-test.sh
       - .github/workflows/tauri.yml
   workflow_dispatch:
     inputs:
