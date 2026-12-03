@@ -109,7 +109,8 @@ function rpcCallSites(): RpcCallSite[] {
       const line = source.slice(0, m.index).split('\n').length
       sites.push({
         fn: m[1],
-        args: [...(m[2] ?? '').matchAll(/([A-Za-z_][A-Za-z0-9_]*)\s*:/g)].map((a) => a[1]),
+        // A key opens a literal or follows a comma; `? a : b` in a value is not a key.
+        args: [...`,${m[2] ?? ''}`.matchAll(/[,{]\s*([A-Za-z_][A-Za-z0-9_]*)\s*:/g)].map((a) => a[1]),
         where: `${path.relative(REPO_ROOT, file)}:${line}`,
       })
     }
