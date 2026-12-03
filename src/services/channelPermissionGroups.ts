@@ -1,5 +1,4 @@
 import { Permission } from '@/services/RoleService'
-import { FORUM_CHANNEL_TYPE } from '@/utils/forumChannel'
 
 // Permissions are grouped Discord-style rather than as one flat toggle list.
 // Only permissions the server resolves per channel are offered. Server-scoped
@@ -7,7 +6,7 @@ import { FORUM_CHANNEL_TYPE } from '@/utils/forumChannel'
 // moderation bits, and CREATE_INVITE (an invite names no channel).
 // CREATE_PRIVATE_THREADS grants nothing and is absent. MANAGE_ROLES here is
 // Discord's Manage Permissions: the channel's overrides. MANAGE_WEBHOOKS
-// applies to text channels alone. Editing another user's messages is
+// applies to text and forum channels. Editing another user's messages is
 // owner/admin-only and lives outside the channel-override surface.
 // Group names are channel.edit.groups.<id>; labels and descriptions
 // channel.edit.perms.<KEY>.{label,description}.
@@ -51,7 +50,7 @@ const SHARED_GROUPS: PermissionGroup[] = [
   },
 ]
 
-// Webhooks post to text channels (assert_webhook_channel).
+// Webhooks post to text and forum channels (assert_webhook_channel).
 const TEXT_ONLY: ReadonlySet<Permission> = new Set([Permission.MANAGE_WEBHOOKS])
 
 const VOICE_GROUP: PermissionGroup = {
@@ -73,14 +72,9 @@ const VOICE_CHANNEL_GROUPS: PermissionGroup[] = [
   VOICE_GROUP,
 ]
 
-// A forum takes no webhook (assert_webhook_channel).
-const FORUM_CHANNEL_GROUPS: PermissionGroup[] =
-  SHARED_GROUPS.map(g => ({ ...g, permissions: g.permissions.filter(p => !TEXT_ONLY.has(p.key)) }))
-
 /** The groups a channel of `type` (0 text, 1 voice, 15 forum) offers. */
 export function channelPermissionGroups(type: number | undefined): PermissionGroup[] {
   if (type === 1) return VOICE_CHANNEL_GROUPS
-  if (type === FORUM_CHANNEL_TYPE) return FORUM_CHANNEL_GROUPS
   return SHARED_GROUPS
 }
 

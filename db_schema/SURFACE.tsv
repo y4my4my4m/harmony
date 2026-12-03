@@ -150,7 +150,7 @@ bot_command_options	p_defs jsonb, p_path text[], p_values jsonb, p_server_id uui
 bot_command_upsert	p_bot_id uuid, p_command jsonb	jsonb	definer	public, pg_temp	service_role	client
 bot_command_upsert_row	p_bot_id uuid, p_command jsonb, OUT o_created boolean, OUT o_id uuid	record	definer	public, pg_temp		unreferenced
 bot_commands_replace	p_bot_id uuid, p_commands jsonb	jsonb	definer	public, pg_temp	service_role	client
-bot_create_thread	p_bot_id uuid, p_channel_id uuid, p_name text, p_parent_message_id uuid, p_discord_thread_id text, p_discord_user jsonb, p_created_at timestamp with time zone, p_starter_discord_user_id text	uuid	definer	public, pg_temp	service_role	client
+bot_create_thread	p_bot_id uuid, p_channel_id uuid, p_name text, p_parent_message_id uuid, p_discord_thread_id text, p_discord_user jsonb, p_created_at timestamp with time zone, p_starter_discord_user_id text, p_applied_tags uuid[]	uuid	definer	public, pg_temp	service_role	client
 bot_flag_permission	p_flag text	text	invoker	public, pg_temp	authenticated+service_role	unreferenced
 bot_install_mask	p_install jsonb	bigint	invoker	public, pg_temp		unreferenced
 bot_interaction_ack	p_bot_id uuid, p_id uuid, p_defer boolean, p_ephemeral boolean, p_reply jsonb	jsonb	definer	public, pg_temp	service_role	client
@@ -570,7 +570,7 @@ enqueue_outgoing_webhook_event	p_event text, p_server_id uuid, p_channel_id uuid
 ensure_realtime_partitions		integer	definer	pg_catalog, pg_temp		unreferenced
 erase_account	p_auth_id uuid	void	definer	pg_catalog, public, pg_temp		unreferenced
 evict_copy_emojis	p_server_id uuid, p_keep integer	integer	definer	public, pg_temp	service_role	client
-execute_channel_webhook	p_webhook_id uuid, p_token_hash text, p_content text, p_username text, p_avatar_url text, p_suppress_embeds boolean	jsonb	definer	public, pg_temp	service_role	client
+execute_channel_webhook	p_webhook_id uuid, p_token_hash text, p_content text, p_username text, p_avatar_url text, p_suppress_embeds boolean, p_thread_id uuid, p_thread_name text, p_applied_tags uuid[]	jsonb	definer	public, pg_temp	service_role	client
 existing_sticker_ids	p_ids uuid[]	TABLE(id uuid, url text)	definer	public, pg_temp	anon+authenticated+service_role	client
 export_my_messages	p_export_id uuid, p_after_created_at timestamp with time zone, p_after_id uuid, p_limit integer	jsonb	definer	pg_catalog, public, pg_temp	authenticated+service_role	client
 export_server_template	p_server_id uuid	jsonb	definer	public, pg_temp	authenticated+service_role	client

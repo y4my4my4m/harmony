@@ -515,6 +515,21 @@ describe('POST /channels/:id/messages file parts', () => {
     expect(res.body.error).toMatch(new RegExp(`^${code}`))
   })
 
+  it('answers a message outside a forum post with FORUM_POST_REQUIRED', async () => {
+    routeTables({
+      ...STICKER_FIXTURES,
+      messages: { data: null, error: { code: '42501', message: 'a forum takes messages in its posts' } },
+    })
+    routeRpc({})
+
+    const res = await supertest(makeApp())
+      .post(`/api/v1/channels/${CHANNEL_ID}/messages`)
+      .send({ content: 'hello' })
+
+    expect(res.status).toBe(400)
+    expect(res.body.code).toBe('FORUM_POST_REQUIRED')
+  })
+
   it('maps STICKER_UNKNOWN on edit to 422 STICKER_REFUSED', async () => {
     routeTables({ ...STICKER_FIXTURES, messages: { data: null, error: null } })
     const route = mocks.from.getMockImplementation()!

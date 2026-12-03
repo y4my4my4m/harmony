@@ -27,6 +27,7 @@
         </span>
         <span v-if="layout === 'list'" class="forum-post-preview">
           <span v-if="post.created_by" class="forum-post-author"><DisplayName :user-id="post.created_by" colored :server-id="serverId" /></span>
+          <span v-else-if="automatedAuthor" class="forum-post-author"><DisplayName :fallback="automatedAuthor" /></span>
           <span v-if="starterDeleted" class="forum-post-muted">{{ t('forum.post.starterDeleted') }}</span>
           <span v-else-if="starterSealed" class="forum-post-muted">{{ t('forum.post.starterEncrypted') }}</span>
           <PreviewRuns v-else :runs="previewShort" />
@@ -70,6 +71,7 @@ import DisplayName from '@/components/DisplayName.vue'
 import ForumEmoji from '@/components/forum/ForumEmoji.vue'
 import ForumTagChip from '@/components/forum/ForumTagChip.vue'
 import { useForumStore } from '@/stores/useForum'
+import { bridgedAuthorName, getBridgedAuthor } from '@/utils/messageAuthor'
 import { extractFileParts } from '@/utils/messageContentUtils'
 import { cutRuns, messagePreviewRuns } from '@/utils/previewRuns'
 import { mediaPartSource } from '@/services/privateMedia'
@@ -97,6 +99,17 @@ const tags = computed(() =>
   props.post.applied_tags
     .map((id) => forumStore.tagById(props.post.channel_id, id))
     .filter((tag): tag is NonNullable<typeof tag> => !!tag))
+
+// A bot's or webhook's post has no author profile; its first message names the sender.
+const automatedAuthor = computed(() => {
+  const starter = props.post.starter as (ForumPost['starter'] & { bot?: { display_name?: string } | null }) | null
+  if (props.post.created_by || !starter) return ''
+  const webhook = (starter.metadata as { webhook?: { name?: unknown } } | undefined)?.webhook?.name
+  if (typeof webhook === 'string' && webhook) return webhook
+  const bridged = getBridgedAuthor(starter)
+  if (bridged) return bridgedAuthorName(bridged)
+  return starter.bot?.display_name ?? ''
+})
 
 const starterDeleted = computed(() => !!(props.post.starter as { is_deleted?: boolean } | null)?.is_deleted)
 const starterSealed = computed(() => !!props.post.starter?.encrypted && !props.post.starter?.decrypted)

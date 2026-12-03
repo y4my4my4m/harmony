@@ -284,6 +284,7 @@ Returns `201` with the [message object](#message-object). The instance then fetc
 |---|---|---|
 | `400` | `Cannot send an empty message` | No part is left after the checks above. |
 | `400` | `thread_id is not a thread of this channel` | |
+| `400` | `A forum takes messages in its posts: send with thread_id` | `code` is `FORUM_POST_REQUIRED`. A message to a forum without `thread_id`. |
 | `400` | `reply_to names a message in another channel` | `code` is `REPLY_OUT_OF_SCOPE`. |
 | `409` | `That Discord message id is taken in this channel` | `code` is `DISCORD_MESSAGE_ID_TAKEN`: another bot's message holds `metadata.discord_message_id`. Final; do not retry. |
 | `403` | `Thread is locked` | |
@@ -462,6 +463,7 @@ A thread's messages carry the parent channel's `channel_id` and the thread's `th
 | `archived` | boolean | |
 | `locked` | boolean | A locked thread refuses new messages from bots. |
 | `created_at` | ISO 8601 | |
+| `applied_tags` | UUID[] | A forum post's tags, as IDs of the forum's tags; empty outside a forum. |
 | `discord_thread_id` | string or `null` | The Discord thread the calling bot's bridge on that server paired with this thread. |
 
 ### Create thread
@@ -476,6 +478,9 @@ A thread's messages carry the parent channel's `channel_id` and the thread's `th
 | `discord_user` | object | With `discord_thread_id`: the Discord member who started the thread, `{ "id", "username", "display_name", "avatar_url" }`. The notice names them. |
 | `created_at` | string | With `discord_thread_id`: when the Discord thread was created, ISO 8601. |
 | `starter_discord_user_id` | string | With `discord_thread_id`: the Discord ID of the author of the message the thread starts on, when Harmony has no copy of it. |
+| `applied_tags` | UUID[] | In a forum: up to 5 of its tag IDs. |
+
+In a [forum](/use/forums) the thread is a post. It takes no `message_id`, and its first message is the bot's next message sent with its `thread_id`. `applied_tags` may not name a moderated tag, and a forum that requires a tag requires one; a bridge's thread (`discord_thread_id`) takes the forum's tags it names, moderated ones included, as its platform applied them.
 
 A Discord thread is titled `Thread`, and its notice names no member, when the member who started it opted out of the bridge or opted back in after `created_at`. It is titled `Thread` too when the author of its starter message (the message at `message_id`, else `starter_discord_user_id`, written when the thread's ID says) opted out, or opted back in after writing it.
 
@@ -487,7 +492,9 @@ Returns `201` with the [thread object](#thread-object), also when an existing th
 
 | Status | `error` | Cause |
 |---|---|---|
-| `400` | `name is required`, `message_id must be a message id`, `discord_thread_id must be a Discord snowflake` | |
+| `400` | `name is required`, `message_id must be a message id`, `discord_thread_id must be a Discord snowflake`, `applied_tags must be at most 5 forum tag ids`, `A forum post opens without a parent message` | |
+| `400` | a sentence; `code` `FORUM_TAG_UNKNOWN`, `FORUM_TAG_LIMIT` or `FORUM_TAG_REQUIRED` | A tag is not the forum's, more than five, or none where the forum requires one. |
+| `403` | a sentence; `code` `FORUM_TAG_MODERATED` | A moderated tag. |
 | `403` | `The channel is not bridged by this bot` | `discord_thread_id` from a bot whose bridge does not relay the channel. |
 | `404` | `Message not found in this channel` | `message_id` is not a message of this channel, or is itself in a thread. |
 

@@ -5472,7 +5472,8 @@
       "permission": "Il vous faut la permission Gérer les webhooks.",
       "saveFailed": "Impossible d'enregistrer le webhook"
     },
-    "disabledHere": "Les webhooks sont désactivés sur cette instance."
+    "disabledHere": "Les webhooks sont désactivés sur cette instance.",
+    "forumHint": "Dans un forum, un webhook ouvre une publication lorsqu'il envoie thread_name, avec jusqu'à cinq ID de tags dans applied_tags, ou écrit dans une publication lorsque son URL se termine par ?thread_id= suivi de l'ID de la publication."
   },
   "floatingVideo": {
     "region": "Lecteur vidéo",
@@ -11614,7 +11615,10 @@
       "layoutTitle": "Affichage par défaut",
       "save": "Enregistrer les réglages du forum",
       "saved": "Réglages du forum enregistrés",
-      "failed": "Impossible d’enregistrer les réglages du forum."
+      "failed": "Impossible d’enregistrer les réglages du forum.",
+      "copyTagId": "Copier l'ID du tag",
+      "tagIdCopied": "ID du tag copié",
+      "tagIdCopyFailed": "Impossible de copier l'ID du tag"
     }
   }
 }

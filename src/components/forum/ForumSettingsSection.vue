@@ -35,6 +35,9 @@
             <button type="button" :disabled="index === draftTags.length - 1" :aria-label="t('forum.settings.moveDown')" :title="t('forum.settings.moveDown')" @click="move(index, 1)">
               <Icon name="chevron-down" :size="14" aria-hidden="true" />
             </button>
+            <button v-if="tag.id" type="button" :aria-label="t('forum.settings.copyTagId')" :title="t('forum.settings.copyTagId')" data-testid="forum-settings-tag-copy-id" @click="copyTagId(tag.id)">
+              <Icon name="copy" :size="14" aria-hidden="true" />
+            </button>
             <button v-if="tag.emoji || tag.emoji_id" type="button" :aria-label="t('forum.settings.clearEmoji')" :title="t('forum.settings.clearEmoji')" @click="tag.emoji = null; tag.emoji_id = null">
               <Icon name="x-circle" :size="14" aria-hidden="true" />
             </button>
@@ -221,6 +224,17 @@ const onPicked = (emoji: Emoji) => {
     if (tag) Object.assign(tag, value)
   }
   pickerFor.value = null
+}
+
+// Webhooks and bots name tags by id (applied_tags).
+const copyTagId = async (id: string) => {
+  try {
+    await navigator.clipboard.writeText(id)
+    toast.success(t('forum.settings.tagIdCopied'))
+  } catch (failure) {
+    debug.error('Failed to copy a tag ID:', failure)
+    toast.error(t('forum.settings.tagIdCopyFailed'))
+  }
 }
 
 const addTag = () => {

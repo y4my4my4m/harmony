@@ -25,6 +25,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   forum posts, and applies moderated tags, as on Discord. Roles and channel overrides that held
   **Manage Channels** hold it too after the update. A thread's author renames, closes and reopens it
   while it is unlocked, and deletes it.
+- **Webhooks and bots post in forums.** A webhook in a forum opens a post with `thread_name`, tagged
+  with `applied_tags`, or posts in one with `?thread_id=`, as on Discord; `?thread_id=` also posts in
+  a thread of a text channel. A bot opens a post with `applied_tags` on `POST /channels/{id}/threads`.
+  The forum's **Edit channel** offers the **Webhooks** tab, and **Forum** copies a tag's ID. See
+  [Webhooks API](https://docs.mony.lol/build/webhooks#threads-and-forum-posts).
 - **Typing a bot's name after `/` lists its commands.** `/ody` offers every command of Ody, after any
   command whose own name holds the text.
 

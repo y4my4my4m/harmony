@@ -5472,7 +5472,8 @@
       "permission": "Je hebt de machtiging Webhooks beheren nodig.",
       "saveFailed": "Opslaan van de webhook is mislukt"
     },
-    "disabledHere": "Webhooks zijn uitgeschakeld op deze instance."
+    "disabledHere": "Webhooks zijn uitgeschakeld op deze instance.",
+    "forumHint": "In een forum opent een webhook een bericht als hij thread_name meestuurt, met maximaal vijf tag-ID's in applied_tags, of schrijft hij in een bericht als zijn URL eindigt op ?thread_id= en de ID van het bericht."
   },
   "floatingVideo": {
     "region": "Videospeler",
@@ -11614,7 +11615,10 @@
       "layoutTitle": "Standaardweergave",
       "save": "Foruminstellingen opslaan",
       "saved": "Foruminstellingen opgeslagen",
-      "failed": "De foruminstellingen konden niet worden opgeslagen."
+      "failed": "De foruminstellingen konden niet worden opgeslagen.",
+      "copyTagId": "Tag-ID kopiëren",
+      "tagIdCopied": "Tag-ID gekopieerd",
+      "tagIdCopyFailed": "De tag-ID kon niet worden gekopieerd"
     }
   }
 }

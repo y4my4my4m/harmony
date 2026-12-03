@@ -5472,7 +5472,8 @@
       "permission": "웹후크 관리 권한이 필요합니다.",
       "saveFailed": "웹후크를 저장하지 못했습니다"
     },
-    "disabledHere": "이 인스턴스에서 웹훅이 꺼져 있습니다."
+    "disabledHere": "이 인스턴스에서 웹훅이 꺼져 있습니다.",
+    "forumHint": "포럼에서 웹후크가 thread_name을 보내면 게시물을 만들고(applied_tags에 태그 ID 최대 5개), URL 끝에 ?thread_id=와 게시물 ID를 붙이면 그 게시물에 씁니다."
   },
   "floatingVideo": {
     "region": "비디오 플레이어",
@@ -11614,7 +11615,10 @@
       "layoutTitle": "기본 레이아웃",
       "save": "포럼 설정 저장",
       "saved": "포럼 설정을 저장했습니다",
-      "failed": "포럼 설정을 저장할 수 없습니다."
+      "failed": "포럼 설정을 저장할 수 없습니다.",
+      "copyTagId": "태그 ID 복사",
+      "tagIdCopied": "태그 ID를 복사했습니다",
+      "tagIdCopyFailed": "태그 ID를 복사하지 못했습니다"
     }
   }
 }

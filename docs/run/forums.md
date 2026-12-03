@@ -25,12 +25,13 @@ Right-click the forum and choose **Edit channel**.
 |---|---|---|
 | **General** | **Post guidelines** | Shown at the top of the post list under **Post guidelines**. Up to 1,024 characters, with markdown. |
 | **General** | **Slowmode** | Applies to every message of the forum, first messages and replies. Members with **Manage Messages** are exempt. |
-| **Forum** | **Tags** | The forum's tags, in the order members see them. **Add tag** adds a row; each has an emoji (unicode or one of this server's custom emoji), a name of 1 to 20 characters and **Moderated**. Up to 20 tags. Deleting a tag removes it from every post. |
+| **Forum** | **Tags** | The forum's tags, in the order members see them. **Add tag** adds a row; each has an emoji (unicode or one of this server's custom emoji), a name of 1 to 20 characters and **Moderated**. Up to 20 tags. Deleting a tag removes it from every post. A saved tag has a copy button for its ID, which webhooks and bots name tags by. |
 | **Forum** | **Require a tag on new posts** | New posts need at least one tag. |
 | **Forum** | **Default reaction** | An emoji shown on every post in the list; selecting it reacts to the post's first message. |
 | **Forum** | **Default sort order** | **Recently active** or **Date posted**, for members who have not picked one. |
 | **Forum** | **Default layout** | **List** or **Gallery**, for members who have not picked one. |
-| **Permissions** | | Channel overrides, as for any channel ([Roles and permissions](/run/roles-permissions#channel-overrides)). The forum offers no webhooks. |
+| **Permissions** | | Channel overrides, as for any channel ([Roles and permissions](/run/roles-permissions#channel-overrides)). |
+| **Webhooks** | | Webhooks that open posts and post in them ([Webhooks](/run/webhooks#webhooks-in-a-forum)). |
 
 Select **Save forum settings** on the **Forum** tab to store the tags and settings. The **Forum** tab needs **Manage Channels** and is shown on a server hosted on this instance.
 
@@ -54,6 +55,10 @@ Bans, timeouts, AutoMod, slow mode and the server rules apply to posts and repli
 Members who joined the server from another Harmony instance read, post and reply from their own instance. Their posts and replies are checked against the server's roles, bans, timeouts and AutoMod here, and the server's instance sends each post, with its title and tags, to the other instances whose members read the forum. Pins, locks and moderated tags set here reach them too.
 
 An instance running a Harmony version without forums shows the forum as a text channel, with a "started a thread" notice for each post that opens it as a thread.
+
+## Bots and webhooks
+
+A webhook opens a post with `thread_name` and posts in one with `?thread_id=` ([Webhooks API](/build/webhooks#threads-and-forum-posts)). A bot opens a post with `POST /channels/<forum id>/threads` and `applied_tags`, then sends its first message with `thread_id` ([REST API](/build/rest)). Neither applies a moderated tag, and a forum that requires a tag requires one of them too. A post they open has no author member: the list names the webhook or bot that sent its first message.
 
 ## Bridges
 

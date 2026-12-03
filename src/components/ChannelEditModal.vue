@@ -194,7 +194,7 @@
 
           <!-- Webhooks tab -->
           <template v-else-if="activeTab === 'webhooks'">
-            <ChannelWebhooksSection v-if="channel" :channel-id="channel.id" />
+            <ChannelWebhooksSection v-if="channel" :channel-id="channel.id" :forum="isForum" />
           </template>
         </div>
 
@@ -298,7 +298,7 @@ const canManageEncryption = computed(() =>
 
 // The webhook RPCs re-check, channel overrides included.
 const canManageChannelWebhooks = computed(() =>
-  props.channel?.type === 0 && (canManageEncryption.value || canManageWebhooks.value))
+  (props.channel?.type === 0 || isForum.value) && (canManageEncryption.value || canManageWebhooks.value))
 
 const editedName = ref('')
 const editedDescription = ref('')

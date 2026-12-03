@@ -5472,7 +5472,8 @@
       "permission": "「Webhook の管理」権限が必要です。",
       "saveFailed": "Webhook を保存できませんでした"
     },
-    "disabledHere": "このインスタンスではWebhookがオフです。"
+    "disabledHere": "このインスタンスではWebhookがオフです。",
+    "forumHint": "フォーラムでは、Webhook が thread_name を送ると投稿を作成します（applied_tags にタグ ID を 5 つまで指定可能）。URL の末尾に ?thread_id= と投稿の ID を付けると、その投稿に書き込みます。"
   },
   "floatingVideo": {
     "region": "動画プレーヤー",
@@ -11614,7 +11615,10 @@
       "layoutTitle": "デフォルトのレイアウト",
       "save": "フォーラム設定を保存",
       "saved": "フォーラム設定を保存しました",
-      "failed": "フォーラム設定を保存できませんでした。"
+      "failed": "フォーラム設定を保存できませんでした。",
+      "copyTagId": "タグ ID をコピー",
+      "tagIdCopied": "タグ ID をコピーしました",
+      "tagIdCopyFailed": "タグ ID をコピーできませんでした"
     }
   }
 }

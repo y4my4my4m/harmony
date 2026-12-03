@@ -601,7 +601,7 @@ following_import_budget	invoker	record	service_role	client	called by claim_follo
 forum_changed	definer	void	service_role	client	called by save_forum_tags, update_forum_settings
 forum_manager_server	definer	uuid	service_role	client	called by save_forum_tags, update_forum_settings
 forum_post_open	definer	uuid	authenticated+service_role	client	called by create_forum_post
-forum_post_tags_checked	definer	uuid[]	service_role	client	called by forum_post_open, set_forum_post_tags
+forum_post_tags_checked	definer	uuid[]	service_role	client	called by bot_create_thread, execute_channel_webhook, forum_post_open, +1
 forum_tag_deleted	definer	trigger	service_role	trigger	trigger public.forum_tags AFTER DELETE (z_forum_tags_deleted)
 fulfill_megolm_key_request	definer	boolean	authenticated+service_role	client	rpc in src/services/encryption/MegolmKeyBackupService.ts
 generate_discord_bridge_pairing_code	invoker	text	anon+authenticated+service_role	client	called by get_or_create_discord_bridge_pairing, regenerate_discord_bridge_pairing

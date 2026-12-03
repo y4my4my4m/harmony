@@ -1,0 +1,524 @@
+-- Bots and webhooks open forum posts.
+--
+-- bot_create_thread gains p_applied_tags. In a forum a thread opens without a parent message
+--   and with the forum's tags: a bridged thread (p_discord_thread_id) takes those its platform
+--   applied, at most 5; another bot's thread takes unmoderated tags and meets require_tag, as
+--   forum_post_tags_checked decides for a caller without MANAGE_THREADS.
+-- execute_channel_webhook gains Discord's thread_id query parameter and thread_name and
+--   applied_tags fields (p_thread_id, p_thread_name, p_applied_tags):
+--     forum         p_thread_name opens a post whose first message is the webhook's, with
+--                   p_applied_tags as for a bot; p_thread_id posts in one of its posts; one of
+--                   the two, never both.
+--     text channel  p_thread_id posts in one of its threads; p_thread_name is refused.
+--   A locked thread refuses the webhook. AutoMod refusing a post's first message refuses the
+--   post. The result adds thread_id. The post's notice names the webhook as actor_name.
+-- assert_webhook_channel takes forums.
+-- list_forum_posts adds the starter's bot {id, display_name, avatar_url} as get_bot_profile
+--   shows it to the caller.
+-- refuse_forum_top_level_message refuses every non-system message outside a post, whoever
+--   inserts it.
+--
+-- Error messages added, each beginning with its code:
+--   WEBHOOK_FORUM_THREAD_REQUIRED   22023  a forum without thread_name or thread_id (Discord 220001)
+--   WEBHOOK_FORUM_THREAD_CONFLICT   22023  both (Discord 220002)
+--   WEBHOOK_THREAD_NAME_FORUM_ONLY  22023  thread_name outside a forum (Discord 220003)
+--   WEBHOOK_UNKNOWN_THREAD          P0002  thread_id names no thread of the channel (Discord 10003)
+--   WEBHOOK_THREAD_LOCKED           42501  the thread is locked (Discord 160005)
+--   WEBHOOK_INVALID_THREAD_NAME     22023  thread_name not 1 to 100 characters
+--   FORUM_TAG_LIMIT, FORUM_TAG_UNKNOWN, FORUM_TAG_MODERATED, FORUM_TAG_REQUIRED as
+--   forum_post_tags_checked.
+--
+-- Converges by state.
+
+BEGIN;
+
+SET LOCAL lock_timeout = '3s';
+
+-- ---------------------------------------------------------------------------
+-- Messages outside a post
+-- ---------------------------------------------------------------------------
+
+CREATE OR REPLACE FUNCTION public.refuse_forum_top_level_message()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = public, pg_temp
+AS $$
+BEGIN
+    IF NEW.thread_id IS NULL AND NEW.channel_id IS NOT NULL AND NEW.is_system IS NOT TRUE
+       AND EXISTS (SELECT 1 FROM public.channels c WHERE c.id = NEW.channel_id AND c.type = 15) THEN
+        RAISE EXCEPTION 'a forum takes messages in its posts' USING ERRCODE = '42501';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+REVOKE ALL ON FUNCTION public.refuse_forum_top_level_message() FROM PUBLIC, anon, authenticated;
+
+-- ---------------------------------------------------------------------------
+-- Bots
+-- ---------------------------------------------------------------------------
+
+DROP FUNCTION IF EXISTS public.bot_create_thread(uuid, uuid, text, uuid, text, jsonb, timestamptz, text);
+
+-- As 20261123300004_bridge_thread_titles.sql, with forum posts.
+CREATE OR REPLACE FUNCTION public.bot_create_thread(
+    p_bot_id uuid,
+    p_channel_id uuid,
+    p_name text,
+    p_parent_message_id uuid DEFAULT NULL,
+    p_discord_thread_id text DEFAULT NULL,
+    p_discord_user jsonb DEFAULT NULL,
+    p_created_at timestamptz DEFAULT NULL,
+    p_starter_discord_user_id text DEFAULT NULL,
+    p_applied_tags uuid[] DEFAULT NULL)
+RETURNS uuid
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+    v_server_id uuid;
+    v_type smallint;
+    v_tags uuid[] := '{}';
+    v_bridge_id uuid;
+    v_name text := left(btrim(coalesce(p_name, '')), 100);
+    v_thread_id uuid;
+    v_parent record;
+    v_notice_id uuid;
+    v_notice jsonb;
+    v_opted boolean;
+    v_starter_author text;
+    v_starter_at timestamptz;
+BEGIN
+    IF p_bot_id IS NULL OR NOT EXISTS (SELECT 1 FROM public.bots WHERE id = p_bot_id) THEN
+        RAISE EXCEPTION 'Bot not found' USING ERRCODE = 'P0002';
+    END IF;
+
+    SELECT c.server_id, c.type INTO v_server_id, v_type FROM public.channels c WHERE c.id = p_channel_id;
+    IF v_server_id IS NULL THEN
+        RAISE EXCEPTION 'Channel not found' USING ERRCODE = 'P0002';
+    END IF;
+
+    IF v_name = '' THEN
+        RAISE EXCEPTION 'Thread name must be 1 to 100 characters' USING ERRCODE = '22023';
+    END IF;
+
+    -- A forum post opens without a parent message. A bridged post takes the forum's tags its
+    -- platform applied; another bot's post takes unmoderated tags and meets require_tag.
+    IF v_type = 15 THEN
+        IF p_parent_message_id IS NOT NULL THEN
+            RAISE EXCEPTION 'A forum post opens without a parent message' USING ERRCODE = '22023';
+        END IF;
+        IF p_discord_thread_id IS NULL THEN
+            v_tags := public.forum_post_tags_checked(p_channel_id, NULL, v_server_id, p_applied_tags, '{}');
+        ELSE
+            v_tags := COALESCE(p_applied_tags[1:5], '{}');
+        END IF;
+    END IF;
+
+    IF p_discord_thread_id IS NOT NULL THEN
+        IF p_discord_thread_id !~ '^[0-9]{1,20}$' THEN
+            RAISE EXCEPTION 'Invalid Discord thread id' USING ERRCODE = '22023';
+        END IF;
+        SELECT b.id INTO v_bridge_id
+          FROM public.discord_bridges b
+         WHERE b.server_id = v_server_id AND b.bot_id = p_bot_id;
+        IF v_bridge_id IS NULL THEN
+            RAISE EXCEPTION 'The bot runs no bridge on this server' USING ERRCODE = '42501';
+        END IF;
+        PERFORM pg_advisory_xact_lock(hashtext('bridge_thread:' || v_bridge_id::text || ':' || p_discord_thread_id));
+        SELECT bt.thread_id INTO v_thread_id
+          FROM public.discord_bridge_threads bt
+         WHERE bt.bridge_id = v_bridge_id AND bt.discord_thread_id = p_discord_thread_id;
+        IF v_thread_id IS NOT NULL THEN
+            RETURN v_thread_id;
+        END IF;
+    END IF;
+
+    -- An opted-out author's thread is created, so the replies of others arrive; its title is
+    -- the author's text and is not copied. Nor is a title from before the author's last opt-in.
+    v_opted := jsonb_typeof(p_discord_user) = 'object'
+               AND public.bridge_privacy_hides(v_server_id, 'discord', p_discord_user->>'id', LEAST(p_created_at, now()));
+    -- Discord titles a thread on a message from the message: its author's opt-out holds too. The
+    -- bridged message names its author; one the bridge left out is named by the bridge, and was
+    -- written when the thread's id (the message's) says.
+    IF p_parent_message_id IS NOT NULL THEN
+        SELECT m.metadata #>> '{discord_user,id}', m.created_at INTO v_starter_author, v_starter_at
+          FROM public.messages m
+         WHERE m.id = p_parent_message_id;
+    ELSIF p_discord_thread_id IS NOT NULL AND p_starter_discord_user_id ~ '^[0-9]{1,20}$' THEN
+        v_starter_author := p_starter_discord_user_id;
+        v_starter_at := to_timestamp(((floor(p_discord_thread_id::numeric / 4194304) + 1420070400000) / 1000)::double precision);
+    END IF;
+    IF v_opted OR public.bridge_privacy_hides(v_server_id, 'discord', v_starter_author, v_starter_at) THEN
+        v_name := 'Thread';
+    END IF;
+
+    v_notice := jsonb_build_object('type', 'thread_created', 'actor_bot_id', p_bot_id,
+                                   'thread_name', v_name, 'bridge_source', 'discord');
+    -- The Discord member who started the thread names the notice (messageAuthor.ts discord_user).
+    -- An opted-out author is left off: the notice, the thread and its replies still arrive.
+    IF jsonb_typeof(p_discord_user) = 'object' AND p_discord_user->>'id' ~ '^[0-9]{1,20}$' AND NOT v_opted THEN
+        v_notice := v_notice || jsonb_build_object('discord_user', jsonb_strip_nulls(jsonb_build_object(
+            'id', p_discord_user->>'id',
+            'username', left(p_discord_user->>'username', 100),
+            'display_name', left(p_discord_user->>'display_name', 100),
+            'avatar_url', CASE WHEN p_discord_user->>'avatar_url' ~ '^https://' THEN left(p_discord_user->>'avatar_url', 2048) END)));
+    END IF;
+
+    IF p_parent_message_id IS NOT NULL THEN
+        SELECT m.id, m.channel_id, m.user_id, m.thread_id, m.is_system
+          INTO v_parent
+          FROM public.messages m
+         WHERE m.id = p_parent_message_id;
+        IF NOT FOUND OR v_parent.channel_id IS DISTINCT FROM p_channel_id OR v_parent.thread_id IS NOT NULL THEN
+            RAISE EXCEPTION 'Message not found in this channel' USING ERRCODE = 'P0002';
+        END IF;
+
+        -- One thread per message, as create_thread; an existing one is paired and returned.
+        PERFORM pg_advisory_xact_lock(hashtext('create_thread:' || p_parent_message_id::text));
+        SELECT t.id INTO v_thread_id FROM public.threads t WHERE t.parent_message_id = p_parent_message_id;
+
+        IF v_thread_id IS NULL THEN
+            INSERT INTO public.threads (channel_id, parent_message_id, name, created_by, auto_archive_duration)
+            VALUES (p_channel_id, p_parent_message_id, v_name, NULL, 1440)
+            RETURNING id INTO v_thread_id;
+
+            INSERT INTO public.thread_members (thread_id, user_id)
+            SELECT v_thread_id, v_parent.user_id
+             WHERE v_parent.user_id IS NOT NULL
+               AND public.can_view_channel(v_parent.user_id, p_channel_id)
+            ON CONFLICT (thread_id, user_id) DO NOTHING;
+
+            UPDATE public.threads
+               SET member_count = (SELECT count(*) FROM public.thread_members WHERE thread_id = v_thread_id)
+             WHERE id = v_thread_id;
+
+            INSERT INTO public.messages (channel_id, content, is_system, metadata)
+            VALUES (p_channel_id,
+                    '[{"type": "text", "text": "started a thread"}]'::jsonb, true,
+                    v_notice || jsonb_build_object('thread_id', v_thread_id));
+        END IF;
+    ELSE
+        v_thread_id := gen_random_uuid();
+        INSERT INTO public.messages (channel_id, content, is_system, metadata)
+        VALUES (p_channel_id,
+                '[{"type": "text", "text": "started a thread"}]'::jsonb, true,
+                v_notice || jsonb_build_object('thread_id', v_thread_id, 'standalone', true))
+        RETURNING id INTO v_notice_id;
+
+        PERFORM set_config('harmony.forum_post_open', 'on', true);
+        INSERT INTO public.threads (id, channel_id, parent_message_id, name, created_by, auto_archive_duration, applied_tags)
+        VALUES (v_thread_id, p_channel_id, v_notice_id, v_name, NULL, 1440, v_tags);
+        PERFORM set_config('harmony.forum_post_open', '', true);
+    END IF;
+
+    IF v_bridge_id IS NOT NULL THEN
+        INSERT INTO public.discord_bridge_threads (thread_id, bridge_id, discord_thread_id)
+        VALUES (v_thread_id, v_bridge_id, p_discord_thread_id)
+        ON CONFLICT (thread_id) DO NOTHING;
+    END IF;
+
+    RETURN v_thread_id;
+END;
+$$;
+COMMENT ON FUNCTION public.bot_create_thread(uuid, uuid, text, uuid, text, jsonb, timestamptz, text, uuid[]) IS
+    'Create a thread as a bot (bot gateway, service role); permissions are checked by the gateway.';
+
+REVOKE ALL ON FUNCTION public.bot_create_thread(uuid, uuid, text, uuid, text, jsonb, timestamptz, text, uuid[]) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.bot_create_thread(uuid, uuid, text, uuid, text, jsonb, timestamptz, text, uuid[]) TO service_role;
+
+-- ---------------------------------------------------------------------------
+-- Webhooks
+-- ---------------------------------------------------------------------------
+
+-- As 20261028600001_outgoing_webhooks.sql, with forums.
+CREATE OR REPLACE FUNCTION public.assert_webhook_channel(p_channel_id uuid)
+RETURNS uuid
+LANGUAGE plpgsql
+STABLE
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+    v_channel record;
+BEGIN
+    IF NOT (public.webhook_settings() ->> 'incoming_enabled')::boolean THEN
+        RAISE EXCEPTION 'WEBHOOK_DISABLED: webhooks are turned off on this instance'
+            USING ERRCODE = '42501';
+    END IF;
+    SELECT c.server_id, c.type, c.is_remote, s.is_local_server INTO v_channel
+      FROM public.channels c
+      JOIN public.servers s ON s.id = c.server_id
+     WHERE c.id = p_channel_id;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Channel not found' USING ERRCODE = 'P0002';
+    END IF;
+    IF v_channel.is_remote IS TRUE OR v_channel.is_local_server IS FALSE
+       OR COALESCE(v_channel.type, 0) NOT IN (0, 15) THEN
+        RAISE EXCEPTION 'WEBHOOK_CHANNEL_UNSUPPORTED: webhooks post to text and forum channels of this instance''s servers'
+            USING ERRCODE = '22023';
+    END IF;
+    IF public.channel_messages_encrypted(p_channel_id) THEN
+        RAISE EXCEPTION 'WEBHOOK_CHANNEL_ENCRYPTED: this channel is end-to-end encrypted'
+            USING ERRCODE = '42501';
+    END IF;
+    RETURN v_channel.server_id;
+END;
+$$;
+REVOKE ALL ON FUNCTION public.assert_webhook_channel(uuid) FROM PUBLIC, anon, authenticated;
+
+DROP FUNCTION IF EXISTS public.execute_channel_webhook(uuid, text, text, text, text, boolean);
+
+-- As 20261010800001_channel_webhooks.sql, with threads and forum posts. p_token_hash: SHA-256
+-- hex of the URL token. p_username and p_avatar_url override the webhook's name and avatar for
+-- this message; blank keeps them. Returns {id, channel_id, thread_id, created_at, name,
+-- avatar_url, content}, or NULL when AutoMod drops a message outside a new post.
+CREATE OR REPLACE FUNCTION public.execute_channel_webhook(
+    p_webhook_id uuid,
+    p_token_hash text,
+    p_content text,
+    p_username text DEFAULT NULL,
+    p_avatar_url text DEFAULT NULL,
+    p_suppress_embeds boolean DEFAULT false,
+    p_thread_id uuid DEFAULT NULL,
+    p_thread_name text DEFAULT NULL,
+    p_applied_tags uuid[] DEFAULT NULL
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+    v_hook public.channel_webhooks;
+    v_server_id uuid;
+    v_forum boolean;
+    v_thread public.threads%ROWTYPE;
+    v_thread_id uuid;
+    v_title text := NULLIF(btrim(p_thread_name), '');
+    v_tags uuid[];
+    v_notice_id uuid;
+    v_name text;
+    v_avatar text;
+    v_parts jsonb;
+    v_metadata jsonb;
+    v_id uuid;
+    v_created timestamptz;
+    v_block jsonb;
+BEGIN
+    SELECT * INTO v_hook FROM public.channel_webhooks WHERE id = p_webhook_id;
+    IF NOT FOUND OR NOT v_hook.is_active OR p_token_hash IS NULL
+       OR v_hook.token_hash IS DISTINCT FROM lower(p_token_hash) THEN
+        RAISE EXCEPTION 'WEBHOOK_UNAUTHORIZED: invalid webhook token' USING ERRCODE = '28000';
+    END IF;
+
+    -- A webhook posts as its creator's integration: it stops with a deactivated backing bot
+    -- or a suspended or deleted creator.
+    IF NOT EXISTS (SELECT 1 FROM public.bots b WHERE b.id = v_hook.bot_id AND b.is_active)
+       OR EXISTS (SELECT 1 FROM public.profiles p
+                   WHERE p.id = v_hook.created_by AND (p.is_suspended OR p.deleted_at IS NOT NULL)) THEN
+        RAISE EXCEPTION 'WEBHOOK_UNAUTHORIZED: invalid webhook token' USING ERRCODE = '28000';
+    END IF;
+
+    v_server_id := public.assert_webhook_channel(v_hook.channel_id);
+    SELECT c.type = 15 INTO v_forum FROM public.channels c WHERE c.id = v_hook.channel_id;
+
+    IF v_forum AND p_thread_id IS NULL AND p_thread_name IS NULL THEN
+        RAISE EXCEPTION 'WEBHOOK_FORUM_THREAD_REQUIRED: a forum takes a thread_name or a thread_id'
+            USING ERRCODE = '22023';
+    END IF;
+    IF v_forum AND p_thread_id IS NOT NULL AND p_thread_name IS NOT NULL THEN
+        RAISE EXCEPTION 'WEBHOOK_FORUM_THREAD_CONFLICT: a forum takes a thread_name or a thread_id, not both'
+            USING ERRCODE = '22023';
+    END IF;
+    IF NOT v_forum AND p_thread_name IS NOT NULL THEN
+        RAISE EXCEPTION 'WEBHOOK_THREAD_NAME_FORUM_ONLY: webhooks open threads in forum channels only'
+            USING ERRCODE = '22023';
+    END IF;
+    IF p_thread_id IS NOT NULL THEN
+        SELECT * INTO v_thread FROM public.threads t
+         WHERE t.id = p_thread_id AND t.channel_id = v_hook.channel_id;
+        IF NOT FOUND THEN
+            RAISE EXCEPTION 'WEBHOOK_UNKNOWN_THREAD: no such thread in this channel' USING ERRCODE = 'P0002';
+        END IF;
+        IF v_thread.locked IS TRUE THEN
+            RAISE EXCEPTION 'WEBHOOK_THREAD_LOCKED: the thread is locked' USING ERRCODE = '42501';
+        END IF;
+        v_thread_id := v_thread.id;
+    END IF;
+    IF p_thread_name IS NOT NULL AND char_length(COALESCE(v_title, '')) NOT BETWEEN 1 AND 100 THEN
+        RAISE EXCEPTION 'WEBHOOK_INVALID_THREAD_NAME: thread_name must be 1 to 100 characters'
+            USING ERRCODE = '22023';
+    END IF;
+
+    v_name := CASE WHEN NULLIF(btrim(p_username), '') IS NULL THEN v_hook.name
+                   ELSE public.webhook_normalize_name(p_username) END;
+    v_avatar := COALESCE(public.webhook_normalize_avatar_url(p_avatar_url), v_hook.avatar_url);
+
+    IF p_content IS NULL OR p_content !~ '[^[:space:]]' THEN
+        RAISE EXCEPTION 'WEBHOOK_EMPTY_MESSAGE: a webhook message needs text' USING ERRCODE = '22023';
+    END IF;
+    IF char_length(p_content) > 50000 THEN
+        RAISE EXCEPTION 'WEBHOOK_CONTENT_TOO_LONG: text exceeds 50000 characters' USING ERRCODE = '22001';
+    END IF;
+    v_parts := public.webhook_message_parts(p_content);
+    IF public.jsonb_text_content_length(v_parts)
+       > public.get_instance_config_int('max_message_length', 2000, 50000) THEN
+        RAISE EXCEPTION 'WEBHOOK_CONTENT_TOO_LONG: text exceeds the instance limit of % characters',
+            public.get_instance_config_int('max_message_length', 2000, 50000)
+            USING ERRCODE = '22001';
+    END IF;
+
+    v_metadata := jsonb_build_object(
+        'bot', true,
+        'created_via', 'webhook',
+        'webhook', jsonb_build_object('id', v_hook.id, 'name', v_name, 'avatar_url', v_avatar));
+    IF p_suppress_embeds IS TRUE THEN
+        v_metadata := v_metadata || jsonb_build_object('suppress_embeds', true);
+    END IF;
+
+    IF v_title IS NOT NULL THEN
+        v_tags := public.forum_post_tags_checked(v_hook.channel_id, NULL, v_server_id, p_applied_tags, '{}');
+        v_thread_id := gen_random_uuid();
+        INSERT INTO public.messages (channel_id, content, is_system, metadata)
+        VALUES (v_hook.channel_id,
+                '[{"type": "text", "text": "started a thread"}]'::jsonb, true,
+                jsonb_build_object('type', 'thread_created', 'actor_name', v_name, 'thread_id', v_thread_id,
+                                   'thread_name', v_title, 'standalone', true))
+        RETURNING id INTO v_notice_id;
+
+        PERFORM set_config('harmony.forum_post_open', 'on', true);
+        INSERT INTO public.threads (id, channel_id, parent_message_id, name, created_by, applied_tags)
+        VALUES (v_thread_id, v_hook.channel_id, v_notice_id, v_title, NULL, v_tags);
+        PERFORM set_config('harmony.forum_post_open', '', true);
+    END IF;
+
+    INSERT INTO public.messages (channel_id, thread_id, bot_id, content, metadata)
+    VALUES (v_hook.channel_id, v_thread_id, v_hook.bot_id, v_parts, v_metadata)
+    RETURNING id, created_at INTO v_id, v_created;
+
+    IF v_id IS NULL THEN
+        IF v_title IS NULL THEN
+            RETURN NULL;
+        END IF;
+        -- The post goes with its refused first message.
+        v_block := public.get_automod_block_notice(v_hook.channel_id);
+        RAISE EXCEPTION 'AUTOMOD_BLOCKED:%', COALESCE(v_block ->> 'rule_type', '')
+            USING ERRCODE = 'P0001',
+                  DETAIL = COALESCE(v_block, '{}'::jsonb)::text,
+                  HINT = COALESCE(v_block ->> 'message', 'This message was blocked by the server''s AutoMod.');
+    END IF;
+
+    UPDATE public.channel_webhooks
+       SET last_used_at = now(), use_count = use_count + 1
+     WHERE id = v_hook.id;
+
+    RETURN jsonb_build_object('id', v_id, 'channel_id', v_hook.channel_id, 'thread_id', v_thread_id,
+                              'created_at', v_created, 'name', v_name, 'avatar_url', v_avatar,
+                              'content', v_parts);
+END;
+$$;
+
+COMMENT ON FUNCTION public.execute_channel_webhook(uuid, text, text, text, text, boolean, uuid, text, uuid[]) IS
+    'Post a webhook message; service_role only (federation backend).';
+
+REVOKE ALL ON FUNCTION public.execute_channel_webhook(uuid, text, text, text, text, boolean, uuid, text, uuid[])
+    FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.execute_channel_webhook(uuid, text, text, text, text, boolean, uuid, text, uuid[])
+    TO service_role;
+
+-- ---------------------------------------------------------------------------
+-- The list names a bot's post
+-- ---------------------------------------------------------------------------
+
+-- As 20261203100001_forum_channels.sql, with the starter's bot.
+CREATE OR REPLACE FUNCTION public.list_forum_posts(
+    p_channel_id uuid,
+    p_sort text DEFAULT 'activity',
+    p_tag_ids uuid[] DEFAULT NULL,
+    p_query text DEFAULT NULL,
+    p_archived boolean DEFAULT false,
+    p_limit integer DEFAULT 30,
+    p_before_at timestamptz DEFAULT NULL,
+    p_before_id uuid DEFAULT NULL)
+RETURNS TABLE (
+    id uuid,
+    channel_id uuid,
+    name text,
+    created_by uuid,
+    created_at timestamptz,
+    archived boolean,
+    locked boolean,
+    pinned boolean,
+    applied_tags uuid[],
+    message_count integer,
+    member_count integer,
+    last_message_at timestamptz,
+    sort_at timestamptz,
+    is_member boolean,
+    starter jsonb,
+    reaction_count integer,
+    reacted boolean)
+LANGUAGE sql
+STABLE
+SECURITY INVOKER
+SET search_path = public, pg_temp
+AS $$
+    WITH me AS (SELECT public.get_current_profile_id() AS id),
+    q AS (SELECT NULLIF(lower(btrim(COALESCE(p_query, ''))), '') AS text),
+    fs AS (SELECT s.default_reaction_emoji, s.default_reaction_emoji_id
+             FROM public.forum_settings s WHERE s.channel_id = p_channel_id),
+    posts AS (
+        SELECT t.*,
+               CASE WHEN p_sort = 'creation' THEN t.created_at
+                    ELSE COALESCE(t.last_message_at, t.created_at) END AS sort_key
+          FROM public.threads t
+         WHERE t.channel_id = p_channel_id
+           AND COALESCE(t.archived, false) = COALESCE(p_archived, false)
+           AND (p_tag_ids IS NULL OR cardinality(p_tag_ids) = 0 OR t.applied_tags && p_tag_ids)
+    )
+    SELECT p.id, p.channel_id, p.name, p.created_by, p.created_at, COALESCE(p.archived, false),
+           COALESCE(p.locked, false), p.pinned, p.applied_tags, COALESCE(p.message_count, 0),
+           COALESCE(p.member_count, 0), p.last_message_at, p.sort_key,
+           EXISTS (SELECT 1 FROM public.thread_members tm, me
+                    WHERE tm.thread_id = p.id AND tm.user_id = me.id),
+           CASE WHEN s.id IS NULL THEN NULL ELSE jsonb_build_object(
+               'id', s.id, 'user_id', s.user_id, 'bot_id', s.bot_id, 'content', s.content,
+               'encrypted', s.encrypted, 'encryption_metadata', s.encryption_metadata,
+               'megolm_session_id', s.megolm_session_id, 'megolm_message_index', s.megolm_message_index,
+               'metadata', s.metadata, 'is_deleted', s.is_deleted, 'created_at', s.created_at,
+               'bot', CASE WHEN s.bot_id IS NOT NULL THEN (
+                          SELECT jsonb_build_object('id', g ->> 'id', 'display_name', g ->> 'display_name',
+                                                    'avatar_url', g ->> 'avatar_url')
+                            FROM public.get_bot_profile(s.bot_id) g) END) END,
+           COALESCE(r.n, 0)::integer,
+           COALESCE(r.mine, false)
+      FROM posts p
+      CROSS JOIN q
+      LEFT JOIN LATERAL (
+          SELECT m.* FROM public.messages m
+           WHERE m.thread_id = p.id AND m.is_system IS NOT TRUE
+           ORDER BY m.created_at, m.id
+           LIMIT 1) s ON true
+      LEFT JOIN LATERAL (
+          SELECT count(*) AS n, bool_or(x.user_id = (SELECT me.id FROM me)) AS mine
+            FROM public.reactions x, fs
+           WHERE s.id IS NOT NULL AND x.message_id = s.id
+             AND ((fs.default_reaction_emoji_id IS NOT NULL AND x.emoji_id = fs.default_reaction_emoji_id)
+                  OR (fs.default_reaction_emoji IS NOT NULL AND x.emoji_id IS NULL
+                      AND x.custom_emoji_content = fs.default_reaction_emoji))) r ON true
+     WHERE (q.text IS NULL
+            OR strpos(lower(p.name), q.text) > 0
+            OR (s.id IS NOT NULL AND s.encrypted IS NOT TRUE
+                AND strpos(lower(jsonb_path_query_array(s.content, '$[*] ? (@.type == "text").text')::text),
+                           q.text) > 0))
+       AND (p_before_at IS NULL
+            OR (NOT (p.pinned AND NOT COALESCE(p_archived, false))
+                AND (p.sort_key, p.id) < (p_before_at, COALESCE(p_before_id, 'ffffffff-ffff-ffff-ffff-ffffffffffff'::uuid))))
+     ORDER BY (p.pinned AND NOT COALESCE(p_archived, false)) DESC, p.sort_key DESC, p.id DESC
+     LIMIT LEAST(GREATEST(COALESCE(p_limit, 30), 1), 100)
+$$;
+
+REVOKE ALL ON FUNCTION public.list_forum_posts(uuid, text, uuid[], text, boolean, integer, timestamptz, uuid) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.list_forum_posts(uuid, text, uuid[], text, boolean, integer, timestamptz, uuid) TO authenticated, service_role;
+
+COMMIT;

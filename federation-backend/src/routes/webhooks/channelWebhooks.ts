@@ -2,7 +2,8 @@
  * Channel webhooks: POST /webhooks/channels/<id>/<token> and /webhooks/channels/<id>/<token>/github.
  *
  * The plain route takes a Discord execute-webhook body (channelWebhookPayload.ts) as JSON or
- * form-encoded, at most PLAIN_BODY_LIMIT. The /github route takes GitHub deliveries, JSON or
+ * form-encoded, at most PLAIN_BODY_LIMIT. Both routes take Discord's ?thread_id= to post in a
+ * thread of the channel; a forum takes thread_name (a new post) or thread_id. The /github route takes GitHub deliveries, JSON or
  * form-encoded `payload=`, at most GITHUB_BODY_LIMIT, and posts the events githubEvents.ts
  * formats; any other event is answered 204 without a database call. Multipart bodies (file
  * uploads) are refused.
@@ -11,10 +12,15 @@
  * the hash, builds the message and inserts it as the webhook's bot.
  *
  * Responses, Discord's where Discord has one:
- *   204  posted; with ?wait=true, 200 and the message as a Discord message object
- *   400  malformed or empty body, text past the instance limit, invalid username or avatar
+ *   204  posted; with ?wait=true, 200 and the message as a Discord message object, whose
+ *        channel_id is its thread's when it has one
+ *   400  malformed or empty body, text past the instance limit, invalid username or avatar;
+ *        thread_name or thread_id missing or both in a forum (220001, 220002), thread_name
+ *        outside a forum (220003), tags unknown, too many or missing where required
  *   401  malformed, unknown, inactive or wrong id or token, all alike
- *   403  encrypted, remote or non-text channel; AutoMod blocked or dropped the message
+ *   403  encrypted, remote, voice channel; AutoMod blocked or dropped the message; a locked
+ *        thread (160005); a moderated tag
+ *   404  thread_id names no thread of the channel (10003)
  *   413  body over the route's limit
  *   415  multipart body
  *   429  rate limited; 503 when the limiter store cannot count
@@ -87,6 +93,14 @@ function detail(message: string): string {
   return i >= 0 ? message.slice(i + 2) : message;
 }
 
+/** forum_post_tags_checked's refusals. */
+const FORUM_TAG_ERRORS: Record<string, WebhookError> = {
+  FORUM_TAG_LIMIT: { status: 400, body: { message: 'A post has at most 5 tags', code: 50035 } },
+  FORUM_TAG_UNKNOWN: { status: 400, body: { message: 'A tag is not a tag of this forum', code: 50035 } },
+  FORUM_TAG_REQUIRED: { status: 400, body: { message: 'This forum requires a tag', code: 50035 } },
+  FORUM_TAG_MODERATED: { status: 403, body: { message: 'Only members who can manage threads apply this tag', code: 50013 } },
+};
+
 export function rpcFailure(error: { message?: string }): WebhookError {
   const message = error.message ?? '';
   if (message.startsWith('WEBHOOK_UNAUTHORIZED')) return UNAUTHORIZED;
@@ -105,6 +119,23 @@ export function rpcFailure(error: { message?: string }): WebhookError {
   if (message.startsWith('WEBHOOK_CONTENT_TOO_LONG') || message.startsWith('WEBHOOK_INVALID_')) {
     return { status: 400, body: { message: detail(message), code: 50035 } };
   }
+  if (message.startsWith('WEBHOOK_FORUM_THREAD_REQUIRED')) {
+    return { status: 400, body: { message: 'Webhooks posted to forum channels must have a thread_name or thread_id', code: 220001 } };
+  }
+  if (message.startsWith('WEBHOOK_FORUM_THREAD_CONFLICT')) {
+    return { status: 400, body: { message: 'Webhooks posted to forum channels cannot have both a thread_name and thread_id', code: 220002 } };
+  }
+  if (message.startsWith('WEBHOOK_THREAD_NAME_FORUM_ONLY')) {
+    return { status: 400, body: { message: 'Webhooks can only create threads in forum channels', code: 220003 } };
+  }
+  if (message.startsWith('WEBHOOK_UNKNOWN_THREAD')) {
+    return { status: 404, body: { message: 'Unknown Channel', code: 10003 } };
+  }
+  if (message.startsWith('WEBHOOK_THREAD_LOCKED')) {
+    return { status: 403, body: { message: 'Thread is locked', code: 160005 } };
+  }
+  const code = message.split(/[:\s]/, 1)[0];
+  if (Object.hasOwn(FORUM_TAG_ERRORS, code)) return FORUM_TAG_ERRORS[code];
   if (message.includes('AUTOMOD_BLOCKED')) return AUTOMOD;
   logger.error(`channel webhook: execute_channel_webhook failed: ${message}`);
   return { status: 500, body: { message: 'Internal error' } };
@@ -113,6 +144,7 @@ export function rpcFailure(error: { message?: string }): WebhookError {
 interface PostedMessage {
   id: string;
   channel_id: string;
+  thread_id: string | null;
   created_at: string;
   name: string;
   avatar_url: string | null;
@@ -124,7 +156,7 @@ function discordMessage(webhookId: string, posted: PostedMessage, message: Webho
   return {
     id: posted.id,
     type: 0,
-    channel_id: posted.channel_id,
+    channel_id: posted.thread_id ?? posted.channel_id,
     webhook_id: webhookId,
     content: message.content,
     author: { id: webhookId, username: posted.name, avatar: null, discriminator: '0000', bot: true },
@@ -170,6 +202,13 @@ async function execute(req: Request, res: Response, source: 'discord' | 'github'
     return;
   }
 
+  const threadParam = req.query.thread_id;
+  if (threadParam !== undefined && (typeof threadParam !== 'string' || !UUID_RE.test(threadParam))) {
+    send(res, { status: 400, body: { message: 'thread_id is not a thread id', code: 50035 } });
+    return;
+  }
+  const threadId = typeof threadParam === 'string' ? threadParam.toLowerCase() : null;
+
   let message: WebhookMessage;
   if (source === 'github') {
     const payload = githubPayload(req);
@@ -205,6 +244,9 @@ async function execute(req: Request, res: Response, source: 'discord' | 'github'
     p_username: message.username ?? null,
     p_avatar_url: message.avatarUrl ?? null,
     p_suppress_embeds: message.suppressEmbeds,
+    p_thread_id: threadId,
+    p_thread_name: message.threadName ?? null,
+    p_applied_tags: message.appliedTags ?? null,
   });
   if (error) {
     const failure = rpcFailure(error);

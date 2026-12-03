@@ -5472,7 +5472,8 @@
       "permission": "Dafür brauchst du die Berechtigung „Webhooks verwalten“.",
       "saveFailed": "Webhook konnte nicht gespeichert werden"
     },
-    "disabledHere": "Webhooks sind auf dieser Instanz ausgeschaltet."
+    "disabledHere": "Webhooks sind auf dieser Instanz ausgeschaltet.",
+    "forumHint": "In einem Forum eröffnet ein Webhook einen Beitrag, wenn er thread_name sendet, mit bis zu fünf Tag-IDs in applied_tags, oder schreibt in einen Beitrag, wenn seine URL auf ?thread_id= und die ID des Beitrags endet."
   },
   "floatingVideo": {
     "region": "Videoplayer",
@@ -11614,7 +11615,10 @@
       "layoutTitle": "Standardansicht",
       "save": "Foreneinstellungen speichern",
       "saved": "Foreneinstellungen gespeichert",
-      "failed": "Die Foreneinstellungen konnten nicht gespeichert werden."
+      "failed": "Die Foreneinstellungen konnten nicht gespeichert werden.",
+      "copyTagId": "Tag-ID kopieren",
+      "tagIdCopied": "Tag-ID kopiert",
+      "tagIdCopyFailed": "Die Tag-ID konnte nicht kopiert werden"
     }
   }
 }

@@ -5472,7 +5472,8 @@
       "permission": "你需要“管理 Webhook”权限。",
       "saveFailed": "无法保存 Webhook"
     },
-    "disabledHere": "此实例已关闭 Webhook。"
+    "disabledHere": "此实例已关闭 Webhook。",
+    "forumHint": "在论坛中，Webhook 发送 thread_name 时会创建帖子（applied_tags 中最多 5 个标签 ID）；URL 末尾加上 ?thread_id= 和帖子 ID 时，会在该帖子中发言。"
   },
   "floatingVideo": {
     "region": "视频播放器",
@@ -11614,7 +11615,10 @@
       "layoutTitle": "默认布局",
       "save": "保存论坛设置",
       "saved": "论坛设置已保存",
-      "failed": "无法保存论坛设置。"
+      "failed": "无法保存论坛设置。",
+      "copyTagId": "复制标签 ID",
+      "tagIdCopied": "已复制标签 ID",
+      "tagIdCopyFailed": "无法复制标签 ID"
     }
   }
 }

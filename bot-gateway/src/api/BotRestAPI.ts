@@ -104,6 +104,10 @@ const MESSAGE_TOO_LONG = /^Message text exceeds the instance limit of \d+ charac
 const STICKER_REFUSED = /^STICKER_(UNKNOWN|FALLBACK)/
 // enforce_message_reply_scope (20261005650001): reply_to names no message, or one in another channel.
 const REPLY_OUT_OF_SCOPE = /^REPLY_OUT_OF_SCOPE/
+// refuse_forum_top_level_message (20261203100002): a forum's messages belong to its posts.
+const FORUM_TOP_LEVEL = /^a forum takes messages in its posts/
+// forum_post_tags_checked (20261203100001); the hint is the sentence.
+const FORUM_TAG_REFUSED = /^FORUM_TAG_[A-Z]+$/
 // Further history reads that fill a page whose rows a bridge reader may not receive.
 const HISTORY_REFILL_ROUNDS = 4
 
@@ -256,6 +260,7 @@ interface ThreadRow {
   locked: boolean | null
   created_at: string
   created_by: string | null
+  applied_tags?: string[] | null
 }
 
 export { botContentParts, claimsBridgeAuthor, embedPart, typedMassMentionParts } from './messageContent.js'
@@ -616,7 +621,7 @@ export class BotRestAPI {
     if (!UUID_PATTERN.test(threadId)) return null
     const { data, error } = await supabase
       .from('threads')
-      .select('id, channel_id, parent_message_id, name, archived, locked, created_at, created_by')
+      .select('id, channel_id, parent_message_id, name, archived, locked, created_at, created_by, applied_tags')
       .eq('id', threadId)
       .maybeSingle()
     return error || !data ? null : (data as ThreadRow)
@@ -668,23 +673,27 @@ export class BotRestAPI {
       archived: !!thread.archived,
       locked: !!thread.locked,
       created_at: thread.created_at,
+      applied_tags: thread.applied_tags ?? [],
       discord_thread_id: discordThreadId,
     }
   }
 
   /**
-   * Body { name, message_id?, discord_thread_id?, discord_user?, created_at?, starter_discord_user_id? }.
+   * Body { name, message_id?, discord_thread_id?, discord_user?, created_at?, starter_discord_user_id?,
+   * applied_tags? }.
    * On message_id the thread hangs off that message (an existing thread of it is returned);
    * otherwise it is standalone. A Discord thread id pairs the thread with the bot's bridge and
    * makes the call idempotent; with it, discord_user (the member who started the Discord thread)
    * names the notice, created_at is the Discord thread's creation time and starter_discord_user_id
    * the author of the Discord message it starts on: bot_create_thread titles it Thread for an
-   * opted-out author, or one who opted back in since.
+   * opted-out author, or one who opted back in since. In a forum the thread is a post: no
+   * message_id, applied_tags names up to 5 of the forum's tags (unmoderated, unless paired), and
+   * its first message is the bot's next one sent with thread_id.
    */
   private async createThread(req: BotRequest, res: Response) {
     try {
       const { channelId } = req.params
-      const { name, message_id, discord_thread_id, discord_user, created_at, starter_discord_user_id } = req.body ?? {}
+      const { name, message_id, discord_thread_id, discord_user, created_at, starter_discord_user_id, applied_tags } = req.body ?? {}
       const botId = req.bot!.id
       if (typeof name !== 'string' || !name.trim()) {
         return res.status(400).json({ error: 'name is required' })
@@ -702,6 +711,10 @@ export class BotRestAPI {
         && (typeof starter_discord_user_id !== 'string' || !SNOWFLAKE_RE.test(starter_discord_user_id))) {
         return res.status(400).json({ error: 'starter_discord_user_id must be a Discord snowflake' })
       }
+      if (applied_tags != null && (!Array.isArray(applied_tags) || applied_tags.length > 5
+        || !applied_tags.every((tag: unknown) => typeof tag === 'string' && UUID_PATTERN.test(tag)))) {
+        return res.status(400).json({ error: 'applied_tags must be at most 5 forum tag ids' })
+      }
       const access = await this.channelWriteAccess(botId, channelId, 'send_messages')
       if (!access.ok) return res.status(403).json({ error: access.error })
       if (discord_thread_id != null && !(await this.bridgePairsChannel(botId, channelId))) {
@@ -717,9 +730,13 @@ export class BotRestAPI {
         p_discord_user: discord_thread_id != null ? threadStarter(discord_user) : null,
         p_created_at: discord_thread_id != null && created_at != null ? new Date(created_at).toISOString() : null,
         p_starter_discord_user_id: discord_thread_id != null ? (starter_discord_user_id ?? null) : null,
+        p_applied_tags: Array.isArray(applied_tags) && applied_tags.length > 0 ? applied_tags : null,
       })
       if (error) {
         const status = error.code === 'P0002' ? 404 : error.code === '42501' ? 403 : error.code === '22023' ? 400 : 500
+        if (FORUM_TAG_REFUSED.test(error.message ?? '')) {
+          return res.status(status).json({ error: error.hint || error.message, code: error.message })
+        }
         return res.status(status).json({ error: error.message })
       }
       const thread = await this.loadThread(threadId as string)
@@ -971,6 +988,9 @@ export class BotRestAPI {
       }
       if (MESSAGE_TOO_LONG.test(error.message ?? '')) {
         return { ok: false, status: 400, body: { error: error.message }, failure: 'failed' }
+      }
+      if (FORUM_TOP_LEVEL.test(error.message ?? '')) {
+        return { ok: false, status: 400, body: { error: 'A forum takes messages in its posts: send with thread_id', code: 'FORUM_POST_REQUIRED' }, failure: 'failed' }
       }
       if (replyOutOfScope) {
         return { ok: false, status: 400, body: { error: 'reply_to names a message in another channel', code: 'REPLY_OUT_OF_SCOPE' }, failure: 'failed' }

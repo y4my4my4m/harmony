@@ -5472,7 +5472,8 @@
       "permission": "You need the Manage Webhooks permission.",
       "saveFailed": "Couldn't save the webhook"
     },
-    "disabledHere": "Webhooks are turned off on this instance."
+    "disabledHere": "Webhooks are turned off on this instance.",
+    "forumHint": "In a forum, a webhook opens a post when it sends thread_name, with up to five tag IDs in applied_tags, or posts in a post when its URL ends in ?thread_id= and the post's ID."
   },
   "floatingVideo": {
     "region": "Video player",
@@ -11614,7 +11615,10 @@
       "layoutTitle": "Default layout",
       "save": "Save forum settings",
       "saved": "Forum settings saved",
-      "failed": "Could not save the forum settings."
+      "failed": "Could not save the forum settings.",
+      "copyTagId": "Copy tag ID",
+      "tagIdCopied": "Tag ID copied",
+      "tagIdCopyFailed": "Couldn't copy the tag ID"
     }
   }
 }

@@ -5,7 +5,7 @@ description: Create, edit, regenerate and delete channel webhooks on a Harmony s
 
 # Webhooks
 
-A webhook is a secret URL that lets another service, such as GitHub or a build pipeline, post messages into one text channel. This page covers managing webhooks as a server owner or moderator. For the request format a service sends, see [Webhooks API](/build/webhooks).
+A webhook is a secret URL that lets another service, such as GitHub or a build pipeline, post messages into one text channel or forum. This page covers managing webhooks as a server owner or moderator. For the request format a service sends, see [Webhooks API](/build/webhooks).
 
 ## Who can manage webhooks
 
@@ -13,7 +13,7 @@ You need **Manage Webhooks** in the channel and must be able to see the channel.
 
 Webhooks work only in:
 
-- text channels (not voice channels);
+- text channels and forums (not voice channels);
 - servers hosted on your own instance;
 - channels whose messages are not end-to-end encrypted.
 
@@ -28,7 +28,7 @@ A name cannot be "System", "everyone", "here", the instance's name, or contain `
 
 ## Open a channel's webhooks
 
-1. Right-click a text channel in the channel list.
+1. Right-click a text channel or a forum in the channel list.
 2. Select **Edit channel**, then the **Webhooks** tab.
 
 Members with **Manage Webhooks** but not **Manage Channels** see only the **Webhooks** tab. Members with **Manage Channels** but not **Manage Webhooks** also see the tab, but the list does not load and shows "You need the Manage Webhooks permission."
@@ -43,6 +43,10 @@ Each webhook in the list shows its name, avatar, who created it ("Created by" th
 4. Copy the URL now. "Copy the URL for … now: it is shown only once. Keep it secret, like a password." Use **Copy URL**, or **Copy GitHub URL** for a GitHub repository webhook, then **Done**.
 
 The URL has the form `https://<instance>/webhooks/channels/<webhook id>/<token>`. Harmony stores only a hash of the token, so nobody can show you the URL again. Anyone who has it can post in the channel.
+
+### Webhooks in a forum
+
+A forum takes messages in its posts only. A service opens a post by sending a `thread_name` (the post's title) with its message, and adds tags with `applied_tags`. To find a tag's ID, open **Edit channel** → **Forum** and select the copy button beside the tag; tags appear there once saved. A service posts in an existing post by adding `?thread_id=` and the post's ID to the webhook URL. Webhooks cannot apply moderated tags. See [Webhooks API](/build/webhooks#threads-and-forum-posts).
 
 ### Connect GitHub
 
