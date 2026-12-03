@@ -2,7 +2,9 @@
   Admin → Activities: the play-together apps this instance offers, each switched on or off
   (set_activity_app_enabled; turning one off ends its running sessions), and packages installed from
   a zip upload or an HTTPS URL. Every install is previewed first; what is installed is exactly the
-  previewed zip (its SHA-256), and a new package starts switched off.
+  previewed zip (its SHA-256), and a new package starts switched off. Below the list, read only:
+  whether people on other instances play here (ALLOW_FEDERATED_ACTIVITIES of the federation
+  backend).
 -->
 <template>
   <div class="aa" data-testid="activities-admin">
@@ -55,6 +57,11 @@
           />
         </li>
       </ul>
+    </section>
+
+    <section class="aa-card" data-testid="activities-admin-federated">
+      <h3 class="aa-title">{{ t('playTogether.admin.federatedTitle') }}</h3>
+      <p class="aa-hint">{{ federatedText }}</p>
     </section>
 
     <section v-if="isAdmin" class="aa-card" data-testid="activities-admin-install">
@@ -138,6 +145,7 @@ import { useT } from '@/composables/useT'
 import { usePlayTogetherStore } from '@/stores/playTogether'
 import {
   PackageRequestError,
+  fetchFederatedActivities,
   installPackage,
   previewPackage,
   removePackage,
@@ -155,6 +163,12 @@ const url = ref('')
 const pending = ref<{ preview: PackagePreview; source: { file: Blob } | { url: string } } | null>(null)
 const installError = ref('')
 const confirming = ref<string | null>(null)
+const federated = ref<boolean | null | undefined>(undefined)
+const federatedText = computed(() => federated.value === undefined
+  ? ''
+  : federated.value === null
+    ? t('playTogether.admin.federatedUnread')
+    : federated.value ? t('playTogether.admin.federatedOn') : t('playTogether.admin.federatedOff'))
 
 const PACKAGE_ERRORS = ['NOT_A_ZIP', 'TOO_LARGE', 'UNEXPECTED_FILE', 'MISSING_FILE', 'BAD_MANIFEST', 'BAD_ENTRY', 'BAD_ICON',
   'BUILTIN_ID', 'TOO_MANY_PACKAGES', 'PACKAGE_CHANGED', 'FETCH_FAILED', 'BAD_URL']
@@ -241,7 +255,10 @@ async function toggle(appId: string, on: boolean): Promise<void> {
   }
 }
 
-onMounted(() => { void store.loadApps(true) })
+onMounted(() => {
+  void store.loadApps(true)
+  void fetchFederatedActivities().then((value) => { federated.value = value })
+})
 </script>
 
 <style scoped>

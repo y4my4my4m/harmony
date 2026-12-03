@@ -22,7 +22,7 @@ const envSchema = z.object({
 
   // Software version, surfaced via NodeInfo, /health, and the federation User-Agent.
   // Bump this on each release (single source of truth for the federation backend).
-  VERSION: z.string().default('1.9.8'),
+  VERSION: z.string().default('1.9.9'),
   
   // Supabase
   SUPABASE_URL: z.string().url(),
@@ -122,6 +122,9 @@ const envSchema = z.object({
   
   // Allow federated voice/video calls
   ALLOW_FEDERATED_VOICE: z.string().transform(v => v === 'true').prefault('true'),
+
+  // Play together with people on other instances: tickets and starts for them, notices to them.
+  ALLOW_FEDERATED_ACTIVITIES: z.string().transform(v => v === 'true').prefault('true'),
 
   // Testing only: server directories on a port other than 443 (GET /directory/remote).
   DIRECTORY_ALLOW_PORTS: z.string().default('false').transform(v => v === 'true'),

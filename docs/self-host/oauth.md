@@ -34,7 +34,26 @@ A person signing in with a provider for the first time gets a new account and
 then picks a username, as after a normal registration; when an account already
 has their address, see [Existing accounts](#existing-accounts). Registration
 set to `invite` or `closed` (`harmony registration`) stops these new accounts
-too: the sign-in service refuses every new account while sign-up is disabled.
+too, unless the provider has a sign-up rule of its own: see
+[New accounts per provider](#new-accounts-per-provider).
+
+### New accounts per provider
+
+Each provider follows the registration policy unless it has a rule of its own,
+set on the admin panel's **Invites** tab or with
+[`harmony auth sign-up`](/self-host/cli#harmony-auth):
+
+| Rule | A first sign-in makes an account for |
+|---|---|
+| Same as registration (default) | Whoever email sign-up admits |
+| Anyone it signs in | Everyone with an account at the provider |
+| Verified addresses at these domains | Addresses the provider reports as verified, at a listed domain or a subdomain of one |
+
+People who already have an account sign in whatever the rule. **Anyone it
+signs in** suits an identity provider only your people have accounts at; on a
+public service such as Discord or Google it admits everyone there. A domain list
+also limits a provider while registration is open. A refused sign-in ends on the
+app's sign-in page with the reason.
 
 A first sign-in through Discord fills in the person's Discord display name and
 avatar, and suggests their Discord username.
@@ -294,7 +313,8 @@ both; the admin panel lists them but cannot change them.
   (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`) or link-local address.
   It checks when you add the provider and again at sign-in. A provider on
   the same machine or LAN needs a DNS name that resolves to a public address
-  from inside the `auth` container.
+  from inside the `auth` container; see
+  [A provider on the same machine or LAN](#a-provider-on-the-same-machine-or-lan).
 - **A userinfo endpoint** that answers with `sub` and `email`. OIDC
   providers have one; see [ID token or userinfo](#id-token-or-userinfo).
 - **An email address**, unless you add the provider with `--email-optional`.
@@ -377,9 +397,76 @@ Authentik's `email` scope sends `email_verified`; see
 [First sign-in and existing accounts](#first-sign-in-and-existing-accounts)
 for when it matters.
 
+### Dex
+
+Dex keeps its clients in its own configuration. Add Harmony under
+`staticClients`, with the redirect URI from
+[step 1](#1-register-harmony-with-the-provider):
+
+```yaml
+staticClients:
+- id: harmony
+  name: Harmony
+  secret: <a long random string>
+  redirectURIs:
+  - https://db.chat.example.com/auth/v1/callback
+```
+
+```bash
+harmony auth add-provider dex --name Dex \
+  --issuer https://sso.example.com/dex \
+  --client-id harmony
+```
+
+The issuer is the address Dex is served at, path included, without a
+trailing slash. With the LDAP connector, Dex's `email` scope sends
+`email_verified: true`; see
+[First sign-in and existing accounts](#first-sign-in-and-existing-accounts)
+for when it matters.
+
+**YunoHost's `dex` app** registers the client when it is installed:
+
+```bash
+yunohost app install dex -a "domain=sso.example.com&path=/dex&oidc_name=harmony&oidc_secret=<a long random string>&oidc_callback=db.chat.example.com/auth/v1/callback"
+```
+
+`oidc_callback` is the redirect URI without `https://`; the app adds the
+scheme. The issuer is then `https://sso.example.com/dex`. That app sends a
+name and an address, no `preferred_username` and no picture: the username of
+a first sign-in is the part of the address before `@`, and the display name
+is the directory's name. Checked with Dex 2.46.1 as packaged by YunoHost.
+
+### A provider on the same machine or LAN
+
+A provider that shares the server or its network often has a name that is
+public from outside and resolves to a LAN address from inside the `auth`
+container. The sign-in service then refuses it with
+`URL cannot resolve to private network addresses`. Give the `auth` container
+the provider's public address in `self-host/docker-compose.override.yml`:
+
+```yaml
+services:
+  auth:
+    extra_hosts:
+      - "sso.example.com:203.0.113.10"
+```
+
+```bash
+cd self-host && docker compose up -d auth
+```
+
+Docker Compose reads that file with `docker-compose.yml` on every command,
+`harmony update` included, so the entry stays when the container is made
+again. A line added to a running container's `/etc/hosts` does not. An
+install whose `self-host/.env` sets `COMPOSE_FILE` (`HARMONY_BUILD=1`) lists
+its files there: add `docker-compose.override.yml` to that list.
+
+The public address has to answer from the server itself. On a home network
+that needs NAT loopback (hairpin NAT) on the router.
+
 ### Any other OIDC provider
 
-Keycloak, Zitadel, Better Auth's OAuth provider, Dex, Kanidm and the like
+Keycloak, Zitadel, Better Auth's OAuth provider, Kanidm and the like
 work the same way. The issuer is the `issuer` value of the provider's
 discovery document; check it before adding:
 
@@ -420,7 +507,10 @@ Authelia (4.39 and later) do. The sign-in service reads only one of the two:
 
 Without `--id-token`, `add-provider` stores the provider with the endpoints
 of its discovery document; a document without `userinfo_endpoint` gives an
-ID token provider. Harmony 1.9.1 to 1.9.7 added every `--issuer` provider as
+ID token provider. So does Amazon Cognito
+(`https://cognito-idp.REGION.amazonaws.com/POOL`): its userinfo sends
+`email_verified` as text, which the sign-in service cannot read, and its ID
+token carries the address. `--userinfo` is refused for it. Harmony 1.9.1 to 1.9.7 added every `--issuer` provider as
 an ID token one, and they stay that way while they work. `harmony auth
 providers` shows each one under **ADDRESS FROM**.
 
@@ -463,7 +553,8 @@ per provider:
 | New, and an account has their address | A new, separate account with the same address | When the address counts as verified, the provider is linked to that account and they are signed in to it; otherwise a separate account is made, and it must confirm its address by email before it can sign in |
 
 Registration set to `invite` or `closed` refuses the new accounts, as it does
-for the built-in providers; existing accounts still sign in.
+for the built-in providers, unless the provider has a
+[rule of its own](#new-accounts-per-provider); existing accounts still sign in.
 
 A new provider is kept apart. `harmony auth add-provider` adds
 `custom:ID=custom:ID` to `PROVIDER_LINKING_DOMAINS` in
@@ -568,7 +659,7 @@ UPDATE public.instance_config
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| `URL cannot resolve to private network addresses` or `URL cannot point to localhost or loopback addresses` | The provider's host resolves to a LAN, loopback or link-local address from the `auth` container | Use a DNS name that resolves to a public address |
+| `URL cannot resolve to private network addresses` or `URL cannot point to localhost or loopback addresses` | The provider's host resolves to a LAN, loopback or link-local address from the `auth` container | Use a DNS name that resolves to a public address, or give the container that address: [A provider on the same machine or LAN](#a-provider-on-the-same-machine-or-lan) |
 | `oidc: issuer mismatch, expected A got B` | `--issuer` differs from the discovery document's `issuer`, often by a trailing `/` | Pass B exactly |
 | `the discovery document of ISSUER names no userinfo_endpoint` | `--userinfo` for a provider without userinfo | Use `--id-token` |
 | `switching custom:ID to read from userinfo makes it again and needs the client secret` | `--userinfo` or `--id-token` changes what the provider reads | Give the secret (prompt, `--client-secret-file` or `HARMONY_OAUTH_CLIENT_SECRET`) |
@@ -578,8 +669,11 @@ UPDATE public.instance_config
 | The provider's page says the redirect URI is invalid | The redirect URI registered with the provider differs | Register `https://db.chat.example.com/auth/v1/callback` exactly |
 | Back on Harmony: `failed to verify ID token`, with `unsupported` algorithm | An ID token provider signs with HS256 | `harmony auth add-provider ID --userinfo`, or give the client an RSA, EC or Ed25519 signing key (Authentik: **Signing Key**) |
 | Back on Harmony: `Error getting user email from external provider`, and `harmony auth providers` says `ID token` | The provider keeps the address for userinfo (Better Auth, Authelia 4.39+) | `harmony auth add-provider ID --userinfo` |
+| Back on Harmony: `Error getting user profile from external provider`, and `harmony logs auth` says `cannot unmarshal string into Go struct field Claims.email_verified` | The provider's userinfo sends `email_verified` as text, as Amazon Cognito does | `harmony auth add-provider ID --issuer URL --id-token` (Cognito needs no `--id-token`); it asks for the client secret |
 | Back on Harmony: `Error getting user email from external provider`, from a userinfo provider | No address from the provider | Grant the `email` scope or map an email claim; or re-add with `--email-optional` |
 | Back on Harmony: `Unverified email with custom:ID` | The provider sent `email_verified: false` and the instance confirms addresses by email | The person confirms through the email they received, or the provider marks addresses verified |
-| Back on Harmony: `Signups not allowed for this instance` | Registration is `invite` or `closed` | `harmony registration open`, or invite the person first |
+| Back on Harmony: `This instance is not taking new accounts.` or `This instance takes new accounts by invitation only.` | Registration is `closed` or `invite`, and the provider follows it | `harmony auth sign-up ID --open` or `--domains`, or invite the person first |
+| Back on Harmony: `Signups not allowed for this instance` | The auth service's own sign-up switch is on (`DISABLE_SIGNUP=true`), which refuses every new account | `harmony registration` with your policy; `harmony doctor` says why the switch stays on |
+| Back on Harmony: `New accounts through this sign-in are limited to some email domains…` or `…need an email address the sign-in provider has verified.` | The provider's domain list does not include the address, or the provider did not mark it verified | Add the domain (`harmony auth sign-up ID --domains`), or have the provider verify addresses |
 | A JSON page saying `custom provider custom:ID not found` | The button outlived its provider | `harmony auth remove-provider ID` |
 | No button | The provider has no entry in `instance_config` (`harmony auth providers` shows `no button`) | Run `harmony auth add-provider ID` again |

@@ -10,7 +10,9 @@
 // it at once. A member whose page closes is out of the call at once, by the user-left its closing page
 // sends; one whose page is killed, or whose session ends elsewhere, once its connection has failed. A
 // session that ends elsewhere (signed out in another tab, revoked) ends the call here with the
-// microphone off and nothing sent. A callee with call notifications off declines.
+// microphone off and nothing sent. A callee with call notifications off declines. The minimized
+// dock's recent speakers are people in the call: one who leaves drops out, and the next call
+// starts with none.
 //
 // The stack runs no Realtime: a scripted server answers joins and heartbeats, delivers every row
 // the database writes to realtime.messages to the sockets that joined its topic, and relays a
@@ -271,6 +273,19 @@ const callRoster = (page: Page) => page.evaluate(() => {
   return root.__vue_app__.config.globalProperties.$pinia._s.get('unifiedVoiceChannel')!.allUsers.map((user) => user.userId)
 })
 const speakingAvatar = (page: Page, user: SpecUser) => row(page, user).locator('.speaking')
+const miniDock = (page: Page) => page.locator('.minimized-meta')
+const recentSpeaker = (page: Page, user: SpecUser) => miniDock(page).getByTestId(`recent-speaker-${user.id}`)
+
+async function minimizeDock(page: Page): Promise<void> {
+  if (!(await page.getByTestId('mini-expand').isVisible())) await page.getByTestId('dock-minimize').click()
+  await expect(miniDock(page)).toBeVisible()
+}
+
+async function leaveVoice(page: Page): Promise<void> {
+  if (await page.getByTestId('mini-expand').isVisible()) await page.getByTestId('mini-expand').click()
+  await page.getByTestId('dock-leave').click()
+  await expect(page.getByTestId('dock-leave')).toHaveCount(0, { timeout: 15_000 })
+}
 const toast = (page: Page, text: string | RegExp) => page.locator('.Vue-Toastification__toast').filter({ hasText: text })
 
 test.beforeAll(async () => {
@@ -298,6 +313,12 @@ test.beforeAll(async () => {
     { conversation_id: conversation, user_id: bob.id },
   ])
   if (parts.error) throw new Error(`participants: ${parts.error.message}`)
+})
+
+// A context closed mid-call sends no leave (no pagehide): its DM call row stays until the sweep
+// finds it unseen for 60 s, and the next test would find that call live.
+test.afterEach(async () => {
+  if (conversation) await sql(`DELETE FROM public.dm_call_participants WHERE conversation_id = '${conversation}'`)
 })
 
 test.afterAll(async () => {
@@ -386,6 +407,63 @@ test('an admin sets the ICE servers; a P2P call connects with them, signals carr
     await a.context().close()
   } finally {
     realtime.stop()
+  }
+})
+
+test('the minimized dock shows recent speakers still in the call; one who left drops out, and the next call starts with none', async ({ browser }) => {
+  test.setTimeout(240_000)
+  const { data: general } = await admin.from('channels').select('category').eq('id', server.generalChannelId).single()
+  const hall = await admin.from('channels')
+    .insert({ server_id: server.id, name: 'hall', type: 1, category: general?.category ?? null })
+    .select('id').single()
+  if (hall.error || !hall.data) throw new Error(`hall: ${hall.error?.message}`)
+  const realtime = new ScriptedRealtime()
+  await realtime.start()
+  try {
+    const a = await openAs(browser, realtime, alice)
+    const b = await openAs(browser, realtime, bob)
+    for (const page of [a, b]) await openChannel(page, server.id, server.generalChannelId)
+
+    await test.step('Bob speaks in the lounge; Alice\'s minimized dock shows him', async () => {
+      await joinVoice(a, lounge)
+      await a.getByTestId('dock-mute').click()
+      await expect(a.getByTestId('dock-mute')).toHaveAttribute('aria-pressed', 'true')
+      await joinVoice(b, lounge)
+      await expect(speakingAvatar(a, bob)).toBeVisible({ timeout: 30_000 })
+      await minimizeDock(a)
+      await expect(recentSpeaker(a, bob)).toBeVisible({ timeout: 10_000 })
+      await expect(miniDock(a).locator('.speaker-item')).toHaveCount(1)
+    })
+
+    await test.step('Bob leaves; the dock counts one and shows no one', async () => {
+      await leaveVoice(b)
+      await expect(row(a, bob)).toHaveCount(0, { timeout: 30_000 })
+      await expect(miniDock(a).locator('.participant-count')).toContainText('1')
+      await expect(miniDock(a).locator('.speaker-item')).toHaveCount(0)
+    })
+
+    await test.step('Bob waits muted in the hall; Alice moves there and her dock shows only herself', async () => {
+      await joinVoice(b, hall.data.id)
+      await b.getByTestId('dock-mute').click()
+      await expect(b.getByTestId('dock-mute')).toHaveAttribute('aria-pressed', 'true')
+      await leaveVoice(a)
+      await joinVoice(a, hall.data.id)
+      // Mute carries into the next call.
+      await expect(a.getByTestId('dock-mute')).toHaveAttribute('aria-pressed', 'true')
+      await a.getByTestId('dock-mute').click()
+      await expect(a.getByTestId('dock-mute')).toHaveAttribute('aria-pressed', 'false')
+      await expect(row(a, bob)).toBeVisible({ timeout: 30_000 })
+      await expect.poll(async () => (await peerConnections(a)).map((p) => p.connection), { timeout: 30_000 }).toContain('connected')
+      await minimizeDock(a)
+      await expect(recentSpeaker(a, alice)).toBeVisible({ timeout: 15_000 })
+      await expect(miniDock(a).locator('.speaker-item')).toHaveCount(1)
+      await expect(recentSpeaker(a, bob)).toHaveCount(0)
+    })
+    await a.context().close()
+    await b.context().close()
+  } finally {
+    realtime.stop()
+    await admin.from('channels').delete().eq('id', hall.data.id)
   }
 })
 

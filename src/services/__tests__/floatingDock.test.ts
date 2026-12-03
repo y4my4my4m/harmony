@@ -110,6 +110,11 @@ describe('floating dock service', () => {
     expect(buildDockState(testDeps).channelName).toBe('Name carol')
   })
 
+  it('names a channel of unknown name in the current language', () => {
+    h.store.currentChannelName = null
+    expect(buildDockState(testDeps).channelName).toBe('voice.voiceChannel')
+  })
+
   it('opens the window, sends state, and resends on change', async () => {
     expect(await floatDock({ x: 10.4, y: 20.6 })).toBe(true)
     expect(h.invoke).toHaveBeenCalledWith('float_dock_open', { x: 10, y: 21 })

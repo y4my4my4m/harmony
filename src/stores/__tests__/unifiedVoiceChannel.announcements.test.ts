@@ -179,6 +179,16 @@ describe('voice announcements wiring', () => {
     expect(announcer.connected).toHaveBeenCalledWith('General')
   })
 
+  it('says a channel of unknown name in the current language', async () => {
+    const { i18n, waitForInitialLocale } = await import('@/i18n')
+    await waitForInitialLocale()
+    const s = store()
+    s.currentChannelName = null
+    s.announceConnected()
+    expect(announcer.connected).toHaveBeenCalledWith(i18n.global.t('voice.voiceChannel'))
+    expect(announcer.connected).not.toHaveBeenCalledWith('voice.voiceChannel')
+  })
+
   it('says "Disconnected" on a leave, not on a dropped connection', async () => {
     let s = store()
     await s.leaveVoiceChannel()

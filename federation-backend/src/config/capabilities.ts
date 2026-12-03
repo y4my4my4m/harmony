@@ -38,6 +38,9 @@ export const CAPABILITIES = [
   // Sign-up captcha: the signup_captcha_* keys of instance_config and signup_captcha_counts, read by
   // before_user_created_hook, and its 428 answer (20261111100001).
   'signup-captcha',
+  // Registration per sign-in method: instance_config.registration_policy and signup_providers,
+  // read by before_user_created_hook, and signup_invite_pass (20261126500001).
+  'signup-methods',
   // leave_thread and thread_departures (20261110300001).
   'thread-departures',
   // Invite widgets for websites: GET /widget/invite/:code and its badge.svg.
@@ -72,6 +75,14 @@ export const CAPABILITIES = [
   // voice_ice_servers names the instance's STUN and TURN servers (20261124100002). An app on an older
   // instance broadcasts its signals itself.
   'signal-relay',
+  // Activity sessions with players of other instances: remote_activity_sessions in
+  // get_activity_sessions and get_activity_session, POST /activities/remote/ticket and
+  // /activities/remote/start (20261130100001). /instance-info's federatedActivities is the switch.
+  'federated-activities',
+  // Direct-message call membership recorded by the database: dm_call_participants, join_dm_call,
+  // heartbeat_dm_call, leave_dm_call and the call-membership broadcast on dm-call:<conversation>
+  // (20261201100001). An app on an older instance reads membership from presence.
+  'dm-call-membership',
 ] as const;
 
 export type Capability = (typeof CAPABILITIES)[number];

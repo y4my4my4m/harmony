@@ -131,7 +131,7 @@ const title = computed(() => {
     return name || (voice.effectiveChannelName as string) || ''
   }
   const channel = channelStore.channels.find((c: { id: string }) => c.id === channelId.value) as { name?: string } | undefined
-  return channel?.name || (voice.currentChannelName as string) || (voice.effectiveChannelName as string) || ''
+  return channel?.name || (voice.currentChannelName as string) || (voice.effectiveChannelName as string) || t('voice.voiceChannel')
 })
 
 const loadMore = () => (isDM.value

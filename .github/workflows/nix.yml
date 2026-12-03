@@ -1,0 +1,137 @@
+name: Nix package
+
+# The Nix package (flake.nix, nix/) is the released .deb with its library paths set for the
+# Nix store. nix/release.json names the release and the hash of its deb.
+#
+# build  On a change to the package: builds it as the tree pins it and runs the smoke test.
+# pin    When a release is published, once a day, and on manual dispatch: points
+#        nix/release.json at the newest published release (scripts/nix-pin.mjs), builds and
+#        smoke-tests that, and commits the file to master. A failed build or smoke test
+#        commits nothing. The daily run covers a missed event and a published tag whose
+#        deb was rebuilt, which changes its hash.
+#
+# A push made with GITHUB_TOKEN starts no workflow: the pin commit runs no CI.
+#
+# Neither job is a required check, so the paths filter is safe here.
+
+on:
+  pull_request:
+    paths:
+      - flake.nix
+      - flake.lock
+      - nix/**
+      - scripts/nix-pin.mjs
+      - src-tauri/linux/smoke-test.sh
+      - .github/workflows/nix.yml
+  push:
+    branches: [master]
+    paths:
+      - flake.nix
+      - flake.lock
+      - nix/**
+      - scripts/nix-pin.mjs
+      - src-tauri/linux/smoke-test.sh
+      - .github/workflows/nix.yml
+  release:
+    types: [published]
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+    inputs:
+      nixpkgs:
+        description: "Also move flake.lock to the current nixos-unstable"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nix-${{ github.event_name == 'pull_request' && github.ref || 'master' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: Build and smoke test
+    if: github.event_name == 'pull_request' || github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+        with:
+          extra_nix_config: experimental-features = nix-command flakes
+      - name: Build
+        run: nix build .#harmony --print-build-logs
+      # NixOS allows unprivileged user namespaces; the runner's AppArmor denies them. The
+      # store holds no setuid helper, so Chromium's sandbox there is namespaces or none.
+      - name: Smoke test
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb xauth dbus
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          SMOKE_SANDBOX=on sh src-tauri/linux/smoke-test.sh "$PWD/result/bin/harmony"
+
+  # The package fetches this repository's release; a fork's releases are not it.
+  pin:
+    name: Pin the newest release
+    if: >-
+      github.repository == 'y4my4my4m/harmony' &&
+      (github.event_name == 'release' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    steps:
+      # A release event checks out its tag by default.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: master
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: ".nvmrc"
+      - name: Read the newest release
+        id: pin
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/nix-pin.mjs
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+        if: steps.pin.outputs.changed == 'true' || inputs.nixpkgs
+        with:
+          extra_nix_config: experimental-features = nix-command flakes
+      - name: Move nixpkgs
+        if: inputs.nixpkgs
+        run: nix flake update nixpkgs
+      - name: Build
+        if: steps.pin.outputs.changed == 'true' || inputs.nixpkgs
+        run: nix build .#harmony --print-build-logs
+      - name: Smoke test
+        if: steps.pin.outputs.changed == 'true' || inputs.nixpkgs
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb xauth dbus
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          SMOKE_SANDBOX=on sh src-tauri/linux/smoke-test.sh "$PWD/result/bin/harmony"
+      # master may have moved during the build: rebase and retry.
+      - name: Commit
+        if: steps.pin.outputs.changed == 'true' || inputs.nixpkgs
+        env:
+          VERSION: ${{ steps.pin.outputs.version }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add nix/release.json flake.lock
+          if git diff --cached --quiet; then
+            echo "Nothing to commit."
+            exit 0
+          fi
+          if git diff --cached --quiet -- nix/release.json; then
+            git commit -m "chore(nix): move nixpkgs"
+          else
+            git commit -m "chore(nix): pin $VERSION"
+          fi
+          for attempt in 1 2 3; do
+            git push origin HEAD:master && exit 0
+            git pull --rebase origin master
+          done
+          exit 1

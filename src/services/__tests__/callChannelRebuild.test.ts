@@ -181,7 +181,7 @@ describe('DM call topic', () => {
   it('is joined again after a server close, tracks this client again and delivers signals', async () => {
     const seen: unknown[] = []
     const off = dmCallSignaling.subscribeToConversation(CONV, (signal) => seen.push(signal.type))
-    void dmCallSignaling.trackCallPresence(CONV, { callType: 'voice', isCaller: true, systemMessageId: null } as any)
+    void dmCallSignaling.announceInCall(CONV, { callType: 'voice', isCaller: true, systemMessageId: null } as any)
     await vi.advanceTimersByTimeAsync(0)
     socket().open()
     await vi.advanceTimersByTimeAsync(0)

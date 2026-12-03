@@ -31,6 +31,7 @@ vi.mock('@/stores/useThreads', () => ({
     upsert: state.upsert,
   }),
   isOptimisticThreadId: () => false,
+  CHANNEL_THREAD_PAGE: 50,
 }))
 vi.mock('@/services/ThreadService', () => ({
   threadService: { createChannelThread: state.createChannelThread, getThread: state.getThread },

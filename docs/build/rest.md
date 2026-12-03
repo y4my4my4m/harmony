@@ -73,6 +73,7 @@ Access levels: **Token** needs any valid bot token. **Installed** needs an activ
 | `GET` | [`/channels/{channel.id}/encryption`](#get-channel-encryption) | `read_messages` | Read the channel's effective message encryption state |
 | `GET` | [`/channels/{channel.id}/bridge-platform`](#bridge-registration-and-consent) | `read_messages` | Read this bot/channel's registered bridge platform |
 | `GET` | [`/channels/{channel.id}/bridge-consent/{user.id}`](#bridge-registration-and-consent) | `read_messages`; registered bridge | Check current member relay consent |
+| `GET` | [`/channels/{channel.id}/bridge-check`](#matrix-send-check) | Token | What a Matrix bridge checks before it relays, in one request |
 | `POST` | [`/channels/{channel.id}/bridge-avatar`](#upload-a-matrix-bridge-avatar) | Scoped Matrix bridge with read/send | Store bounded raster avatar bytes |
 | `POST` | [`/channels/{channel.id}/bridge-files`](#matrix-attachment-bytes) | Bound Matrix bridge with read/send; plaintext | Store bounded attachment bytes in private message media |
 | `GET` | [`/channels/{channel.id}/messages/{message.id}/bridge-files/{index}`](#matrix-attachment-bytes) | Bound Matrix bridge with read/send; current message visibility | Download a stored raw-index attachment, not a supplied URL |
@@ -164,14 +165,73 @@ A message's content is an array of parts. These are the part types a bot sends; 
 |---|---|---|
 | `text` | `text` | Plain text. Markdown in it is rendered by the app. |
 | `url` | `url`, `preview`, optional `label` | A link. Unless `preview` is `false`, the instance fetches a link preview card for it, except for links to the instance itself. A link inside a `text` part gets no card. With `label`, the app shows the label in place of the URL, as a masked link `[label](url)` typed in the app; apps before 1.9.1 show the URL. A label that names another host than the URL's shows the URL instead. |
-| `mention` | `userId`, `username`, `domain`, `isLocal` | A member mention. |
+| `mention` | `userId`, `username`, `domain`, `isLocal` | A member mention; `userId` alone is enough. See [Mentions](#mentions). |
 | `role_mention` | `roleId`, `roleName`, `roleColor` | A role mention; `roleId` `here` is @here. See [Mentions](#mentions). |
 | `channel_mention` | `channelId`, `name`, optional `messageId` | A channel link. The server fills in `serverId` and the stored name. |
 | `emoji` | `emoji`: `{ "id", "name", "url" }` | A custom emoji. |
 | `file` | `url`, `fileType`, optional `fileName`, `fileSize`, `altText`, `path`, `mimeType` | An attachment by URL, or a file the bot [uploaded](#upload-a-file) to the same channel, sent as the upload returned it. `fileType` is `image`, `video`, `audio` or `file`: the app shows images and videos inline, plays `audio` in a player, and links the rest. |
 | `embed` | `url`, `provider`, `previewId`, optional `collapsed` | Kept only when `url` is an `http(s)` URL of at most 2048 characters, `provider` is one of `harmony-post`, `harmony-invite`, `fediverse-post`, `youtube`, `spotify`, `generic`, and `previewId` is a non-empty string; reduced to those fields. |
+| `card` | See [Cards](#cards) | A card the app draws. At most 3 in a message. |
 
 The server drops `system` parts a bot sends, and removes `path` from every part on create and edit, except a `file` part whose `path` is a file this bot uploaded to the message's channel.
+
+### Cards
+
+A `card` part is data the app draws in the viewer's own theme: a leaderboard, a member's progress, the details of a server. A card carries no colour, markup or image URL of its own. Send one only to a gateway whose [`capabilities`](/build/gateway#ready) hold `cards` (Harmony 1.9.9); an older one stores the part, and no app draws it.
+
+```json
+{
+  "content": [
+    { "type": "text", "text": "This week" },
+    {
+      "type": "card",
+      "eyebrow": "Town Hall",
+      "title": "Leaderboard",
+      "media": { "kind": "emoji", "emoji": "🏆" },
+      "blocks": [
+        {
+          "kind": "ranking",
+          "items": [
+            { "rank": 1, "user": "8a1f3b77-…", "name": "Leon", "note": "Level 10", "value": "5,312 XP", "progress": 1 },
+            { "rank": 2, "user": "0b9e5a61-…", "name": "Sumi", "note": "Level 9", "value": "3,890 XP", "progress": 0.73 }
+          ]
+        }
+      ],
+      "footer": "2 members with XP"
+    }
+  ]
+}
+```
+
+| Field | Type | Description |
+|---|---|---|
+| `eyebrow` | string | Small line above the title, at most 80 characters. |
+| `title` | string | At most 160 characters. |
+| `text` | string | Inline Markdown, at most 1500 characters. Every other field is plain text. |
+| `media` | object | `{ "kind": "user", "user", "ring", "badge" }`: an account's avatar, with a progress ring (0 to 1) and a label of at most 8 characters. `{ "kind": "server" }`: the server's icon. `{ "kind": "emoji", "emoji" }`. |
+| `aside` | object | `value` (at most 16 characters) and `label` (at most 24), at the end of the header. |
+| `blocks` | object[] | At most 10; see below. |
+| `footer` | string | At most 200 characters. |
+
+A card needs a `title`, a `text` or a block.
+
+| Block `kind` | Fields |
+|---|---|
+| `text` | `text`: inline Markdown, at most 1000 characters. |
+| `progress` | `value`: 0 to 1. `start` and `end`: labels under the bar, at most 40 characters. |
+| `stats` | Up to 6 `items` of `label` and `value` (at most 40 characters each). |
+| `fields` | Up to 12 `items` of `label` (at most 60 characters), `value` (at most 300) and optional `user`. |
+| `ranking` | Up to 25 `items` of `rank`, `name` (at most 80 characters) and optional `user`, `value`, `note` (at most 24 each) and `progress` (0 to 1). |
+| `commands` | `title` and up to 40 `items` of `name` (at most 60 characters) and `text` (at most 120). |
+| `chips` | `title` and up to 10 `items` of `text` (at most 60 characters) and `color` (`#rrggbb`, such as a role's). |
+
+`user` is an account's ID. The app shows that account's current name and avatar, opens its profile, and marks the viewer's own row of a `ranking`. A card notifies nobody: add a `mention` part beside it.
+
+Longer text is cut, and unknown fields, unknown blocks and malformed items are dropped. A card with nothing left to draw is dropped whole.
+
+After each card the server stores a `text` part with `cardFallback: true` that spells the card out, at most 1000 characters. Search, AutoMod, notifications, bridges and apps before 1.9.9 read it, and it counts toward the message length limit. A part with `cardFallback` that a bot sends is dropped, so content read back from a message can be sent again. Only a bot's message draws cards.
+
+Members on other Harmony instances (1.9.9 and later) see the card too. Their instance takes cards only from the server's own signed message for a bot, reduces each card by the same limits and writes its text part itself. A `user` reaches it as the account's address and shows as that account only when the instance already knows it; otherwise the item keeps its name and loses the link. Instances before 1.9.9 and other fediverse software read the text.
 
 ### Photo and video metadata
 
@@ -181,8 +241,9 @@ The text parts of a message may hold at most the instance's message length limit
 
 ### Mentions
 
-Before storing, the server checks `role_mention` and `channel_mention` parts against the channel's server:
+Before storing, the server checks `mention` parts against the accounts it knows, and `role_mention` and `channel_mention` parts against the channel's server:
 
+- A `mention` whose `userId` is an account's ID is stored with that account's `username`, `domain` and `isLocal`, whatever the bot sent. Events and interactions name a member without a host, so send the `userId`. Harmony before 1.9.9 stores the fields as sent. A `mention` of no known account, or of a person a bridge relays, stays as sent.
 - A `role_mention` naming a role of that server keeps its part, with the stored role name and color. A `channel_mention` naming a channel of that server keeps its part, with the stored name and the server's ID. Any other such part becomes the text `@roleName` or `#name`.
 - @everyone (the server's default role) and @here (`{ "type": "role_mention", "roleId": "here" }`) stay mentions only when the installation has `mention_everyone`; otherwise they become the text `@everyone` or `@here`. @here notifies the members who are online and can view the channel.
 - Another role notifies its members when it is mentionable, or when the installation has `mention_everyone`.
@@ -519,12 +580,37 @@ These endpoints require a currently registered Matrix binding and channel read/s
 
 | Method | Path | Result |
 |---|---|---|
-| `PUT` | `/channels/{channel.id}/bridge-room` | Bind `{ "room_id": "!opaqueRoomId", "initial_sender_mode": "ghost" }`; `relay` is also valid. Returns the current `{ "room_id", "sender_mode" }`, preserving later manager changes. |
-| `GET` | `/channels/{channel.id}/bridge-room` | The current binding and manager-selected sender mode. |
-| `GET` | `/channels/{channel.id}/bridge-members` | Array of eligible native members: `id`, `username`, `display_name`, `avatar_url`, `domain`, `is_local`, `nickname`. Accepted, channel-visible local members only, excluding opt-outs and deleted accounts; nickname takes display-name precedence. |
+| `PUT` | `/channels/{channel.id}/bridge-room` | Bind `{ "room_id": "!opaqueRoomId", "initial_sender_mode": "ghost" }`; `relay` is also valid. A pair a manager named by alias also needs `room_alias`, the alias the room was resolved from. Returns the current `{ "room_id", "sender_mode" }`, preserving later manager changes. `409` `room_in_use`: another channel has the room. `409` `room_changed`: the channel is paired with another room; a [managed bridge](/build/bridges#matrix-config) reads its configuration again, a custom bot unpairs first. |
+| `GET` | `/channels/{channel.id}/bridge-room` | The current binding and manager-selected sender mode. `room_id` is `null` while a managed pair is not bound, and for any pair whose room a [room code](/build/bridges#room-codes) linked to another channel. A custom bot's channel that was never bound answers `503`. |
+| `GET` | `/channels/{channel.id}/bridge-members` | Array of eligible native members: `id`, `username`, `display_name`, `avatar_url`, `domain`, `is_local`, `nickname`. Accepted, channel-visible local members only, excluding opt-outs and deleted accounts; nickname takes display-name precedence. `?user_id={user.id}` answers that member alone, or an empty array, under the same rules (Harmony 1.9.9). |
 | `GET` | `/channels/{channel.id}/bridge-members/{user.id}/avatar` | Optional `{ "data": "<base64>", "content_type": "image/png" }` from the current eligible member's own Harmony avatars storage object. No caller-supplied URL/path; no external hosts, redirects or SVG. Raster bytes are metadata-stripped and capped at 1 MiB. |
 
-Malformed room/mode/user IDs return `400`, missing binding or permissions `403`, and unavailable or malformed binding/consent data `503`. A room cannot be reassigned without unpairing. The avatar endpoint returns `404` for an ineligible member or unsupported/missing picture. Bundled default avatars and external avatar URLs are not mirrored; omit the optional picture rather than discarding text. Mode/member snapshots never replace final delivery-time consent checks.
+Malformed room/mode/user IDs return `400`, missing binding or permissions `403`, and unavailable or malformed binding/consent data `503`. A bridge cannot reassign a bound room. The avatar endpoint returns `404` for an ineligible member or unsupported/missing picture. Bundled default avatars and external avatar URLs are not mirrored; omit the optional picture rather than discarding text. Mode/member snapshots never replace final delivery-time consent checks.
+
+### Matrix send check
+
+`GET /channels/{channel.id}/bridge-check` answers in one request what the routes above do apart, for a Matrix bridge to read before it relays a message (`matrix_bridge_check` in the gateway's [capabilities](/build/gateway#ready), Harmony 1.9.9; a gateway without it answers `404`). `?user_id={user.id}` adds the member who wrote the message, or is mentioned in it.
+
+```json
+{
+  "platform": "matrix",
+  "room_id": "!abc:example.org",
+  "sender_mode": "ghost",
+  "messages_encrypted": false,
+  "relay_allowed": true,
+  "member": { "id": "7b0c…", "username": "alice", "display_name": "Alice", "avatar_url": null, "domain": "harmony.example.com", "is_local": true, "nickname": null }
+}
+```
+
+| Field | As |
+|---|---|
+| `platform` | `bridge-platform`: `matrix`, or `null` when the bot has no Matrix binding here or may not read or send in the channel. Every other field is then `null`. |
+| `room_id`, `sender_mode` | `GET bridge-room`. `room_id` is `null` for every channel that holds no room. |
+| `messages_encrypted` | [`GET /channels/{channel.id}/encryption`](#get-channel-encryption). |
+| `relay_allowed` | `bridge-consent`; `null` without `user_id`. |
+| `member` | The entry of `bridge-members?user_id=`, in the same shape; `null` when that list is empty, and without `user_id`. |
+
+Nothing in the answer is cached. A malformed channel or user ID answers `400`, a failed or malformed lookup `503`: do not relay then. Relay only with `platform` `matrix`, the expected `room_id`, `messages_encrypted` `false` and `relay_allowed` `true`.
 
 ### Matrix attachment bytes
 
@@ -904,4 +990,4 @@ The gateway serves these outside `/api/v1`. The app and bridge programs call the
 | `GET` | `/bridged-users/server/{server.id}` | User session; member of the server | The registered members of all the server's channels, one entry per remote ID. |
 | `POST` | `/attachments/refresh` | User session; views the message's channel | Body `{ "messageId" }`. Sends [`REFRESH_ATTACHMENTS`](/build/gateway#refresh-attachments) to the message's bot while it is connected; otherwise the gateway re-signs expired Discord links itself with the instance Discord bot. |
 | `GET` | `/bridge-setup/{pairing code}` | None | Legacy Discord bridge pairing lookup; see [Writing a bridge](/build/bridges#legacy-pairing-codes). |
-| | `/bridge/v2/…` | Varies | The [Bridge v2 API](/build/bridges#bridge-v2-endpoints). |
+| | `/bridge/v2/…` | Varies | The [Bridge v2 API](/build/bridges#bridge-v2-endpoints), and for Matrix [`/bridge/v2/matrix/…`](/build/bridges#matrix-bridge-setup). |

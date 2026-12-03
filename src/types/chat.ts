@@ -289,6 +289,8 @@ export enum UserStatus {
 export interface TextContent {
   type: 'text';
   text: string;
+  /** Stands in for the card part before it (utils/cardParts.ts). */
+  cardFallback?: boolean;
 }
 
 export interface UrlContent {
@@ -609,6 +611,45 @@ export interface RoleMenuContent {
   title?: string;
 }
 
+export type CardMedia =
+  /** An account's avatar; `ring` draws a progress ring (0 to 1) around it, `badge` a pill on it. */
+  | { kind: 'user'; user: string; ring?: number; badge?: string }
+  /** The icon of the server the message is in. */
+  | { kind: 'server' }
+  | { kind: 'emoji'; emoji: string };
+
+/** An entry of a card block; which fields are set depends on the block. */
+export interface CardItem {
+  label?: string;
+  value?: string;
+  name?: string;
+  text?: string;
+  note?: string;
+  rank?: number;
+  user?: string;
+  /** 0 to 1. */
+  progress?: number;
+  color?: string;
+}
+
+export type CardBlock =
+  | { kind: 'text'; text: string }
+  /** `value`: 0 to 1. */
+  | { kind: 'progress'; value: number; start?: string; end?: string }
+  | { kind: 'stats' | 'fields' | 'ranking' | 'commands' | 'chips'; title?: string; items: CardItem[] };
+
+/** A card of a bot's message (utils/cardParts.ts). Text fields are plain; `text` takes inline Markdown. */
+export interface CardContent {
+  type: 'card';
+  eyebrow?: string;
+  title?: string;
+  text?: string;
+  media?: CardMedia;
+  aside?: { value: string; label?: string };
+  blocks: CardBlock[];
+  footer?: string;
+}
+
 export type EncryptedPayloadMap = Record<string, string>
 
 /** metadata.webhook: the name and avatar a channel webhook posted under. */
@@ -635,7 +676,7 @@ export interface MessageInteraction {
   followup?: boolean;
 }
 
-export type MessagePart = TextContent | UrlContent | EmbedContent | MentionContent | RoleMentionContent | EmojiContent | HashtagContent | ChannelMentionContent | FileContent | StickerContent | SystemContent | PollContent | RoleMenuContent;
+export type MessagePart = TextContent | UrlContent | EmbedContent | MentionContent | RoleMentionContent | EmojiContent | HashtagContent | ChannelMentionContent | FileContent | StickerContent | SystemContent | PollContent | RoleMenuContent | CardContent;
 
 export type BridgePlatform = 'discord' | 'matrix';
 

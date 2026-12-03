@@ -53,6 +53,10 @@ export interface MemberInfo {
   /** Display name as stored, custom emojis as :shortcodes:. */
   name: string
   username: string
+  /** ActivityPub actor id; null when the profile has none. Relays before 1.9.9 send neither. */
+  actor?: string | null
+  /** Domain of the member's instance. */
+  instance?: string | null
   avatarUrl: string | null
   nameEmojis: NameEmoji[]
   /** Relay clock, ms. */

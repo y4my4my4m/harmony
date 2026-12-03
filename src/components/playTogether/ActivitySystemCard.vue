@@ -1,11 +1,12 @@
 <!--
   Join control of an activity_started system row: the live player count and Join while the
-  session runs, "Playing" while this client is in it. Reads the session on mount and every POLL_MS
-  while it is active and on screen.
+  session runs, "Playing" while this client is in it, and the instance hosting a session another
+  instance runs. Reads the session on mount and every POLL_MS while it is active and on screen.
 -->
 <template>
   <span v-if="session && session.status === 'active'" class="pt-card" data-testid="activity-system-card">
-    <span class="pt-card__count">{{ t('playTogether.playing', { n: session.members.length }, session.members.length) }}</span>
+    <span class="pt-card__count">{{ t('playTogether.playing', { n: count }, count) }}</span>
+    <span v-if="session.host" class="pt-card__host" data-testid="activity-system-host">{{ t('playTogether.hostedOn', { host: session.host }) }}</span>
     <button
       v-if="!store.isJoined(session.id) && !session.refusal"
       type="button"
@@ -20,7 +21,7 @@
 </template>
 
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useT } from '@/composables/useT'
 import { usePlayTogetherStore } from '@/stores/playTogether'
 import { getSession, type ActivitySession } from '@/services/playTogether/sessions'
@@ -32,6 +33,7 @@ const { t } = useT()
 const store = usePlayTogetherStore()
 const session = ref<ActivitySession | null>(null)
 const joining = ref(false)
+const count = computed(() => Math.max(session.value?.member_count ?? 0, session.value?.members.length ?? 0))
 let timer: ReturnType<typeof setInterval> | null = null
 
 async function read(): Promise<void> {
@@ -75,6 +77,7 @@ onBeforeUnmount(() => {
 }
 
 .pt-card__count,
+.pt-card__host,
 .pt-card__in {
   font-size: var(--font-size-xs, 12px);
   color: var(--text-muted);

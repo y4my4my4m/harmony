@@ -71,6 +71,7 @@
       :channel-name="effectiveChannelName"
       :username="effectiveDMUsername"
       :allow-polls="pollsAllowed"
+      :allow-activities="!!activities"
       :allow-role-menus="roleMenusAllowed"
       :encrypted-room="composerEncrypted"
       :draft-key="draftKey"
@@ -84,6 +85,7 @@
       @edit-last-message="handleEditLastMessage"
       @sendGif="handleSendGif"
       @createPoll="openPollModal"
+      @openActivities="openActivities"
     >
       <!-- Shares the strip under the field with the typing indicator. -->
       <template #status-end>
@@ -216,6 +218,9 @@
   import { useActivityPubStore } from '@/stores/useActivityPub';
   import { useThemeStore } from '@/stores/useTheme';
   import { useDraftsStore } from '@/stores/drafts';
+  import { usePlayTogetherStore } from '@/stores/playTogether';
+  import { useUnifiedVoiceChannelStore } from '@/stores/unifiedVoiceChannel';
+  import { VOICE_CHANNEL_TYPE } from '@/utils/channelName';
   import type { Message, Gif, Emoji, MessagePart } from '@/types';
   import { classifySendFailure, permissionRefusalMessage } from '@/utils/sendFailure';
   import { useOutboxStore, withPendingRows } from '@/stores/useOutbox';
@@ -293,6 +298,7 @@ import { useFileDragOverlay } from '@/composables/useFileDragOverlay';
   const dmStore = useDMStore();
   const themeStore = useThemeStore();
   const draftsStore = useDraftsStore();
+  const playTogether = usePlayTogetherStore();
   const outbox = useOutboxStore();
   const { hasCurrentUserPermission, Permission, isCurrentUserServerOwner } = useServerPermissions();
 
@@ -383,6 +389,37 @@ import { useFileDragOverlay } from '@/composables/useFileDragOverlay';
   const openPollModal = () => {
     if (pollsAllowed.value) showPollModal.value = true;
   };
+
+  // DMs, groups, and text and voice channels. A voice channel has one game for its chat and its call.
+  const voiceStore = useUnifiedVoiceChannelStore();
+  const activities = computed(() => {
+    if (props.isDM) {
+      const conversation = dmStore.conversations.find(c => c.id === props.conversationId);
+      if (!conversation || !playTogether.appsFor(conversation.type === 'group' ? 'group' : 'direct').length) return null;
+      return { target: { kind: 'conversation' as const, id: conversation.id }, type: conversation.type };
+    }
+    const channelId = props.channelId || serverChannelStore.currentChannelId;
+    const channel = serverChannelStore.channels.find(ch => ch.id === channelId);
+    if (!channel) {
+      // The call's side chat while another server is in view: the call's channel, on a server hosted here.
+      const callServer = voiceStore.currentServerId;
+      if (!channelId || channelId !== voiceStore.currentChannelId || !callServer || callServer === 'dm'
+        || voiceStore.isFederatedChannel || !playTogether.appsFor('voice').length) return null;
+      return { target: { kind: 'channel' as const, id: channelId, serverId: callServer, voice: true }, type: null };
+    }
+    const serverId = channel.server_id ?? serverChannelStore.currentServerId;
+    const type = Number(channel.type ?? 0);
+    const voice = type === VOICE_CHANNEL_TYPE;
+    // A copy's channel starts on its server's instance (playTogether.start), which needs this one to have it.
+    if (!serverId || (type !== 0 && !voice)
+      || (serverChannelStore.currentServer?.is_local_server === false && !hasCapability('federated-activities'))
+      || !playTogether.appsFor(voice ? 'voice' : 'channel').length) return null;
+    return { target: { kind: 'channel' as const, id: channel.id, serverId, voice }, type: null };
+  });
+  const openActivities = () => {
+    if (activities.value) playTogether.openLauncher(activities.value.target, activities.value.type);
+  };
+  onMounted(() => { void playTogether.loadApps(); });
   const handlePollCreated = (row: Record<string, any>) => {
     showPollModal.value = false;
     handleDontReply();
@@ -625,12 +662,12 @@ import { useFileDragOverlay } from '@/composables/useFileDragOverlay';
           if (svc.isInitialized() && svc.isUnlocked()) {
             const hasKey = await svc.hasRecoveryKey()
             if (hasKey) {
-              encryptionStatusData.value = { level: 'active', icon: 'lock', text: 'End-to-end encrypted' }
+              encryptionStatusData.value = { level: 'active', icon: 'lock', text: t('channelEncryption.status.active') }
             } else {
               encryptionStatusData.value = {
                 level: 'locked',
                 icon: 'unlock',
-                text: 'Encryption enabled but keys not set up',
+                text: t('channelEncryption.dmStatus.noKeys'),
                 showSetup: true
               }
             }
@@ -640,14 +677,14 @@ import { useFileDragOverlay } from '@/composables/useFileDragOverlay';
               encryptionStatusData.value = {
                 level: 'locked',
                 icon: 'unlock',
-                text: 'Encryption enabled - unlock to read encrypted messages',
+                text: t('channelEncryption.dmStatus.locked'),
                 showUnlock: true
               }
             } else {
               encryptionStatusData.value = {
                 level: 'locked',
                 icon: 'unlock',
-                text: 'Encryption enabled - set up your keys to participate',
+                text: t('channelEncryption.dmStatus.setup'),
                 showSetup: true
               }
             }
@@ -726,8 +763,8 @@ import { useFileDragOverlay } from '@/composables/useFileDragOverlay';
         // went out unencrypted, which is also surfaced here.
         const detail = (e as CustomEvent).detail || {}
         sendError.value = detail.failClosed
-          ? 'Encryption failed - message NOT sent (confirm fallback to send unencrypted)'
-          : 'Encryption failed - message sent unencrypted'
+          ? t('channelEncryption.sendFallback.notSent')
+          : t('channelEncryption.sendFallback.sentUnencrypted')
         setTimeout(() => { sendError.value = null }, 6000)
       };
 
@@ -1180,7 +1217,7 @@ import { useFileDragOverlay } from '@/composables/useFileDragOverlay';
             // rather than a "send plaintext" prompt. A refusal carrying a
             // reason has its own toast and setup or unlock prompt.
             if (!error?.reason) {
-              toast.error(msg || 'This channel requires end-to-end encryption.')
+              toast.error(msg || t('channelEncryption.sendFallback.required'))
             }
             messageInputRef.value?.flashRejection?.()
             restoreDraft()
@@ -1250,7 +1287,7 @@ import { useFileDragOverlay } from '@/composables/useFileDragOverlay';
 
         const outcome = await sendToTarget(target, authorId, messageParts, replyMessageId, { turn })
         if (outcome === 'declined') {
-          sendError.value = 'Message was not sent.'
+          sendError.value = t('channelEncryption.sendFallback.declined')
           setTimeout(() => { sendError.value = null }, 6000)
           return 'declined'
         }

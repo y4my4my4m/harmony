@@ -121,6 +121,9 @@ test.beforeAll(async () => {
   })
   if (threadError) throw new Error(`thread: ${threadError.message}`)
   threadId = created as string
+  // The sidebar lists joined threads only.
+  const { error: joinError } = await readerClient.from('thread_members').insert({ thread_id: threadId, user_id: reader.id })
+  if (joinError) throw new Error(`join thread: ${joinError.message}`)
 
   // Rail: one server muted by the reader, one with an unread message and no mention.
   mutedServer = await seedServer(admin, owner, `Muted ${owner.username}`)
@@ -624,7 +627,7 @@ test('thread panel: a modal dialog; focus moves in, Escape closes and returns to
     releaseMembership()
     await membership
     await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))))
-    await expect(menu.getByRole('menuitem', { name: /Join thread/ })).toBeVisible()
+    await expect(menu.getByRole('menuitem', { name: /Leave thread/ })).toBeVisible()
     await expectFocused(menu.getByRole('menuitem').first())
     await page.keyboard.press('Escape')
     await expect(menu).toBeHidden()

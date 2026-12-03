@@ -4,11 +4,13 @@
  * answer that lands while the caller's own join is in flight. A busy answer
  * ends a direct call. A refused call never asks to switch calls or leaves the
  * caller's current channel. As a receiver, a caller's ring timeout shows
- * nothing. Join does not join a call nobody is present in any more.
+ * nothing. Join does not join a call nobody is in any more.
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { shallowMount, type VueWrapper } from '@vue/test-utils'
+import { createI18n } from 'vue-i18n'
+import en from '@/locales/en.json'
 
 const rt = vi.hoisted(() => {
   const channels: any[] = []
@@ -36,8 +38,11 @@ const rt = vi.hoisted(() => {
   for (const m of ['select', 'eq', 'is', 'in', 'upsert', 'update', 'insert']) query[m] = () => query
   query.maybeSingle = async () => ({ data: null, error: null })
   query.single = async () => ({ data: null, error: null })
+  // dm_call_participants rows the call channel reads once subscribed.
+  const rows: any[] = []
+  const members = { select: () => ({ eq: async () => ({ data: [...rows], error: null }) }) }
   const rpcResult = async (name: string) => ({ data: name === 'start_dm_call_message' ? 'msg-1' : 1, error: null })
-  return { channels, make, query, rpcResult, rpc: vi.fn(rpcResult) }
+  return { channels, make, query, rows, members, rpcResult, rpc: vi.fn(rpcResult) }
 })
 
 vi.mock('@/stores/playTogether', () => ({
@@ -51,7 +56,7 @@ vi.mock('@/supabase', () => ({
   supabase: {
     channel: (topic: string) => rt.make(topic),
     rpc: rt.rpc,
-    from: () => rt.query,
+    from: (table: string) => (table === 'dm_call_participants' ? rt.members : rt.query),
   },
 }))
 
@@ -151,6 +156,8 @@ vi.mock('@/components/DisplayName.vue', () => stub('DisplayName'))
 vi.mock('@/components/dm/GroupSettingsModal.vue', () => stub('GroupSettingsModal'))
 vi.mock('@/components/search/MessageSearchModal.vue', () => stub('MessageSearchModal'))
 
+const i18n = createI18n({ legacy: false, locale: 'en', messages: { en } })
+
 import DMHeader from '../DMHeader.vue'
 import { CallRingLimitedError, dmCallSignaling } from '@/services/DMCallSignaling'
 import { useUnifiedVoiceChannelStore } from '@/stores/unifiedVoiceChannel'
@@ -181,7 +188,7 @@ let wrapper: VueWrapper | null = null
 const mountHeader = () => {
   wrapper = shallowMount(DMHeader, {
     props: { conversation },
-    global: { directives: { 'click-outside': {} } },
+    global: { plugins: [i18n], directives: { 'click-outside': {} } },
   })
   return wrapper
 }
@@ -189,6 +196,7 @@ const mountHeader = () => {
 beforeEach(() => {
   dmCallSignaling.cleanup()
   rt.channels.length = 0
+  rt.rows.length = 0
   rt.rpc.mockReset().mockImplementation(rt.rpcResult)
   playAudio.mockClear()
   Object.values(toast).forEach((fn) => fn.mockClear())
@@ -227,7 +235,7 @@ describe('DMHeader outgoing call', () => {
     const member = (id: string) => ({ id, username: id, is_local: true })
     wrapper = shallowMount(DMHeader, {
       props: { conversation: { id: CONV, type: 'group', name: 'Group', participants: [member('me'), member('b'), member('c')] } as any },
-      global: { directives: { 'click-outside': {} } },
+      global: { plugins: [i18n], directives: { 'click-outside': {} } },
     })
     await settle()
     await wrapper.find('.voice-btn').trigger('click')
@@ -477,7 +485,7 @@ describe('DMHeader outgoing call', () => {
       return { roomName: `federated-dm-${conversationId}-1`, callId: 'c1' } as any
     })
     const end = vi.spyOn(dmCallSignaling, 'endFederatedCall').mockResolvedValue()
-    wrapper = shallowMount(DMHeader, { props: { conversation: fed }, global: { directives: { 'click-outside': {} } } })
+    wrapper = shallowMount(DMHeader, { props: { conversation: fed }, global: { plugins: [i18n], directives: { 'click-outside': {} } } })
     await settle()
     await wrapper.find('.voice-btn').trigger('click')
     await settle()
@@ -514,7 +522,7 @@ describe('DMHeader outgoing call', () => {
     const fed = { ...conversation, other_user: { ...conversation.other_user, is_local: false, federated_id: 'https://remote.example/users/them' } }
     const single = vi.spyOn(rt.query, 'single').mockResolvedValue({ data: { federated_id: 'https://harmony.test/users/me', username: 'me' }, error: null })
     const initiate = vi.spyOn(dmCallSignaling, 'initiateFederatedCall').mockRejectedValue(new CallRingLimitedError(LIMITED))
-    wrapper = shallowMount(DMHeader, { props: { conversation: fed }, global: { directives: { 'click-outside': {} } } })
+    wrapper = shallowMount(DMHeader, { props: { conversation: fed }, global: { plugins: [i18n], directives: { 'click-outside': {} } } })
     await settle()
     await wrapper.find('.voice-btn').trigger('click')
     await settle()
@@ -543,19 +551,19 @@ describe('DMHeader outgoing call', () => {
 })
 
 describe('DMHeader Join', () => {
-  const present = () => [{ callType: 'voice', joinedAt: new Date().toISOString(), isCaller: true, systemMessageId: null }]
+  const member = (profileId: string) => ({
+    profile_id: profileId, call_type: 'voice', is_caller: true, system_message_id: null, joined_at: new Date().toISOString(),
+  })
 
   it('Join on a call everyone has left does not join, says the call ended and goes', async () => {
+    rt.rows.push(member('them'))
     const header = mountHeader()
     await settle()
     const channel = rt.channels.find((c) => c.topic === `dm-call:${CONV}`)
-    channel.presenceState.mockReturnValue({ them: present() })
-    channel.handlers['presence:sync']()
-    await settle()
     expect(header.find('.join-call-btn').exists()).toBe(true)
 
-    channel.presenceState.mockReturnValue({})
-    channel.handlers['presence:sync']()
+    rt.rows.length = 0
+    channel.handlers['broadcast:call-membership']({ payload: { type: 'left', conversationId: CONV, profileId: 'them', reason: 'timeout' } })
     await header.find('.join-call-btn').trigger('click')
     await settle()
 

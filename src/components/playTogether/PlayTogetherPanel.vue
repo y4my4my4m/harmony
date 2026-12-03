@@ -1,12 +1,14 @@
 <!--
-  Play together in a conversation, a text channel or the call stage.
+  Play together in a conversation, a text or voice channel, or the call stage.
 
   While this client is in the session running here: the panel, its bar and the area the frame lays
   itself over (PlayTogetherHost). Docked, the panel sits above the messages at a height dragged
   from its bottom edge (kept per device); expanded, it covers the view below the header. On the
-  stage it fills its container.
-  While someone else's session runs here: a banner with Join. Sessions are read on mount and every
-  POLL_MS while mounted and visible.
+  stage it fills its container. A voice channel's game this client plays from that channel's call
+  belongs on the stage (stores/playTogether onCallStage): the channel's docked panel holds nothing.
+  While a session this client is not in runs here: a banner with Join. Sessions are read on mount and every
+  POLL_MS while mounted and visible. A session another instance hosts says which one, on the banner
+  and above the game: its relay carries the game's traffic and sees each player's address.
 -->
 <template>
   <section
@@ -71,6 +73,10 @@
       <Icon name="shield" :size="13" />
       <span>{{ t('playTogether.thirdPartyNotice') }}</span>
     </p>
+    <p v-if="store.joined!.session.host" class="pt-panel__notice" data-testid="play-together-hosted-on">
+      <Icon name="globe" :size="13" />
+      <span>{{ t('playTogether.hostedOnNotice', { host: store.joined!.session.host }) }}</span>
+    </p>
     <div ref="frameArea" class="pt-panel__frame" data-testid="play-together-slot" />
     <div
       v-if="!expanded && !stage"
@@ -88,7 +94,7 @@
   </section>
 
   <div
-    v-else-if="running && !stage && banner"
+    v-else-if="running && !stage && banner && !store.isJoined(running.id)"
     class="pt-banner"
     data-testid="play-together-banner"
   >
@@ -119,6 +125,7 @@
       <template v-else>{{ t('playTogether.bannerEmpty', { app: bannerApp }) }}</template>
     </span>
     <span v-if="runningApp?.source === 'package'" class="pt-chip" data-testid="play-together-banner-third-party">{{ t('playTogether.thirdParty') }}</span>
+    <span v-if="running.host" class="pt-chip" data-testid="play-together-banner-host">{{ t('playTogether.hostedOn', { host: running.host }) }}</span>
     <span v-if="running.refusal" class="pt-banner__refusal" data-testid="play-together-refusal">{{ store.refusalText(running.refusal) }}</span>
     <button
       v-else
@@ -163,7 +170,7 @@ let pollTimer: ReturnType<typeof setInterval> | null = null
 
 const here = computed(() => {
   const joined = store.joined
-  return !!joined && targetKey(joined.target) === targetKey(props.target)
+  return !!joined && targetKey(joined.target) === targetKey(props.target) && (props.stage || !store.onCallStage)
 })
 const expanded = computed(() => here.value && !props.stage && store.mode === 'expanded')
 const label = computed(() => (store.joined ? store.appLabel(store.joined.app).name : ''))

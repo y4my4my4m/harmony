@@ -65,6 +65,10 @@ function fakeDeps(): Fake {
         fake.checked.push(token)
         return new Promise(() => {})
       }
+      if (token.startsWith('hat1.')) {
+        const [, id, session] = token.split('.')
+        return NAMES[id] && !fake.signedOut.has(id) ? { profileId: id, expiresAt: fake.expiresAt, session } : null
+      }
       const id = token.replace(/^token-/, '')
       return NAMES[id] && !fake.signedOut.has(id) ? { profileId: id, expiresAt: fake.expiresAt } : null
     },
@@ -78,8 +82,9 @@ function fakeDeps(): Fake {
           id: profileId,
           username: NAMES[profileId],
           display_name: NAMES[profileId].toUpperCase(),
-          avatar_url: null,
+          avatar_url: profileId === DAVE ? '/storage/v1/object/public/avatars/dave.png' : null,
           display_name_emojis: profileId === ALICE ? ALICE_EMOJIS : undefined,
+          ...(profileId === ERIN ? { is_local: false, federated_id: 'https://peer.test/users/erin', domain: 'peer.test' } : { is_local: true }),
         },
         can_end: fake.canEnd.has(profileId),
       }
@@ -251,10 +256,56 @@ describe('activity relay: joining', () => {
     expect(await client.next('error')).toMatchObject({ code: 'REFUSED', refusal: 'UNSUPPORTED_VERSION' })
   })
 
-  it('refuses an origin outside the allowed list before the upgrade', async () => {
-    const ws = new WebSocket(url, { headers: { Origin: 'https://evil.example' } })
-    const status = await new Promise<number>((resolve) => ws.once('unexpected-response', (_req, res) => resolve(res.statusCode ?? 0)))
-    expect(status).toBe(403)
+  it('refuses an access token from a page outside the allowed origins, without checking it', async () => {
+    const client = await open({ Origin: 'https://evil.example' })
+    client.send({ op: 'hello', v: 1, token: `token-${ALICE}`, session: SESSION })
+    expect(await client.next('error')).toMatchObject({ code: 'UNAUTHORIZED', fatal: true })
+    expect((await client.closed).code).toBe(CLOSE.UNAUTHORIZED)
+    expect(deps.syncs).toEqual([])
+  })
+
+  it('takes an access token from an allowed origin', async () => {
+    const client = await open({ Origin: 'https://app.example' })
+    client.send({ op: 'hello', v: 1, token: `token-${ALICE}`, session: SESSION })
+    expect((await client.next('welcome')).you.id).toBe(ALICE)
+  })
+
+  it('takes a ticket from any page, for the session it names only', async () => {
+    const client = await open({ Origin: 'https://other-instance.example' })
+    client.send({ op: 'hello', v: 1, token: `hat1.${ERIN}.${SESSION}`, session: SESSION })
+    const welcome = await client.next('welcome')
+    expect(welcome.you).toMatchObject({ id: ERIN, actor: 'https://peer.test/users/erin', instance: 'peer.test' })
+
+    const other = await open({ Origin: 'https://other-instance.example' })
+    other.send({ op: 'hello', v: 1, token: `hat1.${FRED}.0a0a0a0a-0000-4000-8000-000000000099`, session: SESSION })
+    expect(await other.next('error')).toMatchObject({ code: 'UNAUTHORIZED' })
+    expect((await other.closed).code).toBe(CLOSE.UNAUTHORIZED)
+  })
+
+  it('refuses an access token in auth on a socket from another origin, and a ticket of another session', async () => {
+    const client = await open({ Origin: 'https://other-instance.example' })
+    client.send({ op: 'hello', v: 1, token: `hat1.${ERIN}.${SESSION}`, session: SESSION })
+    await client.next('welcome')
+    client.send({ op: 'auth', token: `hat1.${ERIN}.${SESSION}` })
+    await sleep(30)
+    expect(client.ws.readyState).toBe(WebSocket.OPEN)
+    client.send({ op: 'auth', token: `token-${ERIN}` })
+    expect((await client.closed).code).toBe(CLOSE.UNAUTHORIZED)
+
+    const again = await open({ Origin: 'https://other-instance.example' })
+    again.send({ op: 'hello', v: 1, token: `hat1.${ERIN}.${SESSION}`, session: SESSION })
+    await again.next('welcome')
+    again.send({ op: 'auth', token: `hat1.${ERIN}.0a0a0a0a-0000-4000-8000-000000000099` })
+    expect((await again.closed).code).toBe(CLOSE.UNAUTHORIZED)
+  })
+
+  it('names each member\'s actor and instance, and serves its images by absolute URL', async () => {
+    await restart({ instanceDomain: 'host.test', publicOrigin: 'https://host.test' })
+    const a = await join(ALICE)
+    expect(a.welcome.you).toMatchObject({ actor: 'https://host.test/users/alice', instance: 'host.test' })
+    expect(a.welcome.you.nameEmojis).toEqual([{ name: 'cat', url: 'https://emoji.test/cat.png' }, { name: 'dog', url: 'https://host.test/storage/dog.png' }])
+    const d = await join(DAVE)
+    expect(d.welcome.you.avatarUrl).toBe('https://host.test/storage/v1/object/public/avatars/dave.png')
   })
 
   it('replaces an older connection of the same account', async () => {
@@ -562,7 +613,6 @@ describe('activity relay: limits', () => {
   })
 
   it.each([
-    ['an origin outside the allowed list', 'Origin: https://evil.example\r\n', {}, 403],
     ['an address over its upgrade rate', '', { upgradeBurst: 0 }, 429],
     ['a full relay', '', { maxConnections: 0 }, 503],
   ] as Array<[string, string, Partial<RelayOptions>, number]>)('closes the socket of %s while the client keeps its half open', async (_name, header, options, status) => {
@@ -573,12 +623,13 @@ describe('activity relay: limits', () => {
   })
 
   it('survives a reset after refusing an upgrade', async () => {
+    await restart({ maxConnections: 0 })
     const { port } = server.address() as AddressInfo
     const sockets: Duplex[] = []
     server.prependListener('upgrade', (_req, socket) => sockets.push(socket))
     const client = connect(port, '127.0.0.1')
     client.on('error', () => {})
-    client.write('GET /activities/socket HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nOrigin: https://evil.example\r\n\r\n')
+    client.write('GET /activities/socket HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n')
     await vi.waitFor(() => expect(sockets).toHaveLength(1))
     expect(sockets[0].listenerCount('error')).toBeGreaterThan(0)
     expect(() => sockets[0].emit('error', new Error('ECONNRESET'))).not.toThrow()

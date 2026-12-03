@@ -9,11 +9,18 @@
 accept_pending_follows_on_unlock	definer	trigger	service_role	trigger	trigger public.profiles AFTER UPDATE (accept_pending_follows_on_unlock_trigger)
 accept_server_rules	definer	jsonb	authenticated+service_role	client	rpc in src/services/ServerWelcomeService.ts
 account_move_refusal	invoker	text	service_role	client	called by begin_account_move, record_remote_account_move
-activity_context_kind	definer	text	service_role	client	called by activity_join_refusal, start_activity_session
-activity_join_refusal	definer	text	service_role	client	called by activity_session_admit, get_activity_session, get_activity_sessions, +1
-activity_session_admit	definer	jsonb	service_role	client	rpc in federation-backend/src/activities/relayDeps.ts
+activity_context_kind	definer	text	service_role	client	called by activity_join_refusal, activity_session_start
+activity_domain_blocked	definer	boolean	service_role	client	called by activity_join_refusal
+activity_join_refusal	definer	text	service_role	client	called by activity_session_admit, activity_session_start, get_activity_session, +1
+activity_notice_conversation	definer	uuid	service_role	client	rpc in federation-backend/src/activitypub/ActivityProcessor.ts
+activity_outbox_claim	definer	TABLE(session_id uuid, announced boolean)	service_role	client	rpc in federation-backend/src/activities/notices.ts
+activity_outbox_sent	definer	void	service_role	client	rpc in federation-backend/src/activities/notices.ts
+activity_session_admit	definer	jsonb	service_role	client	rpc in federation-backend/src/activities/federationRoutes.ts, federation-backend/src/activities/relayDeps.ts
+activity_session_federates	definer	boolean	service_role	client	called by activity_session_start
 activity_session_finish	definer	boolean	service_role	client	rpc in federation-backend/src/activities/relayDeps.ts
-activity_session_json	definer	jsonb	service_role	client	called by activity_session_admit, get_activity_session, get_activity_sessions, +1
+activity_session_json	definer	jsonb	service_role	client, trigger	called by activity_session_admit, activity_session_start, broadcast_voice_game, +2
+activity_session_notice	definer	jsonb	service_role	client	rpc in federation-backend/src/activities/federation.ts
+activity_session_start	definer	jsonb	service_role	client	called by start_activity_session, start_activity_session_as
 activity_session_sync	definer	boolean	service_role	client	rpc in federation-backend/src/activities/relayDeps.ts
 add_bot_to_server	definer	uuid	authenticated+service_role	client	rpc in src/components/settings/ServerBotsSettings.vue, src/services/botProfileService.ts
 add_existing_posts_to_new_follower_timeline	definer	trigger	service_role	trigger	trigger public.follows AFTER INSERT/UPDATE (add_posts_to_new_follower_timeline)
@@ -60,13 +67,13 @@ admin_update_supporter	definer	boolean	authenticated+service_role	client	rpc in 
 admin_update_webhook_settings	definer	jsonb	authenticated+service_role	client	named in src/components/admin/__tests__/WebhooksAdmin.test.ts, src/services/outgoingWebhookService.ts
 admin_upload_limits	definer	jsonb	authenticated+service_role	client	rpc in src/components/admin/UploadLimitsAdmin.vue
 aggregate_hourly_metrics	definer	integer	service_role	client	rpc in federation-backend/src/services/PerformanceMonitor.ts
-antispam_account_exempt	definer	boolean	service_role	client, policy, trigger	called by antispam_check_local_author, antispam_take, check_and_increment_bot_rate_limit, +5
+antispam_account_exempt	definer	boolean	service_role	client, policy, trigger	called by antispam_check_local_author, antispam_take, bot_rate_limit_check, +5
 antispam_check_local_author	definer	boolean	service_role	trigger	called by antispam_post_guard, automod_check_message
-antispam_int	invoker	integer	service_role	client, trigger	called by antispam_check_local_author, antispam_take, check_and_increment_bot_rate_limit, +2
+antispam_int	invoker	integer	service_role	client, trigger	called by antispam_check_local_author, antispam_take, bot_rate_limit_check, +2
 antispam_post_guard	definer	trigger	service_role	trigger	trigger public.posts BEFORE INSERT/UPDATE (trg_antispam_post_guard)
 antispam_rate_check	definer	void	service_role	client, trigger	called by antispam_check_local_author, antispam_take, dm_start_guard
-antispam_settings	definer	jsonb	service_role	client, trigger	called by antispam_check_local_author, antispam_take, check_and_increment_bot_rate_limit, +4
-antispam_take	definer	void	service_role	client, trigger	called by antispam_take_ring, antispam_write_guard, send_signal, +1
+antispam_settings	definer	jsonb	service_role	client, trigger	called by antispam_check_local_author, antispam_take, bot_rate_limit_check, +4
+antispam_take	definer	void	service_role	client, trigger	called by antispam_take_ring, antispam_write_guard, join_dm_call, +2
 antispam_take_ring	definer	void	service_role	client	rpc in federation-backend/src/routes/livekit.ts
 antispam_write_guard	definer	trigger	service_role	trigger	trigger public.follows BEFORE INSERT (z_follows_rate_limit), public.post_interactions BEFORE INSERT (z_post_interactions_rate_limit), public.reactions BEFORE INSERT (z_reactions_rate_limit), +2
 apply_account_move	invoker	uuid	service_role	client	called by begin_account_move, record_remote_account_move
@@ -156,8 +163,10 @@ bot_interaction_record	definer	void	service_role	client	rpc in bot-gateway/src/a
 bot_interaction_reply	definer	jsonb	service_role	client	rpc in bot-gateway/src/api/BotRestAPI.ts
 bot_interaction_resolved	definer	jsonb	-	client	called by bot_interaction_event
 bot_is_integration	definer	boolean	authenticated+service_role	policy, trigger	policy public.bot_server_permissions SELECT on Server members can view bot permissions
+bot_is_managed_bridge	definer	boolean	authenticated+service_role	client, trigger	called by guard_bridge_bot_client_write, guard_bridge_bot_token_client_write, rotate_bot_token
 bot_permission_mask	invoker	bigint	-	client	called by bot_command_upsert_row, bot_commands_replace, bot_install_mask
 bot_permission_names	invoker	jsonb	-	client	called by bot_command_json
+bot_rate_limit_check	definer	integer	service_role	client	rpc in bot-gateway/src/auth/BotAuthMiddleware.ts
 bot_rate_limit_take	definer	integer	service_role	client	rpc in bot-gateway/src/auth/BotAuthMiddleware.ts
 bridge_author_lock_key	invoker	bigint	service_role	client, trigger	called by bridge_import_messages, bridge_privacy_erase, bridge_privacy_remove_remote_user, +3
 bridge_avatar_track_object	definer	trigger	-	trigger	trigger storage.objects AFTER DELETE (bridge_avatar_track_delete), storage.objects AFTER INSERT (bridge_avatar_track_insert), storage.objects AFTER UPDATE (bridge_avatar_track_update)
@@ -166,6 +175,8 @@ bridge_channel_platform	definer	text	service_role	client, trigger	rpc in bot-gat
 bridge_delete_server_sound	definer	text	service_role	client	rpc in bot-gateway/src/api/BotRestAPI.ts
 bridge_evict_removed_emojis	definer	TABLE(id uuid, path text)	service_role	client	named in bot-gateway/src/api/BotRestAPI.ts, bot-gateway/src/api/__tests__/BotRestAPI.discordEmoji.test.ts
 bridge_evict_retired_stickers	definer	TABLE(id uuid, path text)	service_role	client	named in bot-gateway/src/api/BotRestAPI.ts, bot-gateway/src/api/__tests__/BotRestAPI.discordSticker.test.ts
+bridge_host_report	definer	void	service_role	client	rpc in bot-gateway/src/api/MatrixBridgeAPI.ts, bot-gateway/src/bridge/bridgeHosts.ts
+bridge_hosts_status	definer	jsonb	authenticated	client	rpc in src/components/settings/discord-bridge/bridgeApi.ts
 bridge_import_admit	definer	jsonb	service_role	client	rpc in bot-gateway/src/bridge/historyImport.ts
 bridge_import_automod_hit	definer	text	-	client	called by bridge_import_messages
 bridge_import_guard	definer	discord_bridge_imports	service_role	client	rpc in bot-gateway/src/bridge/historyImport.ts
@@ -197,15 +208,19 @@ bridge_mirror_unreferenced	definer	text[]	service_role	client	rpc in bot-gateway
 bridge_mirror_usage_fill	invoker	void	-	nothing	nothing references it
 bridge_note_removed_sound	definer	trigger	service_role	trigger	trigger public.server_sounds AFTER DELETE (z_server_sounds_note_removed)
 bridge_platform_author_key	invoker	text	service_role	client	called by bridge_privacy_check_subject, bridge_privacy_erase_core
+bridge_privacy_bot_scope	definer	uuid[]	-	client	called by bridge_privacy_erase, bridge_privacy_set_optout
 bridge_privacy_changed	definer	void	-	client	called by bridge_privacy_erase, bridge_privacy_remove_remote_user, bridge_privacy_restore_remote_user, +1
 bridge_privacy_check_subject	invoker	void	service_role	client	called by bridge_privacy_erase, bridge_privacy_erase_continue, bridge_privacy_erase_core, +4
-bridge_privacy_erase	definer	jsonb	service_role	client	rpc in bot-gateway/src/bridge/bridgePrivacy.ts
+bridge_privacy_erase(p_server_id uuid, p_platform text, p_remote_user_id text, p_limit integer)	definer	jsonb	service_role	client	rpc in bot-gateway/src/bridge/bridgePrivacy.ts
+bridge_privacy_erase(p_server_id uuid, p_platform text, p_remote_user_id text, p_limit integer, p_bot_id uuid)	definer	jsonb	service_role	client	rpc in bot-gateway/src/bridge/bridgePrivacy.ts
 bridge_privacy_erase_continue	definer	jsonb	authenticated	client	rpc in src/components/settings/discord-bridge/bridgeApi.ts
-bridge_privacy_erase_core	definer	jsonb	-	client	called by bridge_privacy_erase, bridge_privacy_erase_continue, bridge_privacy_erase_tail, +3
+bridge_privacy_erase_core(p_server_id uuid, p_platform text, p_remote_user_id text, p_limit integer)	definer	jsonb	-	client	called by bridge_privacy_erase, bridge_privacy_erase_continue, bridge_privacy_erase_tail, +3
+bridge_privacy_erase_core(p_server_id uuid, p_platform text, p_remote_user_id text, p_limit integer, p_bot_ids uuid[])	definer	jsonb	-	client	called by bridge_privacy_erase, bridge_privacy_erase_continue, bridge_privacy_erase_tail, +3
 bridge_privacy_erase_stands	invoker	boolean	-	client	called by bridge_privacy_erase_tail, bridge_privacy_pending
 bridge_privacy_erase_tail	definer	jsonb	service_role	client	rpc in bot-gateway/src/bridge/bridgePrivacy.ts
 bridge_privacy_hides	invoker	boolean	-	client	called by bot_create_thread, bridge_import_thread
-bridge_privacy_mark_pending	definer	jsonb	-	client	called by bridge_privacy_erase, bridge_privacy_erase_continue, bridge_privacy_erase_tail, +1
+bridge_privacy_mark_pending(p_server_id uuid, p_platform text, p_remote_user_id text, p_asker text, p_result jsonb)	definer	jsonb	-	client	called by bridge_privacy_erase, bridge_privacy_erase_continue, bridge_privacy_erase_tail, +1
+bridge_privacy_mark_pending(p_server_id uuid, p_platform text, p_remote_user_id text, p_asker text, p_result jsonb, p_bot_ids uuid[])	definer	jsonb	-	client	called by bridge_privacy_erase, bridge_privacy_erase_continue, bridge_privacy_erase_tail, +1
 bridge_privacy_note_optin	definer	trigger	service_role	trigger	trigger public.bridge_remote_optouts AFTER DELETE (a_bridge_remote_optouts_note_optin)
 bridge_privacy_optout_ids	definer	jsonb	service_role	client	rpc in bot-gateway/src/bridge/bridgeConfig.ts, bot-gateway/src/bridge/bridgePrivacy.ts
 bridge_privacy_pending	definer	TABLE(server_id uuid, platform text, remote_user_id text)	service_role	client	rpc in bot-gateway/src/bridge/bridgePrivacy.ts
@@ -213,7 +228,8 @@ bridge_privacy_purge_instance	definer	jsonb	authenticated	client	rpc in src/comp
 bridge_privacy_purge_server	definer	jsonb	authenticated	client	rpc in src/components/settings/discord-bridge/bridgeApi.ts
 bridge_privacy_remove_remote_user	definer	jsonb	authenticated	client	rpc in src/components/settings/discord-bridge/bridgeApi.ts
 bridge_privacy_restore_remote_user	definer	boolean	authenticated	client	rpc in src/components/settings/discord-bridge/bridgeApi.ts
-bridge_privacy_set_optout	definer	jsonb	service_role	client	rpc in bot-gateway/src/bridge/bridgePrivacy.ts
+bridge_privacy_set_optout(p_server_id uuid, p_platform text, p_remote_user_id text, p_opted_out boolean)	definer	jsonb	service_role	client	rpc in bot-gateway/src/bridge/bridgePrivacy.ts
+bridge_privacy_set_optout(p_server_id uuid, p_platform text, p_remote_user_id text, p_opted_out boolean, p_bot_id uuid)	definer	jsonb	service_role	client	rpc in bot-gateway/src/bridge/bridgePrivacy.ts
 bridge_privacy_status	definer	jsonb	service_role	client	rpc in bot-gateway/src/bridge/bridgePrivacy.ts
 bridge_privacy_stop_imports	definer	void	-	client	called by bridge_privacy_purge_instance, bridge_privacy_purge_server
 bridge_relay_supersede_import	invoker	uuid	service_role	client	rpc in bot-gateway/src/api/BotRestAPI.ts
@@ -259,6 +275,7 @@ broadcast_user_role_change	definer	trigger	anon+authenticated+service_role	trigg
 broadcast_user_server_change	definer	trigger	anon+authenticated+service_role	trigger	trigger public.user_servers AFTER INSERT/DELETE (trg_broadcast_user_server_change)
 broadcast_user_server_event	definer	trigger	anon+authenticated+service_role	trigger	trigger public.user_servers AFTER INSERT/DELETE (trg_broadcast_user_server)
 broadcast_voice_activity	definer	trigger	service_role	trigger	trigger public.voice_activities AFTER INSERT/DELETE/UPDATE (broadcast_voice_activity)
+broadcast_voice_game	definer	trigger	service_role	trigger	trigger public.activity_sessions AFTER INSERT/UPDATE (broadcast_voice_game)
 build_harmony_embed	invoker	jsonb	anon+authenticated+service_role	client, trigger	called by fetch_link_preview
 bump_room_epoch	definer	integer	service_role	client, trigger	called by bump_server_channel_epochs, request_room_epoch_bump, set_channel_encryption, +1
 bump_server_channel_epochs	definer	void	service_role	trigger	called by trg_server_epoch_bump
@@ -279,7 +296,7 @@ can_see_sticker	definer	boolean	anon+authenticated+service_role	policy	policy pu
 can_send_to_topic	definer	boolean	authenticated+service_role	policy	policy realtime.messages INSERT on authenticated_users_can_send
 can_subscribe_to_topic	definer	boolean	anon+authenticated+service_role	policy	policy realtime.messages SELECT on authenticated_users_can_receive
 can_track_on_topic	definer	boolean	authenticated+service_role	policy	policy realtime.messages INSERT on authenticated_users_can_send
-can_view_channel	definer	boolean	service_role	client, policy, trigger	rpc in federation-backend/src/services/ServerDiscoveryService.ts
+can_view_channel	definer	boolean	service_role	client, policy, trigger	rpc in federation-backend/src/activities/federationRoutes.ts, federation-backend/src/services/ServerDiscoveryService.ts
 can_write_sticker_object	definer	boolean	authenticated+service_role	policy	policy storage.objects DELETE on Sticker writers delete stickers, storage.objects INSERT on Sticker writers upload stickers, storage.objects SELECT on Sticker writers read stickers
 cancel_device_pairing_request	definer	boolean	authenticated+service_role	client	rpc in src/services/encryption/DeviceIdentityService.ts
 cancel_my_account_redirect	definer	jsonb	authenticated+service_role	client	rpc in federation-backend/src/routes/accountMigration.ts
@@ -312,7 +329,7 @@ check_message_emoji_reaction_limit	definer	trigger	service_role	trigger	trigger 
 check_message_sticker_parts	definer	trigger	service_role	trigger	trigger public.messages BEFORE INSERT/UPDATE (check_message_sticker_parts)
 check_reaction_emoji	definer	trigger	service_role	trigger	trigger public.reactions BEFORE INSERT/UPDATE (b_reactions_emoji_check)
 claim_ap_activity	definer	boolean	service_role	client	rpc in federation-backend/src/activitypub/GroupService.ts, federation-backend/src/activitypub/InboxHandler.ts
-claim_bot_interactions	definer	jsonb	service_role	client	rpc in bot-gateway/src/gateway/InteractionPoller.ts
+claim_bot_interactions	definer	jsonb	service_role	client	rpc in bot-gateway/src/gateway/InteractionPoller.ts, bot-gateway/src/utils/__tests__/upstreamBackoff.test.ts
 claim_device_recovery_trust	definer	boolean	authenticated+service_role	client	rpc in src/services/encryption/DeviceIdentityService.ts
 claim_following_import_batch	definer	jsonb	service_role	client	rpc in federation-backend/src/queue/handlers/followingImportHandler.ts
 claim_outgoing_webhook_delivery	definer	TABLE(delivery_id uuid, webhook_id uuid, url text, secret text, event text, payload jsonb, attempts integer, created_at timestamp with time zone, defer_ms integer)	service_role	client	rpc in federation-backend/src/services/OutgoingWebhookSender.ts
@@ -399,7 +416,7 @@ detect_embed_provider	invoker	text	anon+authenticated+service_role	client, trigg
 detect_message_features	invoker	jsonb	service_role	trigger	called by message_search_flags
 determine_message_federation_type	invoker	text	anon+authenticated+service_role	trigger	called by handle_message_federation
 disable_federation_triggers	definer	void	service_role	service key	nothing references it
-discord_bridge_assert_vault	invoker	void	-	client	called by auth_provider_credentials_render, auth_provider_credentials_set, discord_bridge_create, +6
+discord_bridge_assert_vault	invoker	void	-	client	called by auth_provider_credentials_render, auth_provider_credentials_set, discord_bridge_create, +13
 discord_bridge_bot_pair	definer	uuid	service_role	client	rpc in bot-gateway/src/api/BridgeV2API.ts
 discord_bridge_bot_unpair	definer	boolean	service_role	client	rpc in bot-gateway/src/api/BridgeV2API.ts
 discord_bridge_channels_check	definer	trigger	-	trigger	trigger public.discord_bridge_channels BEFORE INSERT/UPDATE (discord_bridge_channels_check)
@@ -410,8 +427,8 @@ discord_bridge_encrypted_channel_ids	definer	SETOF uuid	service_role	client	rpc 
 discord_bridge_for_manager	definer	discord_bridges	-	client	called by discord_bridge_delete, discord_bridge_import_cancel, discord_bridge_import_start, +6
 discord_bridge_guild_channels	invoker	SETOF jsonb	-	client	called by discord_bridge_pair_internal, discord_bridge_report_status, discord_bridge_set_guild
 discord_bridge_hosted_list	definer	TABLE(bridge_id uuid, harmony_token text, discord_token text)	service_role	client	rpc in bot-gateway/src/api/BridgeV2API.ts
-discord_bridge_hosting_enabled	definer	boolean	-	client	named in bot-gateway/src/api/BridgeV2API.ts, bot-gateway/src/api/__tests__/BridgeV2API.instance.test.ts, bot-gateway/src/api/__tests__/BridgeV2API.test.ts, +4
-discord_bridge_hosting_limit	definer	integer	-	client	named in src/components/settings/discord-bridge/__tests__/BridgeAdminAndMenus.test.ts, src/components/settings/discord-bridge/bridgeApi.ts
+discord_bridge_hosting_enabled	definer	boolean	-	client	named in bot-gateway/src/api/BridgeV2API.ts, bot-gateway/src/api/__tests__/BridgeV2API.instance.test.ts, bot-gateway/src/api/__tests__/BridgeV2API.test.ts, +5
+discord_bridge_hosting_limit	definer	integer	-	client	named in src/components/settings/discord-bridge/__tests__/BridgeAdminAndMenus.test.ts, src/components/settings/discord-bridge/bridgeApi.ts, src/components/settings/matrix-bridge/__tests__/MatrixAdmin.test.ts
 discord_bridge_import_block	definer	text	service_role	client	rpc in bot-gateway/src/bridge/bridgeConfig.ts
 discord_bridge_import_cancel	definer	SETOF discord_bridge_imports	authenticated	client	rpc in src/components/settings/discord-bridge/bridgeApi.ts
 discord_bridge_import_cancel_internal	definer	SETOF discord_bridge_imports	service_role	client	rpc in bot-gateway/src/bridge/historyImport.ts
@@ -449,8 +466,9 @@ discord_bridge_update_settings	definer	jsonb	authenticated	client	rpc in src/com
 discord_bridges_retire_bot	definer	trigger	-	trigger	trigger public.discord_bridges AFTER DELETE (discord_bridges_retire_bot)
 discord_bridges_touch	invoker	trigger	-	trigger	trigger public.discord_bridges BEFORE UPDATE (discord_bridges_touch)
 dismiss_server_automod_prompt	definer	jsonb	authenticated+service_role	client	rpc in src/services/AutoModService.ts
-dm_block_between	definer	boolean	service_role	client, trigger	called by dm_conversation_blocked, dm_recipients_allowing, dm_start_guard
-dm_conversation_blocked	definer	boolean	service_role	client, trigger	called by activity_join_refusal, check_dm_call, guard_dm_block, +1
+dm_block_between	definer	boolean	service_role	client, cron, trigger	called by dm_conversation_blocked, dm_recipients_allowing, dm_start_guard
+dm_call_participant_announce	definer	trigger	service_role	trigger	trigger public.dm_call_participants AFTER INSERT/DELETE (z_dm_call_participants_joined_left), public.dm_call_participants AFTER UPDATE (z_dm_call_participants_updated)
+dm_conversation_blocked	definer	boolean	service_role	client, cron, trigger	called by activity_join_refusal, check_dm_call, guard_dm_block, +4
 dm_policy_allows	definer	boolean	service_role	client	called by dm_recipients_allowing, dm_start_guard
 dm_recipients_allowing	definer	uuid[]	service_role	client	rpc in federation-backend/src/activitypub/ActivityProcessor.ts
 dm_relation	definer	text	service_role	client	called by dm_recipients_allowing, dm_start_guard
@@ -582,7 +600,7 @@ generate_discord_bridge_pairing_code	invoker	text	anon+authenticated+service_rol
 generate_livekit_token	definer	jsonb	service_role	service key	nothing references it
 generate_mfa_recovery_codes	definer	text[]	authenticated+service_role	client	rpc in src/services/AccountSecurityService.ts
 generate_unique_server_slug	definer	text	service_role	trigger	called by assign_server_slug
-get_activity_session	definer	jsonb	authenticated+service_role	client	rpc in src/services/playTogether/sessions.ts
+get_activity_session	definer	jsonb	authenticated+service_role	client	rpc in federation-backend/src/activities/federationRoutes.ts, src/services/playTogether/sessions.ts
 get_activity_sessions	definer	jsonb	authenticated+service_role	client	rpc in src/services/playTogether/sessions.ts
 get_activitypub_conversation_context	invoker	TABLE(ancestors jsonb, descendants jsonb)	anon+authenticated+service_role	client	rpc in src/services/ConversationService.ts
 get_activitypub_conversation_root	invoker	TABLE(root_id uuid)	anon+authenticated+service_role	client	rpc in src/services/ConversationService.ts
@@ -601,7 +619,7 @@ get_conversation_context	invoker	jsonb	anon+authenticated+service_role	http anon
 get_conversation_encryption_status	invoker	jsonb	service_role	service key	nothing references it
 get_conversation_participants	invoker	TABLE(user_id uuid, role text, joined_at timestamp with time zone, is_muted boolean, last_read_at timestamp with time zone)	service_role	service key	nothing references it
 get_conversation_thread	invoker	jsonb	service_role	service key	nothing references it
-get_current_profile_id	definer	uuid	anon+authenticated+service_role	client, policy, trigger	policy public.ap_activities SELECT on Users can view their own activities, public.bot_audit_log SELECT on bot_audit_log_select_owner, public.bot_commands SELECT on bot_commands_select_owner, +200
+get_current_profile_id	definer	uuid	anon+authenticated+service_role	client, policy, trigger	policy public.ap_activities SELECT on Users can view their own activities, public.bot_audit_log SELECT on bot_audit_log_select_owner, public.bot_commands SELECT on bot_commands_select_owner, +201
 get_current_user_profile_id	definer	uuid	anon+authenticated+service_role	client	called by search_messages
 get_custom_status	definer	jsonb	service_role	service key	nothing references it
 get_default_channel	definer	uuid	service_role	client, trigger	called by ban_server_member, handle_member_join_system_message, handle_member_leave_system_message, +2
@@ -618,7 +636,7 @@ get_funding_summary	definer	jsonb	authenticated+service_role	client	rpc in src/s
 get_home_timeline_page	invoker	jsonb	anon+authenticated+service_role	client	rpc in src/services/activityPubService.ts
 get_instance_antispam_settings	definer	jsonb	authenticated+service_role	client	rpc in src/services/AutoModService.ts
 get_instance_config_int	invoker	integer	anon+authenticated+service_role	client, policy, trigger	called by bot_interaction_content, enforce_message_length, enforce_post_length, +5
-get_instance_domain	definer	text	anon+authenticated+service_role	client, trigger	called by build_harmony_embed, detect_embed_provider, fetch_link_preview, +1
+get_instance_domain	definer	text	anon+authenticated+service_role	client, trigger	called by build_harmony_embed, detect_embed_provider, fetch_link_preview, +2
 get_invite_preview	definer	jsonb	anon+authenticated+service_role	client	rpc in federation-backend/src/services/invitePreview.ts, src/services/inviteService.ts
 get_kofi_webhook_token	definer	text	authenticated+service_role	client	rpc in src/services/FundingService.ts
 get_message_page	invoker	jsonb	anon+authenticated+service_role	client	rpc in src/services/core/CoreMessageService.ts
@@ -639,6 +657,7 @@ get_or_create_dm_conversation	definer	uuid	service_role	client	rpc in federation
 get_or_create_federated_group_conversation	definer	uuid	service_role	client	rpc in federation-backend/src/activitypub/ActivityProcessor.ts
 get_owned_bot_server_counts	definer	TABLE(bot_id uuid, server_count integer)	authenticated+service_role	client	rpc in src/components/settings/user/UserBotsManagement.vue
 get_owned_bot_servers	definer	TABLE(bot_id uuid, server_id uuid, server_name text)	authenticated+service_role	client	rpc in src/components/settings/user/UserBotsManagement.vue
+get_owned_bridge_bots	definer	TABLE(bot_id uuid, platform text, server_id uuid, server_name text)	authenticated+service_role	client	rpc in src/components/settings/user/UserBotsManagement.vue
 get_pending_reports_count	definer	integer	anon+authenticated+service_role	client	rpc in src/services/ReportService.ts
 get_post_emoji_reactions	invoker	TABLE(emoji_id uuid, emoji_name text, emoji_url text, custom_emoji_content text, reaction_count bigint, user_reactions jsonb, current_user_reacted boolean)	anon+authenticated+service_role	client	rpc in federation-backend/src/activitypub/postReactionCounts.ts, src/services/core/CorePostService.ts, src/stores/postReactions.ts
 get_post_with_context	invoker	jsonb	anon+authenticated+service_role	client	rpc in src/services/activityPubService.ts
@@ -697,6 +716,8 @@ get_voice_activity	definer	jsonb	authenticated+service_role	client	rpc in src/se
 get_voice_channel_participants	definer	TABLE(user_id uuid, username text, display_name text, avatar_url text, is_federated boolean, federated_domain text, joined_at timestamp with time zone, is_muted boolean, is_deafened boolean, is_video_enabled boolean, is_screen_sharing boolean)	service_role	service key	nothing references it
 guard_bot_permission_grants	invoker	trigger	service_role	trigger	trigger public.bot_server_permissions BEFORE INSERT/UPDATE (a_bot_server_permissions_grant_guard)
 guard_bridge_author_optout	definer	trigger	service_role	trigger	trigger public.messages BEFORE INSERT (a_messages_client_write_optout), public.messages BEFORE UPDATE (a_messages_client_write_optout_edit)
+guard_bridge_bot_client_write	invoker	trigger	service_role	trigger	trigger public.bots BEFORE DELETE/UPDATE (a_bots_bridge_bot_guard)
+guard_bridge_bot_token_client_write	invoker	trigger	service_role	trigger	trigger public.bot_tokens BEFORE INSERT/DELETE/UPDATE (a_bot_tokens_bridge_bot_guard)
 guard_bridge_reaction_optout	definer	trigger	service_role	trigger	trigger public.reactions BEFORE INSERT (a_reactions_client_write_optout)
 guard_category_client_write	invoker	trigger	service_role	trigger	trigger public.channel_categories BEFORE INSERT/UPDATE (a_channel_categories_client_write_guard)
 guard_channel_client_write	invoker	trigger	service_role	trigger	trigger public.channels BEFORE INSERT/UPDATE (a_channels_client_write_guard)
@@ -764,6 +785,7 @@ has_blocked	definer	boolean	anon+authenticated+service_role	http anon	nothing re
 has_muted	definer	boolean	service_role	service key	nothing references it
 has_permission	definer	boolean	anon+authenticated+service_role	client, policy, trigger	policy public.bot_server_permissions DELETE on bot_server_permissions_delete_manager, public.bot_server_permissions INSERT on bot_server_permissions_insert_manager, public.bot_server_permissions UPDATE on bot_server_permissions_update_manager, +36; rpc in bot-gateway/src/gateway/EventDispatcher.ts, bot-gateway/src/index.ts, federation-backend/src/activitypub/channelWriteAuthz.ts
 hash_recovery_code	invoker	text	service_role	client	called by generate_mfa_recovery_codes, redeem_recovery_code_and_disable_mfa, save_recovery_codes, +1
+heartbeat_dm_call	definer	boolean	authenticated+service_role	client	rpc in src/services/DMCallSignaling.ts
 import_remote_emoji	definer	emojis	service_role	client	rpc in federation-backend/src/routes/adminEmojis.ts
 increment_unread_mentions	definer	trigger	service_role	trigger	trigger public.notifications AFTER INSERT (trigger_increment_unread_mentions)
 index_message	definer	trigger	service_role	trigger	trigger public.messages AFTER INSERT/UPDATE (trigger_index_message)
@@ -790,14 +812,14 @@ instance_set_server_media_hidden	definer	boolean	authenticated+service_role	clie
 invoke_bot_command	definer	jsonb	authenticated+service_role	client	rpc in src/services/botCommandService.ts
 is_active_instance_staff	definer	boolean	service_role	client	called by admin_get_webhook_settings, admin_list_outgoing_webhooks, admin_set_outgoing_webhook_active, +2
 is_author_suspended	definer	boolean	service_role	service key	nothing references it
-is_conversation_participant	definer	boolean	anon+authenticated+service_role	client, policy	policy public.conversation_participants SELECT on conversation_participants_select_policy, public.message_heads SELECT on message_heads_select_visible
+is_conversation_participant	definer	boolean	anon+authenticated+service_role	client, policy	policy public.conversation_participants SELECT on conversation_participants_select_policy, public.dm_call_participants SELECT on dm_call_participants_select_participant, public.message_heads SELECT on message_heads_select_visible
 is_current_user_admin	definer	boolean	anon+authenticated+service_role	client, policy, trigger	policy public.admin_audit_log ALL on Admin audit log admin access, public.blocked_instances ALL on Blocked instances admin access, public.bot_audit_log SELECT on bot_audit_log_select_owner, +51
 is_current_user_admin_or_mod	definer	boolean	anon+authenticated+service_role	client, policy	policy public.drive_blocked_hashes SELECT on drive_blocked_hashes_select_staff, public.drive_pending_blocks SELECT on drive_pending_blocks_select_staff, public.instance_server_blocks SELECT on instance_server_blocks_select_staff, +5
 is_current_user_moderator	definer	boolean	anon+authenticated+service_role	client, policy	policy public.messages DELETE on messages_delete_authorized, public.messages UPDATE on messages_update_authorized
 is_encrypted_channel_content	invoker	boolean	authenticated+service_role	trigger	called by enforce_channel_message_encryption, enforce_conversation_message_encryption
 is_federation_enabled_for_user	invoker	boolean	anon+authenticated+service_role	client	rpc in src/services/federation/FederationDecisionService.ts
 is_heart_reaction	invoker	boolean	anon+authenticated+service_role	client, trigger	called by add_post_emoji_reaction, fold_heart_reaction, remove_post_emoji_reaction
-is_history_import	invoker	boolean	service_role	client, trigger	called by broadcast_dm_message_deleted, broadcast_message_event, broadcast_thread_change, +18
+is_history_import	invoker	boolean	service_role	client, trigger	called by broadcast_dm_message_deleted, broadcast_message_event, broadcast_thread_change, +19
 is_muted_by	definer	boolean	service_role	service key	nothing references it
 is_plaintext_mention_part	invoker	boolean	authenticated+service_role	trigger	called by is_encrypted_channel_content
 is_room_member	definer	boolean	authenticated+service_role	client, policy, trigger	policy public.megolm_session_shares INSERT on megolm_session_shares_insert, public.megolm_session_shares UPDATE on megolm_session_shares_update, public.room_epoch_state SELECT on room_epoch_state_select; rpc in src/services/encryption/MegolmKeyBackupService.ts
@@ -805,12 +827,14 @@ is_storage_public_url	invoker	boolean	service_role	client	called by bridge_impor
 is_user_viewing_context	definer	boolean	service_role	client, trigger	called by is_user_viewing_push_context, send_notification
 is_user_viewing_push_context	definer	boolean	service_role	client	rpc in federation-backend/src/services/PushNotificationService.ts
 is_user_viewing_thread	definer	boolean	service_role	client, trigger	called by send_notification
-issue_bot_token	definer	jsonb	service_role	client	called by create_bot, discord_bridge_issue_token, rotate_bot_token
+issue_bot_token	definer	jsonb	service_role	client	called by create_bot, discord_bridge_issue_token, matrix_bridge_issue_token, +1
+join_dm_call	definer	void	authenticated+service_role	client	rpc in src/services/DMCallSignaling.ts
 join_public_server	definer	jsonb	authenticated+service_role	client	rpc in src/stores/server.ts
 jsonb_text_content_length	invoker	integer	anon+authenticated+service_role	client, declarative, trigger	check public.messages messages_text_length_check, public.posts posts_text_length_check
 keep_welcome_managed_server_rules	definer	trigger	service_role	trigger	trigger public.servers BEFORE UPDATE (a_servers_welcome_rules_guard)
 key_request_message_index	definer	trigger	service_role	trigger	trigger public.megolm_key_requests BEFORE INSERT (a_key_request_message_index)
 kick_server_member	definer	jsonb	authenticated+service_role	client	rpc in src/services/ModerationService.ts
+leave_dm_call	definer	boolean	authenticated+service_role	client	rpc in src/services/DMCallSignaling.ts
 leave_thread	definer	void	authenticated+service_role	client	rpc in src/services/ThreadService.ts
 list_channel_webhooks	definer	jsonb	authenticated+service_role	client	rpc in src/services/channelWebhookService.ts
 list_my_sessions	definer	TABLE(id uuid, created_at timestamp with time zone, last_active_at timestamp with time zone, user_agent text, ip text, aal text, is_current boolean, push_transports text[])	authenticated+service_role	client	rpc in src/services/AccountSecurityService.ts
@@ -820,7 +844,7 @@ list_server_webhooks	definer	jsonb	authenticated+service_role	http authenticated
 list_soundboard_library	definer	TABLE(id uuid, server_id uuid, server_name text, server_icon text, name text, emoji text, emoji_id uuid, emoji_name text, emoji_url text, volume numeric, duration_ms integer, storage_path text, created_at timestamp with time zone)	authenticated+service_role	client	rpc in src/services/soundboard/sounds.ts
 lock_managed_channel_webhook	invoker	channel_webhooks	service_role	client	called by delete_channel_webhook, regenerate_channel_webhook_token, update_channel_webhook
 lock_managed_outgoing_webhook	definer	outgoing_webhooks	service_role	client	called by delete_outgoing_webhook, list_outgoing_webhook_deliveries, rotate_outgoing_webhook_secret, +2
-log_admin_action	definer	uuid	service_role	client	called by admin_delete_accounts, admin_delete_outgoing_webhook, admin_drive_remove_file, +42
+log_admin_action	definer	uuid	service_role	client	called by admin_delete_accounts, admin_delete_outgoing_webhook, admin_drive_remove_file, +43
 log_key_generation	definer	trigger	anon+authenticated+service_role	trigger	trigger public.user_key_pairs AFTER INSERT (audit_key_generation)
 lookup_discord_bridge_pairing_public	definer	TABLE(server_id uuid)	anon+authenticated+service_role	client	rpc in bot-gateway/src/index.ts
 lookup_invite_by_code	definer	TABLE(id uuid, code text, server_id uuid, created_by uuid, uses integer, max_uses integer, used boolean, temporary boolean, expires_at timestamp with time zone, created_at timestamp with time zone, server_name text, server_icon text)	service_role	client	rpc in bot-gateway/src/api/BotRestAPI.ts
@@ -830,10 +854,60 @@ mark_conversation_as_read	definer	void	authenticated+service_role	client	rpc in 
 mark_notifications_read_by_context	definer	integer	anon+authenticated+service_role	client	rpc in src/services/ViewContextTracker.ts
 mark_server_as_read	definer	void	authenticated+service_role	client	rpc in src/services/TodayDigestService.ts, src/services/readState.ts
 mark_server_welcome_seen	definer	jsonb	authenticated+service_role	client	rpc in src/services/ServerWelcomeService.ts
+matrix_bot_is_managed	definer	boolean	-	client	called by configure_matrix_bridge, get_server_matrix_bridges, set_matrix_bridge_sender_mode, +1
+matrix_bridge_admit_mode	definer	void	-	client	called by matrix_bridge_create
 matrix_bridge_bind_room	definer	jsonb	service_role	client	named in bot-gateway/src/api/__tests__/BotRestAPI.matrixBridge.test.ts, bot-gateway/src/bridge/matrixRooms.ts
 matrix_bridge_binding_json	definer	jsonb	-	client	called by get_server_matrix_bridges, set_matrix_bridge_sender_mode
+matrix_bridge_bound_rooms	definer	jsonb	-	client	called by matrix_bridge_json
+matrix_bridge_channel_member	definer	TABLE(id uuid, username text, display_name text, avatar_url text, nickname text, domain text, is_local boolean)	service_role	client	rpc in bot-gateway/src/bridge/matrixRooms.ts
 matrix_bridge_channel_members	definer	TABLE(id uuid, username text, display_name text, avatar_url text, nickname text, domain text, is_local boolean)	service_role	client	rpc in bot-gateway/src/bridge/matrixRooms.ts
-matrix_bridge_room	definer	jsonb	service_role	client	named in bot-gateway/src/api/__tests__/BotRestAPI.bridgeFiles.test.ts, bot-gateway/src/api/__tests__/BotRestAPI.matrixBridge.test.ts, bot-gateway/src/bridge/matrixRooms.ts
+matrix_bridge_channels_changed	definer	trigger	-	trigger	trigger public.bridge_channels AFTER INSERT/DELETE/UPDATE (matrix_bridge_channels_changed)
+matrix_bridge_check_pair	definer	void	-	client	called by matrix_bridge_pair, matrix_bridge_room_code
+matrix_bridge_code_hash	invoker	text	-	client	called by matrix_bridge_link_room, matrix_bridge_redeem_code, matrix_bridge_room_code, +1
+matrix_bridge_config	definer	jsonb	service_role	client	rpc in bot-gateway/src/bridge/matrixBridgeConfig.ts
+matrix_bridge_create	definer	jsonb	authenticated	client	rpc in src/components/settings/matrix-bridge/matrixManagedApi.ts
+matrix_bridge_delete	definer	void	authenticated	client	rpc in src/components/settings/matrix-bridge/matrixManagedApi.ts
+matrix_bridge_for_manager	definer	matrix_bridges	-	client	called by matrix_bridge_delete, matrix_bridge_pair, matrix_bridge_room_code, +3
+matrix_bridge_hosted_list	definer	TABLE(bridge_id uuid, harmony_token text, homeserver_url text, access_token text)	service_role	client	rpc in bot-gateway/src/api/MatrixBridgeAPI.ts
+matrix_bridge_hosting_enabled	definer	boolean	-	client	named in src/components/settings/discord-bridge/bridgeApi.ts, src/components/settings/matrix-bridge/__tests__/MatrixAdmin.test.ts
+matrix_bridge_hosting_limit	definer	integer	-	client	named in src/components/settings/discord-bridge/bridgeApi.ts, src/components/settings/matrix-bridge/__tests__/MatrixAdmin.test.ts
+matrix_bridge_install_bot	definer	void	-	client	called by matrix_bridge_link_room, matrix_bridge_pair, matrix_bridge_provision_bot
+matrix_bridge_instance_clear	definer	void	authenticated	client	rpc in src/components/settings/matrix-bridge/matrixAdminApi.ts
+matrix_bridge_instance_configured	definer	boolean	-	client	called by matrix_bridge_admit_mode, matrix_bridge_instance_hosted, matrix_bridge_instance_status, +3
+matrix_bridge_instance_enabled	definer	boolean	-	client	named in src/components/settings/discord-bridge/bridgeApi.ts, src/components/settings/matrix-bridge/__tests__/MatrixAdmin.test.ts
+matrix_bridge_instance_hosted	definer	jsonb	service_role	client	rpc in bot-gateway/src/api/MatrixBridgeAPI.ts
+matrix_bridge_instance_limit	definer	integer	-	client	named in src/components/settings/discord-bridge/bridgeApi.ts, src/components/settings/matrix-bridge/__tests__/MatrixAdmin.test.ts
+matrix_bridge_instance_log	definer	void	-	client	called by matrix_bridge_instance_clear, matrix_bridge_instance_registration, matrix_bridge_instance_set
+matrix_bridge_instance_purge	definer	trigger	-	trigger	trigger public.matrix_bridge_instance AFTER DELETE (matrix_bridge_instance_purge)
+matrix_bridge_instance_registration	definer	jsonb	authenticated	client	rpc in src/components/settings/matrix-bridge/matrixAdminApi.ts
+matrix_bridge_instance_set	definer	jsonb	authenticated	client	rpc in src/components/settings/matrix-bridge/matrixAdminApi.ts
+matrix_bridge_instance_status	definer	jsonb	authenticated	client	rpc in src/components/settings/matrix-bridge/matrixAdminApi.ts
+matrix_bridge_instance_user	definer	text	-	client	called by matrix_bridge_offers, matrix_bridge_room_code
+matrix_bridge_instance_view	invoker	jsonb	-	client	called by matrix_bridge_instance_clear, matrix_bridge_instance_registration, matrix_bridge_instance_set, +1
+matrix_bridge_issue_token	definer	text	-	client	called by matrix_bridge_redeem_code, matrix_bridge_vault_token
+matrix_bridge_json	definer	jsonb	-	client	called by matrix_bridge_create, matrix_bridge_pair, matrix_bridge_set_account, +2
+matrix_bridge_link_room	definer	jsonb	service_role	client	rpc in bot-gateway/src/api/MatrixBridgeAPI.ts
+matrix_bridge_managed_by	definer	boolean	-	client	called by matrix_bridge_link_room, matrix_bridge_redeem_code, matrix_bridge_setup_code
+matrix_bridge_member_row	definer	TABLE(id uuid, username text, display_name text, avatar_url text, nickname text, domain text, is_local boolean)	-	client	called by matrix_bridge_channel_member, matrix_bridge_send_check
+matrix_bridge_new_code	invoker	text	-	client	called by matrix_bridge_room_code, matrix_bridge_setup_code
+matrix_bridge_normalize_code	invoker	text	-	client	called by matrix_bridge_link_room, matrix_bridge_redeem_code
+matrix_bridge_offers	definer	jsonb	authenticated	client	rpc in src/components/settings/matrix-bridge/matrixManagedApi.ts
+matrix_bridge_optouts_changed	definer	trigger	-	trigger	trigger public.bridge_member_optouts AFTER DELETE STATEMENT (matrix_bridge_optouts_deleted), public.bridge_member_optouts AFTER INSERT STATEMENT (matrix_bridge_optouts_inserted), public.bridge_member_optouts AFTER UPDATE STATEMENT (matrix_bridge_optouts_updated_from), +1
+matrix_bridge_pair	definer	jsonb	authenticated	client	rpc in src/components/settings/matrix-bridge/matrixManagedApi.ts
+matrix_bridge_provision_bot	definer	uuid	-	client	called by matrix_bridge_create, matrix_bridge_link_room, matrix_bridge_pair, +2
+matrix_bridge_redeem_code	definer	jsonb	service_role	client	rpc in bot-gateway/src/api/MatrixBridgeAPI.ts
+matrix_bridge_report_status	definer	jsonb	service_role	client	rpc in bot-gateway/src/api/MatrixBridgeAPI.ts
+matrix_bridge_room	definer	jsonb	service_role	client	rpc in bot-gateway/src/bridge/matrixRooms.ts
+matrix_bridge_room_code	definer	jsonb	authenticated	client	rpc in src/components/settings/matrix-bridge/matrixManagedApi.ts
+matrix_bridge_secrets_purge	definer	trigger	-	trigger	trigger public.matrix_bridge_secrets AFTER DELETE (matrix_bridge_secrets_purge)
+matrix_bridge_send_check	definer	jsonb	service_role	client	rpc in bot-gateway/src/bridge/matrixRooms.ts
+matrix_bridge_set_account	definer	jsonb	authenticated	client	rpc in src/components/settings/matrix-bridge/matrixManagedApi.ts
+matrix_bridge_setup_code	definer	jsonb	authenticated	client	rpc in src/components/settings/matrix-bridge/matrixManagedApi.ts
+matrix_bridge_state	definer	jsonb	authenticated	client	rpc in src/components/settings/matrix-bridge/matrixManagedApi.ts
+matrix_bridge_unpair	definer	jsonb	authenticated	client	rpc in src/components/settings/matrix-bridge/matrixManagedApi.ts
+matrix_bridge_vault_token	definer	void	-	client	called by matrix_bridge_provision_bot, matrix_bridge_set_account
+matrix_bridges_retire_bot	definer	trigger	-	trigger	trigger public.matrix_bridges AFTER DELETE (matrix_bridges_retire_bot)
+matrix_bridges_touch	invoker	trigger	-	trigger	trigger public.matrix_bridges BEFORE UPDATE (matrix_bridges_touch)
 matrix_user_valid	invoker	boolean	-	trigger	called by guard_matrix_author
 megolm_key_scope_allowed	definer	text	service_role	client, trigger	called by broadcast_key_request_event, fulfill_megolm_key_request, get_relayable_key_requests, +2
 megolm_session_began_before	definer	boolean	service_role	client, trigger	called by megolm_key_scope_allowed
@@ -932,7 +1006,7 @@ purge_following_imports	definer	integer	service_role	client	rpc in federation-ba
 purge_processed_ap_activities	definer	integer	service_role	cron	cron 0 3 * * * (activitypub-cleanup-old-activities)
 purge_signup_ledger	definer	void	service_role	cron	cron 17 * * * * (signup-ledger-purge)
 purge_stale_invites	definer	integer	service_role	cron	cron 20 4 * * * (purge-stale-invites)
-queue_federation_job	definer	uuid	service_role	client, trigger	called by admin_drive_remove_file, apply_account_move, before_user_created_hook, +54
+queue_federation_job	definer	uuid	service_role	client, trigger	called by admin_drive_remove_file, apply_account_move, drive_delete_files, +55
 queue_message_media_cleanup	definer	trigger	service_role	trigger	trigger public.messages AFTER DELETE/UPDATE (z_messages_media_cleanup)
 queue_message_poll_federation	definer	void	service_role	client	called by end_federated_message_poll, end_message_poll, record_federated_message_poll_vote, +1
 queue_outgoing_webhook_ping	definer	uuid	service_role	client	called by create_outgoing_webhook, outgoing_webhook_probes, test_outgoing_webhook, +1
@@ -942,6 +1016,7 @@ queue_push_dismissal_on_read	definer	trigger	service_role	trigger	trigger public
 reaction_content_well_formed	invoker	boolean	-	trigger	called by check_reaction_emoji
 reaction_external_emoji_allowed	definer	boolean	-	trigger	called by check_reaction_emoji, enforce_reaction_external_emoji
 reap_activity_sessions	definer	integer	service_role	client	rpc in federation-backend/src/activities/relayDeps.ts
+receive_remote_activity_notice	definer	text	service_role	client	rpc in federation-backend/src/activities/remoteSessions.ts
 recompute_supporter_tier	definer	uuid	authenticated+service_role	client	rpc in federation-backend/src/routes/webhooks/donations.ts, src/services/FundingService.ts
 record_ai_emoji_generation	definer	trigger	service_role	trigger	trigger public.emojis AFTER INSERT (record_ai_emoji_generation)
 record_emoji_usage	invoker	void	anon+authenticated+service_role	client	rpc in src/services/emojiService.ts
@@ -977,6 +1052,8 @@ regenerate_channel_webhook_token	definer	jsonb	authenticated+service_role	client
 regenerate_discord_bridge_pairing	definer	text	anon+authenticated+service_role	client	rpc in src/components/settings/discord-bridge/bridgeApi.ts
 register_recovery_key	definer	recovery_key_metadata	authenticated+service_role	client	rpc in src/services/encryption/MegolmMessageEncryptionService.ts
 rehost_emoji	definer	emojis	service_role	client	rpc in federation-backend/src/routes/adminEmojis.ts
+remote_activity_session_end	definer	boolean	service_role	client	rpc in federation-backend/src/activities/remoteSessions.ts
+remote_activity_session_json	definer	jsonb	service_role	client	called by activity_session_start, get_activity_session, get_activity_sessions
 remote_engagement_figure	invoker	integer	service_role	trigger	called by apply_remote_engagement_counts, update_post_reaction_counts, update_post_reblog_count, +1
 remove_activity_package	definer	boolean	service_role	client	rpc in federation-backend/src/activities/packageRoutes.ts
 remove_emoji	definer	void	authenticated+service_role	client	rpc in src/services/InstanceEmojiAdminService.ts, src/services/UserEmojiService.ts, src/services/emojiService.ts
@@ -998,7 +1075,7 @@ reset_daily_hashtag_counters	definer	void	service_role	cron	cron 0 0 * * * (rese
 reset_my_encryption_identity	definer	void	anon+authenticated+service_role	client	rpc in src/services/encryption/MegolmMessageEncryptionService.ts
 reset_unread_on_join	definer	trigger	service_role	trigger	trigger public.conversation_participants AFTER INSERT/UPDATE (trg_reset_unread_on_join), public.user_servers AFTER INSERT/UPDATE (trg_reset_unread_on_join)
 reset_user_encryption	definer	jsonb	service_role	service key	nothing references it
-resolve_mention_profile_id	invoker	uuid	anon+authenticated+service_role	trigger	called by handle_message_federation
+resolve_mention_profile_id	invoker	uuid	anon+authenticated+service_role	trigger	called by handle_message_federation, thread_message_handler
 resolve_soundboard_sound	definer	TABLE(id uuid, server_id uuid, name text, emoji text, emoji_id uuid, emoji_name text, emoji_url text, volume numeric, duration_ms integer, storage_path text)	authenticated+service_role	client	rpc in src/services/soundboard/sounds.ts
 restore_emoji	definer	void	authenticated+service_role	client	rpc in src/services/InstanceEmojiAdminService.ts
 review_suspicious_activity	definer	jsonb	authenticated+service_role	client	rpc in src/services/AutoModService.ts
@@ -1122,9 +1199,12 @@ should_show_gif_ads	definer	boolean	anon+authenticated+service_role	client	rpc i
 sign_out_my_sessions	definer	integer	authenticated+service_role	client	rpc in src/services/AccountSecurityService.ts, src/supabase.ts
 signup_captcha_check	definer	jsonb	-	client	called by admin_test_signup_captcha, signup_captcha_verify
 signup_captcha_verdict	invoker	text	-	client	called by signup_captcha_check
-signup_captcha_verify	definer	text	-	nothing	called by before_user_created_hook
-signup_mailbox_hash	invoker	text	-	nothing	called by before_user_created_hook
-signup_network_contains	invoker	boolean	-	nothing	called by before_user_created_hook
+signup_captcha_verify	definer	text	-	nothing	called by signup_limits_check
+signup_invite_pass	definer	void	service_role	client	rpc in federation-backend/src/routes/adminInvites.ts
+signup_limits_check	definer	jsonb	-	nothing	called by before_user_created_hook
+signup_mailbox_hash	invoker	text	-	nothing	called by signup_limits_check
+signup_network_contains	invoker	boolean	-	nothing	called by signup_limits_check
+signup_registration_refusal	invoker	jsonb	-	nothing	called by before_user_created_hook
 signup_review_welcome_server	definer	uuid	service_role	client	called by staff_recent_signups, staff_signup_groups
 signup_spike_status	definer	TABLE(rule text, fired boolean, signups integer, window_signups integer, prior_signups integer)	-	nothing	nothing references it
 skip_deleted_discord_import	definer	trigger	service_role	trigger	trigger public.messages BEFORE INSERT (a_messages_skip_deleted_discord_import)
@@ -1151,6 +1231,7 @@ staff_signup_daily	definer	TABLE(day date, signups integer, suspended integer, e
 staff_signup_groups	definer	TABLE(kind text, key text, label text, size integer, suspended integer, prior_count integer, first_at timestamp with time zone, last_at timestamp with time zone, member_ids uuid[], mail_hosts text[])	authenticated+service_role	client	rpc in src/services/SignupReviewService.ts
 stamp_post_federate_image_cap	definer	trigger	service_role	trigger	trigger public.posts BEFORE INSERT/UPDATE (posts_federate_image_cap)
 start_activity_session	definer	jsonb	authenticated+service_role	client	rpc in src/services/playTogether/sessions.ts
+start_activity_session_as	definer	jsonb	service_role	client	rpc in federation-backend/src/activities/federationRoutes.ts
 start_dm_call_message	definer	uuid	authenticated+service_role	client	rpc in src/services/DMCallSignaling.ts
 start_following_import	definer	jsonb	authenticated+service_role	client	rpc in src/services/AccountMigrationService.ts
 sticker_check_text	invoker	void	service_role	client	called by bridge_import_server_sticker, create_sticker, update_sticker
@@ -1160,6 +1241,7 @@ storage_upload_limit	definer	trigger	service_role	trigger	trigger storage.object
 store_federated_message_poll	definer	uuid	service_role	client	rpc in federation-backend/src/activitypub/messagePolls.ts
 strip_signup_captcha_token	invoker	trigger	-	trigger	trigger auth.users BEFORE INSERT/UPDATE (harmony_strip_captcha_token)
 supporter_message_problem	invoker	text	authenticated+service_role	client, declarative	check public.instance_supporter_messages instance_supporter_messages_body_valid
+sweep_stale_dm_call_participants	definer	integer	service_role	cron	cron * * * * * (dm-call-participant-sweep), 20 seconds (dm-call-participant-sweep)
 sweep_stale_voice_participants	definer	integer	service_role	cron	cron * * * * * (voice-participant-sweep)
 sync_avg_latency	invoker	trigger	anon+authenticated+service_role	trigger	trigger public.performance_metrics_hourly BEFORE INSERT/UPDATE (trigger_sync_avg_latency)
 sync_channel_permissions	definer	boolean	authenticated+service_role	client	rpc in src/services/categoryPermissions.ts
@@ -1213,6 +1295,7 @@ trigger_queue_report_resolution	definer	trigger	service_role	trigger	trigger pub
 trigger_queue_server_emojis_federation	definer	trigger	service_role	trigger	trigger public.emojis AFTER INSERT/DELETE/UPDATE (z_emojis_federation)
 trigger_queue_server_roles_federation	definer	trigger	service_role	trigger	trigger public.server_roles AFTER INSERT/DELETE/UPDATE (z_server_roles_federation)
 trigger_queue_server_update_federation	definer	trigger	anon+authenticated+service_role	trigger	trigger public.servers AFTER UPDATE (trigger_federate_server_update)
+trigger_queue_server_welcome_federation	definer	trigger	service_role	trigger	trigger public.server_welcome_screens AFTER INSERT/DELETE/UPDATE (z_server_welcome_screens_federation)
 trigger_queue_thread_delete_federation	definer	trigger	service_role	trigger	trigger public.threads AFTER DELETE (trigger_federate_thread_delete)
 trigger_queue_thread_federation	definer	trigger	service_role	trigger	trigger public.threads BEFORE INSERT/UPDATE (trigger_federate_thread)
 trigger_queue_voice_channel_join_federation	definer	trigger	anon+authenticated+service_role	trigger	trigger public.voice_channel_participants BEFORE INSERT (trigger_federate_voice_channel_join)

@@ -9,15 +9,19 @@ import { fetchAppRows, fetchCatalog, localizedApp, mergeApps, type ActivityApp }
 import {
   ActivityError,
   getSessions,
+  remoteStart,
+  remoteTicket,
   sessionTargetKey,
   startSession,
   targetKey,
   type ActivitySession,
   type ActivityTarget,
+  type RemoteTicket,
 } from '@/services/playTogether/sessions'
 import { ActivityRuntime, type RuntimeView } from '@/services/playTogether/activityRuntime'
 import { frameRefusal } from '@/services/playTogether/frameSupport'
-import type { SessionContext, ThemeInfo } from '../../activities/sdk/protocol'
+import { ticketRelayAuth, type RelayAuth } from '@/services/playTogether/relayConnection'
+import { PROTOCOL_VERSION, type SessionContext, type ThemeInfo } from '../../activities/sdk/protocol'
 
 /**
  * Play together: the activity apps this instance offers, the sessions running where this client
@@ -27,6 +31,17 @@ import type { SessionContext, ThemeInfo } from '../../activities/sdk/protocol'
  * a visible panel registered (registerSlot): the DM or channel panel, or the call stage. With no
  * slot it keeps running hidden behind the mini card, so leaving the conversation does not leave the
  * game. Panel height (docked) is kept per device.
+ *
+ * A voice channel's game is one for its call and its chat. In that channel's call (onCallStage) it
+ * plays on the call stage; elsewhere it docks above the channel's chat as a text channel's does.
+ * Joining the call moves its frame to the stage. Leaving or moving away from that call leaves the
+ * game, as on Discord; a member playing from the chat without the call keeps it until Leave, the
+ * session's end or a refusal. A start in the call this client is in reaches it as
+ * voice-channel-event {event: game} (receiveVoiceGame, 20261201300001).
+ *
+ * A session another instance hosts (session.host) is joined with a ticket this instance asks the host
+ * for, on the host's relay, running this instance's own copy of the app: a built-in of the same
+ * version, or a package with the same entry SHA-256. Nothing of the host's code runs here.
  */
 
 const HEIGHT_KEY = 'harmony:play-together-height'
@@ -66,8 +81,36 @@ export function targetContext(target: ActivityTarget, conversationType?: string 
 function errorKey(code: string): string {
   const known = ['ACTIVITY_APP_UNAVAILABLE', 'ACTIVITY_CONTEXT_UNSUPPORTED', 'ACTIVITY_RATE_LIMITED', 'NOT_FOUND',
     'SERVER_NOT_LOCAL', 'CHANNEL_TYPE', 'NOT_IN_CALL', 'CANNOT_SEND', 'MEMBER_TIMED_OUT', 'NOT_LOCAL_ACCOUNT',
-    'WEBVIEW_OUTDATED', 'PACKAGE_DESKTOP_ONLY', 'ENDED', 'FULL', 'UNSUPPORTED_VERSION']
+    'WEBVIEW_OUTDATED', 'PACKAGE_DESKTOP_ONLY', 'ENDED', 'FULL', 'UNSUPPORTED_VERSION', 'HOST_UNSUPPORTED',
+    'HOST_UNREACHABLE', 'FEDERATION_OFF', 'RATE_LIMITED']
   return `playTogether.errors.${known.includes(code) ? code : 'UNKNOWN'}`
+}
+
+/**
+ * Why this client cannot play what the host runs, as [i18n key, values]; null when it can. The
+ * host's relay must speak this client's protocol; the app must be this instance's own copy of the
+ * host's: a built-in of the same version (when the host's catalog names it), or a package with the
+ * same entry SHA-256.
+ */
+export function remoteProblem(app: ActivityApp | undefined, ticket: Pick<RemoteTicket, 'host' | 'relay' | 'app'>): [string, Record<string, unknown>] | null {
+  const versions = ticket.relay.versions
+  if (!versions.includes(PROTOCOL_VERSION)) {
+    return Math.max(...versions) < PROTOCOL_VERSION
+      ? ['playTogether.errors.HOST_OLDER', { host: ticket.host }]
+      : ['playTogether.errors.SELF_OLDER', { host: ticket.host }]
+  }
+  if (!app || !app.enabled) return ['playTogether.errors.APP_NOT_HERE', { name: ticket.app.name }]
+  if (ticket.app.builtin) {
+    if (app.source !== 'builtin') return ['playTogether.errors.APP_NOT_HERE', { name: ticket.app.name }]
+    if (ticket.app.version && ticket.app.version !== app.version) {
+      return ['playTogether.errors.APP_VERSION_DIFFERS', { name: ticket.app.name, host: ticket.host, version: ticket.app.version }]
+    }
+    return null
+  }
+  if (app.source !== 'package' || !ticket.app.entrySha256 || app.entry !== `${ticket.app.entrySha256}.js`) {
+    return ['playTogether.errors.APP_NOT_HERE', { name: ticket.app.name }]
+  }
+  return null
 }
 
 function currentTheme(): ThemeInfo {
@@ -159,6 +202,17 @@ export const usePlayTogetherStore = defineStore('playTogether', () => {
 
   const visible = computed(() => !!slot.value && (inPopout.value || pageVisible.value))
 
+  /**
+   * The joined game is a voice channel's and this client is in that channel's call on this
+   * instance: the game belongs on the call stage. A reconnecting call keeps its channel.
+   */
+  const onCallStage = computed(() => {
+    const target = joined.value?.target
+    if (target?.kind !== 'channel' || !target.voice) return false
+    const voice = useUnifiedVoiceChannelStore()
+    return voice.currentChannelId === target.id && !voice.isFederatedChannel
+  })
+
   function resetView(): void {
     Object.assign(view, { status: 'connecting', members: [], hostId: null, you: null, canEnd: false, final: null, frameReady: false, escaped: false })
   }
@@ -176,13 +230,23 @@ export const usePlayTogetherStore = defineStore('playTogether', () => {
     }
     const asked = account
     try {
-      const { session, existing } = await startSession(appId, target)
+      let started: { session: ActivitySession; existing: boolean; ticket?: RemoteTicket }
+      try {
+        started = await startSession(appId, target)
+      } catch (error) {
+        // A channel of a server another instance hosts: that instance starts it.
+        if (!(error instanceof ActivityError) || error.code !== 'SERVER_NOT_LOCAL' || target.kind !== 'channel') throw error
+        const ticket = await remoteStart(target.id, appId)
+        if (!ticket.session) throw new ActivityError('HOST_UNREACHABLE')
+        started = { session: ticket.session, existing: ticket.existing === true, ticket }
+      }
+      const { session, existing } = started
       if (asked !== account) return false
       if (existing && session.app_id !== appId) {
         toast.info(t('playTogether.alreadyRunning', { name: session.app_name }))
       }
       sessions.value = { ...sessions.value, [targetKey(target)]: [session] }
-      return join(session)
+      return join(session, started.ticket)
     } catch (error) {
       if (asked !== account) return false
       toast.error(t(errorKey(error instanceof ActivityError ? error.code : 'UNKNOWN')))
@@ -190,20 +254,41 @@ export const usePlayTogetherStore = defineStore('playTogether', () => {
     }
   }
 
-  async function join(session: ActivitySession): Promise<boolean> {
+  /** `ticket`: a remote start's, used for the first connection. */
+  async function join(session: ActivitySession, ticket?: RemoteTicket): Promise<boolean> {
     if (isJoined(session.id)) return true
     const asked = account
     await loadApps()
     if (asked !== account) return false
     const app = appById(session.app_id)
     if (!app || !app.enabled) {
-      toast.error(t(errorKey('ACTIVITY_APP_UNAVAILABLE')))
+      toast.error(session.host
+        ? t('playTogether.errors.APP_NOT_HERE', { name: session.app_name })
+        : t(errorKey('ACTIVITY_APP_UNAVAILABLE')))
       return false
     }
     const refusal = frameRefusal(app)
     if (refusal) {
       toast.error(t(errorKey(refusal)))
       return false
+    }
+    let relayAuth: RelayAuth | undefined
+    if (session.host) {
+      try {
+        ticket ??= await remoteTicket(session.id)
+      } catch (error) {
+        if (asked !== account) return false
+        toast.error(t(errorKey(error instanceof ActivityError ? error.code : 'UNKNOWN')))
+        void refresh(sessionTarget(session))
+        return false
+      }
+      if (asked !== account) return false
+      const problem = remoteProblem(app, ticket)
+      if (problem) {
+        toast.error(t(problem[0], problem[1]))
+        return false
+      }
+      relayAuth = ticketRelayAuth(session.id, ticket)
     }
     leave()
     resetView()
@@ -224,6 +309,7 @@ export const usePlayTogetherStore = defineStore('playTogether', () => {
           toast.info(`${appLabel(app).name}: ${text}`)
         },
         leave: () => leave(),
+        relayAuth,
         save: async (blob, name) => {
           const url = URL.createObjectURL(blob)
           try {
@@ -239,8 +325,7 @@ export const usePlayTogetherStore = defineStore('playTogether', () => {
     )
     joined.value = { session, app, target: sessionTarget(session), runtime }
     runtime.start()
-    // A call's game shows on the call view's stage.
-    if (session.context === 'voice') useUnifiedVoiceChannelStore().isOverlayVisible = true
+    if (onCallStage.value) useUnifiedVoiceChannelStore().isOverlayVisible = true
     return true
   }
 
@@ -266,6 +351,7 @@ export const usePlayTogetherStore = defineStore('playTogether', () => {
     mode.value = 'docked'
     launcher.value = null
     sessions.value = {}
+    announced.clear()
   }
 
   function endForEveryone(): void {
@@ -278,7 +364,7 @@ export const usePlayTogetherStore = defineStore('playTogether', () => {
     launcher.value = { target, conversationType }
   }
 
-  /** Why this account cannot join a session it can see, as a sentence. */
+  /** Why this account cannot join a session it can see, as a sentence. NOT_IN_CALL: an instance before 1.9.9. */
   function refusalText(code: string): string {
     return code === 'NOT_IN_CALL' ? t('playTogether.joinTheCall') : t(errorKey(code))
   }
@@ -295,7 +381,7 @@ export const usePlayTogetherStore = defineStore('playTogether', () => {
     // Loaded here: the router's views import this store.
     const { default: router } = await import('@/router')
     if (target.kind === 'conversation') await router.push(`/dm/${target.id}`)
-    else if (target.voice) useUnifiedVoiceChannelStore().isOverlayVisible = true
+    else if (onCallStage.value) useUnifiedVoiceChannelStore().isOverlayVisible = true
     else await router.push(`/chat/${target.serverId}/${target.id}`)
   }
 
@@ -323,12 +409,60 @@ export const usePlayTogetherStore = defineStore('playTogether', () => {
 
   watch(visible, (value) => joined.value?.runtime.setVisible(value))
 
-  // A voice channel's game belongs to its call, as on Discord: leaving the call or moving to another
-  // leaves the game. A reconnecting call keeps its channel.
-  watch(() => useUnifiedVoiceChannelStore().currentChannelId, (channelId) => {
+  // Entering the call of the voice channel whose game this client plays: the call view opens with
+  // the game on its stage. Leaving that call, or moving to another, leaves the game. A reconnecting
+  // call keeps its channel; a game left or ended first is not left again.
+  watch(onCallStage, (now, before) => {
+    if (now && !before) {
+      useUnifiedVoiceChannelStore().isOverlayVisible = true
+      return
+    }
     const target = joined.value?.target
-    if (target?.kind === 'channel' && target.voice && channelId !== target.id) leave()
+    if (before && !now && target?.kind === 'channel' && target.voice
+      && useUnifiedVoiceChannelStore().currentChannelId !== target.id) leave()
   })
+
+  /* Voice channel games announced to the call ------------------------------------------------- */
+
+  // Sessions whose start this client has sounded.
+  const announced = new Set<string>()
+
+  /**
+   * voice-channel-event {event: game} from the voice topics: a voice channel's session started, or
+   * its status changed. Where this client reads that channel (its call, or a view that read it
+   * before) the list takes the session at once and is read again for this account's refusal. A start
+   * in the call this client is in sounds voice_channel_activity, unless this account started it.
+   */
+  function receiveVoiceGame(payload: { channelId?: unknown; session?: unknown } | null | undefined): void {
+    const session = payload?.session as ActivitySession | null | undefined
+    const channelId = typeof payload?.channelId === 'string' ? payload.channelId : null
+    if (!channelId || !session || typeof session.id !== 'string' || session.channel_id !== channelId
+      || session.context !== 'voice' || !session.server_id) return
+    const target = sessionTarget(session)
+    const key = targetKey(target)
+    const voice = useUnifiedVoiceChannelStore()
+    const inCall = voice.currentChannelId === channelId && !voice.isFederatedChannel
+    if (!inCall && !(key in sessions.value)) return
+    const others = (sessions.value[key] ?? []).filter((s) => s.id !== session.id)
+    sessions.value = { ...sessions.value, [key]: session.status === 'active' ? [...others, session] : others }
+    void refresh(target)
+    if (session.status !== 'active' || !inCall || !voice.isConnected || announced.has(session.id) || isJoined(session.id)) return
+    announced.add(session.id)
+    // Deafened: no call audio, no call sounds.
+    if (!voice.localState?.isDeafened) void announceStart(session)
+  }
+
+  /** The start sound, under the notification settings (sound_voice_activity, quiet hours). */
+  async function announceStart(session: ActivitySession): Promise<void> {
+    const asked = account
+    const [{ useProfileStore }, { useNotificationStore }] = await Promise.all([
+      import('@/stores/useProfile'),
+      import('@/stores/useNotification'),
+    ])
+    if (asked !== account) return
+    if (session.started_by && session.started_by === useProfileStore().profile?.id) return
+    await useNotificationStore().playNotificationSound('voice_channel_activity')
+  }
 
   if (typeof document !== 'undefined') {
     document.addEventListener('visibilitychange', () => {
@@ -367,6 +501,7 @@ export const usePlayTogetherStore = defineStore('playTogether', () => {
     panelHeight,
     slot,
     visible,
+    onCallStage,
     inPopout,
     launcher,
     isJoined,
@@ -378,6 +513,7 @@ export const usePlayTogetherStore = defineStore('playTogether', () => {
     openLauncher,
     closeLauncher,
     refusalText,
+    receiveVoiceGame,
     returnTo,
     registerSlot,
     unregisterSlot,

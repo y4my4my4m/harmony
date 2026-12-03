@@ -22,6 +22,7 @@ export const KNOWN_CAPABILITIES = [
   'supporter-messages',
   'signup-limits',
   'signup-captcha',
+  'signup-methods',
   'instance-limits',
   'invite-widgets',
   'thread-departures',
@@ -33,6 +34,8 @@ export const KNOWN_CAPABILITIES = [
   'voice-announce',
   'member-directory',
   'signal-relay',
+  'federated-activities',
+  'dm-call-membership',
 ] as const
 export type Capability = (typeof KNOWN_CAPABILITIES)[number]
 

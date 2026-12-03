@@ -140,7 +140,8 @@
             :aria-required="option.required ? 'true' : undefined"
             :aria-describedby="describedBy(option)"
             @input="onMemberInput(option)"
-            @focus="openMembers(option)"
+            @focus="onMemberFocus(option)"
+            @click="onMemberClick(option)"
             @blur="onMemberBlur(option)"
             @keydown="onMemberKeydown(option, $event)"
           />
@@ -160,7 +161,7 @@
               :class="{ selected: index === memberIndex }"
               :aria-selected="index === memberIndex ? 'true' : 'false'"
               @click="pickMember(option, member)"
-              @mouseenter="memberIndex = index"
+              @mousemove="memberIndex = index"
             >
               <Avatar :src="member.avatarUrl" size="xs" />
               <span class="bot-command-member-name">{{ member.displayName || member.username }}</span>
@@ -352,7 +353,8 @@ interface MemberChoice {
 }
 
 const memberListFor = ref<string | null>(null)
-const memberIndex = ref(0)
+/** Highlighted entry; -1 is none, and Enter then sends. */
+const memberIndex = ref(-1)
 const MEMBER_LIMIT = 8
 
 // A server whose member list is windowed holds the members near the sidebar's viewport: the
@@ -401,9 +403,20 @@ const memberMatches = computed<MemberChoice[]>(() => {
   return matches
 })
 
+// A field that still needs a pick (required and empty, or text typed) opens the list on focus
+// with its first entry highlighted. An empty optional field opens it on a click, a touch or
+// ArrowDown, and only the arrows or a moving pointer highlight an entry there.
 function openMembers(option: BotCommandOption) {
   memberListFor.value = option.name
-  memberIndex.value = 0
+  memberIndex.value = problem(option) ? 0 : -1
+}
+
+function onMemberFocus(option: BotCommandOption) {
+  if (problem(option)) openMembers(option)
+}
+
+function onMemberClick(option: BotCommandOption) {
+  if (memberListFor.value !== option.name) openMembers(option)
 }
 
 function onMemberInput(option: BotCommandOption) {
@@ -429,12 +442,16 @@ function onMemberKeydown(option: BotCommandOption, event: KeyboardEvent) {
   const open = memberListFor.value === option.name && memberMatches.value.length > 0
   if (event.key === 'ArrowDown') {
     event.preventDefault()
-    if (!open) openMembers(option)
-    else memberIndex.value = Math.min(memberMatches.value.length - 1, memberIndex.value + 1)
+    if (!open) {
+      openMembers(option)
+      memberIndex.value = 0
+    } else {
+      memberIndex.value = Math.min(memberMatches.value.length - 1, memberIndex.value + 1)
+    }
   } else if (event.key === 'ArrowUp' && open) {
     event.preventDefault()
-    memberIndex.value = Math.max(0, memberIndex.value - 1)
-  } else if ((event.key === 'Enter' || event.key === 'Tab') && open && !fields[option.name].pick) {
+    memberIndex.value = memberIndex.value < 0 ? memberMatches.value.length - 1 : Math.max(0, memberIndex.value - 1)
+  } else if ((event.key === 'Enter' || event.key === 'Tab') && open && memberIndex.value >= 0) {
     const member = memberMatches.value[memberIndex.value]
     if (!member) return
     event.preventDefault()
@@ -456,9 +473,10 @@ function onKeydown(event: KeyboardEvent) {
     emit('close')
     return
   }
-  // Enter sends from every field; a focused button keeps its own Enter.
+  // Enter sends from every field, a switch included: Space flips it. The close and send buttons
+  // keep their own Enter.
   if (event.key === 'Enter' && !event.shiftKey) {
-    if (event.target instanceof HTMLButtonElement) return
+    if (event.target instanceof HTMLButtonElement && event.target.getAttribute('role') !== 'switch') return
     event.preventDefault()
     void submit()
   }

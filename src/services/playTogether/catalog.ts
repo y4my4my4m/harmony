@@ -68,6 +68,18 @@ export function activityRelayUrl(): string {
   return absolute('/api/federation/activities/socket').replace(/^http/i, 'ws')
 }
 
+/** ALLOW_FEDERATED_ACTIVITIES as the instance's /instance-info reports it; null when unread. */
+export async function fetchFederatedActivities(): Promise<boolean | null> {
+  try {
+    const response = await fetch(absolute('/api/federation/instance-info'), { cache: 'no-cache' })
+    if (!response.ok) return null
+    const body = (await response.json()) as { federatedActivities?: unknown }
+    return typeof body.federatedActivities === 'boolean' ? body.federatedActivities : null
+  } catch {
+    return null
+  }
+}
+
 export async function fetchCatalog(): Promise<CatalogApp[]> {
   try {
     const response = await fetch(absolute('/activities/index.json'), { cache: 'no-cache' })

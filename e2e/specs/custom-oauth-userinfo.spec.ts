@@ -11,6 +11,10 @@
 // The provider is e2e/idp-userinfo.mjs at E2E_IDP_USERINFO_ISSUER: its ID token carries sub only.
 // The browser maps idp.e2e.test to 127.0.0.1 and accepts the stack's throwaway CA; GoTrue reaches
 // it on the stack network.
+//
+// At E2E_IDP_COGNITO_ISSUER it answers as Amazon Cognito: userinfo sends email_verified as a string,
+// which GoTrue cannot decode (provider.Claims.EmailVerified is a bool), and the ID token carries the
+// address. add-provider has GoTrue read the ID token of a Cognito issuer.
 
 import fs from 'node:fs'
 import https from 'node:https'
@@ -21,10 +25,11 @@ import { adminClient, dismissAnnouncements } from './harness'
 import { runAdminProgram } from './adminProgram'
 
 const IDP_HOST = process.env.E2E_IDP_HOST || 'idp.e2e.test'
+const COGNITO_HOST = process.env.E2E_IDP_COGNITO_HOST || 'cognito-idp.e2e-test-1.amazonaws.com'
 test.use({
   serviceWorkers: 'block',
   ignoreHTTPSErrors: true,
-  launchOptions: { args: [`--host-resolver-rules=MAP ${IDP_HOST} 127.0.0.1`] },
+  launchOptions: { args: [`--host-resolver-rules=MAP ${IDP_HOST} 127.0.0.1, MAP ${COGNITO_HOST} 127.0.0.1`] },
 })
 test.describe.configure({ mode: 'serial' })
 
@@ -33,6 +38,8 @@ const USERINFO = 'custom:e2e-userinfo'
 const USERINFO_NAME = 'E2E Userinfo'
 const ID_TOKEN = 'custom:e2e-idtoken'
 const ID_TOKEN_NAME = 'E2E Token Only'
+const COGNITO = 'custom:e2e-cognito'
+const COGNITO_NAME = 'E2E Cognito'
 const RUN = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`
 
 function env(name: string): string {
@@ -71,15 +78,15 @@ async function authUserByEmail(email: string) {
   return (await admin.auth.admin.getUserById(listed.id)).data?.user ?? undefined
 }
 
-/** Requests the provider served, as "METHOD path" under the issuer. */
-function idpRequests(): Promise<string[]> {
-  const issuer = new URL(env('E2E_IDP_USERINFO_ISSUER'))
+/** Requests the provider served at ISSUER, as "METHOD path" under it. */
+function idpRequests(issuerUrl: string): Promise<string[]> {
+  const issuer = new URL(issuerUrl)
   return new Promise((resolve, reject) => {
     https.get({
       host: '127.0.0.1',
       port: Number(issuer.port),
       path: `${issuer.pathname}/_requests`,
-      servername: IDP_HOST,
+      servername: issuer.hostname,
       headers: { Host: issuer.host },
       ca: fs.readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../idp/ca.pem')),
     }, (res) => {
@@ -90,11 +97,11 @@ function idpRequests(): Promise<string[]> {
   })
 }
 
-/** The requests the provider serves while FN runs. */
-async function servedDuring(fn: () => Promise<void>): Promise<string[]> {
-  const before = (await idpRequests()).length
+/** The requests the provider serves at ISSUER while FN runs. */
+async function servedDuring(fn: () => Promise<void>, issuer = env('E2E_IDP_USERINFO_ISSUER')): Promise<string[]> {
+  const before = (await idpRequests(issuer)).length
   await fn()
-  return (await idpRequests()).slice(before)
+  return (await idpRequests(issuer)).slice(before)
 }
 
 /** add-provider ID --name NAME --issuer ISSUER --client-id C [OPTIONS] with the secret given. */
@@ -106,13 +113,13 @@ function addProvider(id: string, params: Record<string, string>) {
   })
 }
 
-async function signInAtProvider(page: Page, email: string, providerName: string): Promise<void> {
+async function signInAtProvider(page: Page, email: string, providerName: string, idpHost = IDP_HOST): Promise<void> {
   await page.goto('/login')
   const button = page.getByRole('button', { name: `Continue with ${providerName}`, exact: true })
   await expect(button).toBeVisible({ timeout: 30000 })
   await button.click()
 
-  await page.waitForURL((url) => url.hostname === IDP_HOST, { timeout: 30000 })
+  await page.waitForURL((url) => url.hostname === idpHost, { timeout: 30000 })
   await page.locator('input[name="login"]').fill(email)
   await page.locator('input[name="password"]').fill(env('E2E_IDP_PASSWORD'))
   await page.locator('button[type="submit"]').click()
@@ -136,6 +143,7 @@ async function pickUsername(page: Page, displayName: string, username: string): 
 async function clearProviders(): Promise<void> {
   await gotrue('DELETE', `/admin/custom-providers/${USERINFO}`)
   await gotrue('DELETE', `/admin/custom-providers/${ID_TOKEN}`)
+  await gotrue('DELETE', `/admin/custom-providers/${COGNITO}`)
   await admin.from('instance_config').upsert(
     { config_key: 'custom_oauth_providers', config_value: [] },
     { onConflict: 'config_key' },
@@ -145,6 +153,7 @@ async function clearProviders(): Promise<void> {
 test.beforeAll(async () => {
   await forgetEmail(env('E2E_IDP_USERINFO_NEW_EMAIL'))
   await forgetEmail(env('E2E_IDP_USERINFO_SWITCH_EMAIL'))
+  await forgetEmail(env('E2E_IDP_COGNITO_EMAIL'))
   await clearProviders()
 
   const issuer = env('E2E_IDP_USERINFO_ISSUER')
@@ -159,6 +168,7 @@ test.afterAll(async () => {
   await clearProviders()
   await forgetEmail(env('E2E_IDP_USERINFO_NEW_EMAIL'))
   await forgetEmail(env('E2E_IDP_USERINFO_SWITCH_EMAIL'))
+  await forgetEmail(env('E2E_IDP_COGNITO_EMAIL'))
 })
 
 test('read from the ID token, the provider ends the sign-in without an address', async ({ page }) => {
@@ -208,4 +218,47 @@ test('--userinfo makes the ID token provider read userinfo, and the person it re
   await pickUsername(page, 'Sid Switch', `sid${RUN}`.toLowerCase())
   const user = await authUserByEmail(env('E2E_IDP_USERINFO_SWITCH_EMAIL'))
   expect(user?.identities?.map((i) => i.provider)).toEqual([ID_TOKEN])
+})
+
+test('read from userinfo, a Cognito provider ends the sign-in on its email_verified string', async ({ page }) => {
+  test.setTimeout(120_000)
+  const issuer = env('E2E_IDP_COGNITO_ISSUER')
+  const added = await addProvider(COGNITO, {
+    source: 'endpoints', authorize_url: `${issuer}/oauth2/authorize`, token_url: `${issuer}/oauth2/token`,
+    userinfo_url: `${issuer}/oauth2/userinfo`, scopes: 'openid email profile',
+    client_id: env('E2E_IDP_CLIENT_ID'), name: COGNITO_NAME,
+  })
+  expect(added, added.error).toMatchObject({ ok: true, reads: 'userinfo', created: true })
+
+  const served = await servedDuring(async () => {
+    await signInAtProvider(page, env('E2E_IDP_COGNITO_EMAIL'), COGNITO_NAME, COGNITO_HOST)
+    await expect(page.getByText(/Error.getting.user.profile.from.external.provider/)).toBeVisible({ timeout: 30000 })
+  }, issuer)
+  expect(served).toContain('GET /oauth2/userinfo')
+  expect(await authUserByEmail(env('E2E_IDP_COGNITO_EMAIL'))).toBeUndefined()
+})
+
+test('added by its issuer, the Cognito provider reads the ID token and the person gets in', async ({ page }) => {
+  test.setTimeout(120_000)
+  const issuer = env('E2E_IDP_COGNITO_ISSUER')
+  const added = await addProvider(COGNITO, {
+    source: 'issuer', issuer, client_id: env('E2E_IDP_CLIENT_ID'), name: COGNITO_NAME,
+  })
+  expect(added, added.error).toMatchObject({ ok: true, reads: 'id_token', replaced: true, cognito: true })
+  expect(await storedProvider(COGNITO)).toMatchObject({ provider_type: 'oidc', issuer })
+
+  const served = await servedDuring(async () => {
+    await signInAtProvider(page, env('E2E_IDP_COGNITO_EMAIL'), COGNITO_NAME, COGNITO_HOST)
+    await pickUsername(page, 'Cora Cognito', `cora${RUN}`.toLowerCase())
+  }, issuer)
+  expect(served).not.toContain('GET /oauth2/userinfo')
+  const user = await authUserByEmail(env('E2E_IDP_COGNITO_EMAIL'))
+  expect(user?.identities?.map((i) => i.provider)).toEqual([COGNITO])
+})
+
+test('--userinfo is refused for a Cognito provider, which stays as it is', async () => {
+  const refused = await addProvider(COGNITO, { claims: 'userinfo' })
+  expect(refused.ok).toBe(false)
+  expect(refused.error).toContain('Amazon Cognito')
+  expect(await storedProvider(COGNITO)).toMatchObject({ provider_type: 'oidc', issuer: env('E2E_IDP_COGNITO_ISSUER') })
 })

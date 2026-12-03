@@ -1,7 +1,7 @@
 // Journey: leaving a thread from the sidebar's right-click menu. A member leaves: the membership
 // goes, the menu says so, and the thread drops off that account's sidebar, also after a reload. It
 // stays in View all threads, from where it opens. Posting in it brings it back. Someone who never
-// joined still sees an active thread in the sidebar, and the menu offers Join thread.
+// joined has no row for it; opened from View all threads it is listed, and Join thread keeps it.
 
 import { test, expect, type Page } from '@playwright/test'
 import {
@@ -114,18 +114,32 @@ test('posting in it brings it back', async ({ page }) => {
 test('the sidebar list waits on no separate membership read', async ({ page }) => {
   test.setTimeout(120_000)
   await page.route('**/rest/v1/thread_members*', () => {})
-  await open(page, bystander)
+  await open(page, member)
   await expect(row(page)).toBeVisible({ timeout: 30000 })
 })
 
-test('someone who never joined sees it, and the menu offers Join', async ({ page }) => {
+test('someone who never joined opens it from View all threads, and Join keeps it in the sidebar', async ({ page }) => {
   test.setTimeout(120_000)
   await open(page, bystander)
-  await expect(row(page)).toBeVisible({ timeout: 30000 })
-  await row(page).click({ button: 'right' })
-  await menu(page).getByRole('menuitem', { name: 'Join thread' }).click()
+  await expect(page.locator('[data-testid="message-list"]')).toBeVisible({ timeout: 30000 })
+  await page.waitForTimeout(1500)
+  await expect(row(page)).toHaveCount(0)
+
+  await page.locator('.chat-header .threads-btn').click()
+  const item = page.locator('.threads-modal .thread-item').filter({ has: page.locator('.thread-name', { hasText: THREAD }) })
+  await expect(item).toBeVisible({ timeout: 15000 })
+  await item.click()
+  await expect(page.locator('.thread-panel .thread-info h3')).toHaveText(THREAD, { timeout: 15000 })
+  await expect(row(page)).toBeVisible({ timeout: 15000 })
+
+  const panel = page.locator('.thread-panel')
+  await panel.getByRole('button', { name: 'Thread options' }).click()
+  await panel.getByRole('menuitem', { name: 'Join thread' }).click()
   await expect.poll(() => membership(bystander), { timeout: 15000 }).toBe(1)
-  await expect(row(page)).toBeVisible()
+
+  await page.reload()
+  await expect(page.locator('[data-testid="message-list"]')).toBeVisible({ timeout: 30000 })
+  await expect(row(page)).toBeVisible({ timeout: 30000 })
   await row(page).click({ button: 'right' })
   await expect(menu(page).getByRole('menuitem', { name: 'Leave thread' })).toBeVisible()
 })

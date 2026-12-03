@@ -101,14 +101,14 @@ export const useChatStore = defineStore('chat', {
 
         // Reactions load via MessageService batch fetch, not per-message here.
 
-        // Reply previews render part.text verbatim, so a message that stays
-        // encrypted after a decryption attempt gets a placeholder, not ciphertext.
+        // A message that stays encrypted after a decryption attempt keeps no ciphertext; reply
+        // previews show the translated placeholder for it (isUndecrypted).
         let resolved: Message = message;
         if (message.encrypted && message.encryption_metadata) {
           resolved = (await processMessageDecryption([message]))[0] ?? message;
         }
         if (resolved.encrypted && !resolved.decrypted) {
-          resolved = { ...resolved, content: [{ type: 'text', text: 'Encrypted message' }] };
+          resolved = { ...resolved, content: [] };
         }
 
         this.replyMessageCache.set(messageId, resolved);

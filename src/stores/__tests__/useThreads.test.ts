@@ -7,6 +7,8 @@ import { findOptimisticMatchIndex } from '@/stores/shared/optimisticMessages'
 const service = vi.hoisted(() => ({
   getChannelThreads: vi.fn(),
   getThreadRow: vi.fn(),
+  getThread: vi.fn(),
+  isThreadMember: vi.fn(),
   clearThreadCache: vi.fn(),
 }))
 
@@ -53,6 +55,8 @@ describe('useThreadsStore', () => {
     setActivePinia(createPinia())
     service.getChannelThreads.mockReset()
     service.getThreadRow.mockReset()
+    service.getThread.mockReset()
+    service.isThreadMember.mockReset()
     service.clearThreadCache.mockReset()
   })
 
@@ -206,6 +210,100 @@ describe('useThreadsStore', () => {
       await store.reconcileAfterMessageDelete('t1')
       expect(store.byId.t1).toBeDefined()
       expect(service.clearThreadCache).not.toHaveBeenCalled()
+    })
+
+    it('a thread first seen by a broadcast is not joined, and no membership is read', async () => {
+      const store = useThreadsStore()
+      await store.applyBroadcast({ type: 'thread:insert', new: row('t1') })
+      expect(store.byId.t1.is_member).toBe(false)
+      await store.applyBroadcast({ type: 'thread:update', old: row('t2'), new: row('t2', { message_count: 4 }) })
+      expect(store.byId.t2.is_member).toBe(false)
+      expect(service.isThreadMember).not.toHaveBeenCalled()
+    })
+
+    it('reads the membership of a thread an update reopens', async () => {
+      const store = useThreadsStore()
+      service.isThreadMember.mockResolvedValueOnce(true)
+      await store.applyBroadcast({ type: 'thread:update', old: row('t1', { archived: true }), new: row('t1') })
+      expect(service.isThreadMember).toHaveBeenCalledWith('t1')
+      expect(store.byId.t1.is_member).toBe(true)
+
+      service.isThreadMember.mockResolvedValueOnce(false)
+      await store.applyBroadcast({ type: 'thread:update', old: row('t2', { archived: true }), new: row('t2') })
+      expect(store.byId.t2.is_member).toBe(false)
+    })
+
+    it('reads it for a restricted update too, and not for a restricted insert', async () => {
+      const store = useThreadsStore()
+      service.getThreadRow.mockResolvedValue(row('t1'))
+      service.isThreadMember.mockResolvedValueOnce(true)
+      await store.applyBroadcast({ type: 'thread:update', restricted: true, new: { id: 't1' } })
+      expect(store.byId.t1.is_member).toBe(true)
+
+      service.getThreadRow.mockResolvedValue(row('t2'))
+      await store.applyBroadcast({ type: 'thread:insert', restricted: true, new: { id: 't2' } })
+      expect(store.byId.t2.is_member).toBe(false)
+      expect(service.isThreadMember).toHaveBeenCalledTimes(1)
+    })
+
+    it('a failed membership read leaves it unknown, and the next reopening update reads again', async () => {
+      const store = useThreadsStore()
+      service.isThreadMember.mockRejectedValueOnce(new Error('offline'))
+      await store.applyBroadcast({ type: 'thread:update', old: row('t1', { archived: true }), new: row('t1') })
+      expect(store.byId.t1.is_member).toBeUndefined()
+
+      service.isThreadMember.mockResolvedValueOnce(true)
+      await store.applyBroadcast({ type: 'thread:update', restricted: true, new: { id: 't1' } })
+      expect(store.byId.t1).toBeUndefined()
+    })
+
+    it('a broadcast keeps a membership the store holds', async () => {
+      const store = useThreadsStore()
+      store.upsert(row('t1', { is_member: true }))
+      await store.applyBroadcast({ type: 'thread:update', old: row('t1', { archived: true }), new: row('t1', { message_count: 2 }) })
+      expect(store.byId.t1.is_member).toBe(true)
+      expect(store.byId.t1.message_count).toBe(2)
+      expect(service.isThreadMember).not.toHaveBeenCalled()
+    })
+
+    it('the creator\'s thread stays joined when its insert broadcast lands', async () => {
+      const store = useThreadsStore()
+      store.addOptimistic({ parent: parent('parent-9'), name: 'Mine', channelId: CH, creatorId: 'me' })
+      await store.applyBroadcast({ type: 'thread:insert', new: row('real-9', { parent_message_id: 'parent-9' }) })
+      expect(store.byId['real-9'].is_member).toBe(true)
+    })
+
+    it('thread:joined marks a held thread joined', async () => {
+      const store = useThreadsStore()
+      store.upsert(row('t1', { is_member: false, left: true }))
+      await store.applyJoined('t1')
+      expect(store.byId.t1.is_member).toBe(true)
+      expect(store.byId.t1.left).toBe(false)
+      expect(service.getThread).not.toHaveBeenCalled()
+    })
+
+    it('thread:joined reads a thread not held and stores it joined', async () => {
+      const store = useThreadsStore()
+      service.getThread.mockResolvedValueOnce(row('t1', { is_member: false }))
+      await store.applyJoined('t1')
+      expect(service.getThread).toHaveBeenCalledWith('t1', true)
+      expect(store.byId.t1.is_member).toBe(true)
+      expect(store.activeChannelThreads(CH).map(t => t.id)).toEqual(['t1'])
+
+      service.getThread.mockResolvedValueOnce(null)
+      await store.applyJoined('gone')
+      expect(store.byId.gone).toBeUndefined()
+
+      service.getThread.mockRejectedValueOnce(new Error('offline'))
+      await expect(store.applyJoined('t2')).resolves.toBeUndefined()
+    })
+
+    it('an insert broadcast after thread:joined keeps the thread joined', async () => {
+      const store = useThreadsStore()
+      service.getThread.mockResolvedValueOnce(row('t1'))
+      await store.applyJoined('t1')
+      await store.applyBroadcast({ type: 'thread:insert', new: row('t1') })
+      expect(store.byId.t1.is_member).toBe(true)
     })
 
     it('treats threads past auto-archive expiry as inactive', () => {

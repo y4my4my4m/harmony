@@ -20,8 +20,13 @@ const client = createClient('http://kong.test', 'service-key', {
 })
 
 vi.mock('../../config/supabase.js', () => ({ getSupabaseClient: () => client }))
+const cfg = vi.hoisted(() => ({ ALLOW_FEDERATED_ACTIVITIES: true, SUPABASE_SERVICE_ROLE_KEY: 'service-key' }))
+vi.mock('../../config/index.js', () => ({ default: cfg, config: cfg }))
+const switches = vi.hoisted(() => ({ inbound: true }))
+vi.mock('../../services/FederationSwitches.js', () => ({ inboundAllowed: async () => switches.inbound }))
 
 const { supabaseRelayDeps } = await import('../relayDeps.js')
+const { mintTicket } = await import('../tickets.js')
 
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
 const USER = { id: 'aaaaaaaa-0000-4000-8000-000000000001', aud: 'authenticated', app_metadata: {}, user_metadata: {}, created_at: '2026-01-01T00:00:00Z', factors: [] }
@@ -32,6 +37,8 @@ const FACTOR = { id: 'cccccccc-0000-4000-8000-000000000001', factor_type: 'totp'
 const verify = () => supabaseRelayDeps().verifyToken(token(2_000_000_000))
 
 beforeEach(() => {
+  cfg.ALLOW_FEDERATED_ACTIVITIES = true
+  switches.inbound = true
   vi.spyOn(console, 'error').mockImplementation(() => {})
   answers.user = () => json(200, USER)
   answers.profile = () => json(200, [{ id: PROFILE }])
@@ -89,5 +96,26 @@ describe('relay token check', () => {
     await expect(deps.verifyToken(token(2_000_000_000))).rejects.toThrow()
     answers.user = () => json(200, USER)
     expect(await deps.verifyToken(token(2_000_000_000))).toEqual({ profileId: PROFILE, expiresAt: 2_000_000_000_000 })
+  })
+})
+
+describe('relay ticket check', () => {
+  const SESSION = 'dddddddd-0000-4000-8000-000000000001'
+  const REMOTE = 'eeeeeeee-0000-4000-8000-000000000001'
+
+  it('names the profile and the one session of a ticket, without GoTrue', async () => {
+    answers.user = () => { throw new Error('GoTrue asked') }
+    const ticket = mintTicket(SESSION, REMOTE, Date.now(), 'service-key')
+    expect(await supabaseRelayDeps().verifyToken(ticket.token)).toEqual({ profileId: REMOTE, expiresAt: ticket.expiresAt, session: SESSION })
+  })
+
+  it('refuses a ticket of another key, and every ticket while federated activities or inbound federation are off', async () => {
+    expect(await supabaseRelayDeps().verifyToken(mintTicket(SESSION, REMOTE, Date.now(), 'other-key').token)).toBeNull()
+    const good = mintTicket(SESSION, REMOTE, Date.now(), 'service-key').token
+    cfg.ALLOW_FEDERATED_ACTIVITIES = false
+    expect(await supabaseRelayDeps().verifyToken(good)).toBeNull()
+    cfg.ALLOW_FEDERATED_ACTIVITIES = true
+    switches.inbound = false
+    expect(await supabaseRelayDeps().verifyToken(good)).toBeNull()
   })
 })

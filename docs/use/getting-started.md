@@ -137,7 +137,7 @@ On a desktop-sized window the app has five areas from left to right:
 | Area | What it holds |
 |---|---|
 | Server rail | Harmony Portal, Today, Direct messages, Fediverse, Drive, then your servers and folders. |
-| Channel sidebar | The server name menu, categories, text and voice channels, and active threads. |
+| Channel sidebar | The server name menu, categories, text and voice channels, and the threads you joined. |
 | Chat area | The channel header, the messages and the message composer. |
 | Member list | The server's members, grouped by role and online status. |
 | User panel | Bottom left: your avatar, status, notifications bell, **Mute**, **Deafen** and **Settings**. |

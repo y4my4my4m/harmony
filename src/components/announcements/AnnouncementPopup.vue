@@ -35,13 +35,13 @@
               <h3 class="announcement-title">{{ announcement.title }}</h3>
               <span v-if="announcement.is_pinned" class="pin-badge">{{ $t('a11y.announcements.pinned') }}</span>
             </div>
-            <div class="announcement-content" v-html="sanitizeContent(announcement.content)"></div>
             <img
               v-if="announcement.image_url"
               :src="announcement.image_url"
               class="announcement-image"
               alt=""
             />
+            <div class="announcement-content" v-html="sanitizeContent(announcement.content)"></div>
             <div class="card-footer">
               <span class="announcement-date">{{ formatDate(announcement.created_at) }}</span>
               <span v-if="announcement.author_id || announcement.author_display_name" class="announcement-author">
@@ -103,6 +103,7 @@
 import { ref, onMounted } from 'vue'
 import { useDialog } from '@/composables/useDialog'
 import { useRouter } from 'vue-router'
+import { useI18n } from 'vue-i18n'
 import { renderAnnouncementHtml } from '@/utils/announcementContent'
 import { announcementIcon } from '@/utils/announcementIcon'
 import { useInstanceEmojiUrls } from '@/composables/useInstanceEmojiUrls'
@@ -123,11 +124,12 @@ const { titleId } = useDialog({
   onClose: () => dismiss(),
 })
 
+const { locale } = useI18n()
 const instanceEmoji = useInstanceEmojiUrls()
 const sanitizeContent = (content: string) => renderAnnouncementHtml(content, instanceEmoji.value)
 
 const formatDate = (dateStr: string): string => {
-  return new Date(dateStr).toLocaleDateString(undefined, {
+  return new Date(dateStr).toLocaleDateString(locale.value, {
     year: 'numeric', month: 'short', day: 'numeric'
   })
 }

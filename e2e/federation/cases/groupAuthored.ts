@@ -9,15 +9,21 @@
 //   - the Group's live Create is stored the same way and its Update edits it; the same Note
 //     signed by a member is not stored;
 //   - a Matrix person, sent as a webhook with bridgeId, is stored as a bridge author under the
-//     whole Matrix ID.
+//     whole Matrix ID;
+//   - a bot's mention of fx_bob by his own host is stored as a mention of him, and notifies him;
+//   - a bot's card is kept, reduced as the bot gateway does, its text part written here and its
+//     accounts by actor URL as profiles known here; a webhook's card is dropped, its text kept.
 //
 // Hosted here (the private server, the peer's user an accepted member):
 //   - a bot's message is queued; the channel collection serves it attributedTo the Group with
 //     the bot's name in harmony:author, never /users/undefined;
+//   - its mention of the peer's user leaves under that user's own host: the link, the Mention tag
+//     and harmony:rawContent;
 //   - the federation job delivers it to the peer's instance as the Group's Create, signed with
 //     the key the Group publishes;
 //   - a Matrix bridge bot's message (metadata.matrix_user) is served and delivered under the Matrix
-//     person's name, as a webhook that Harmony before 1.9.8 takes.
+//     person's name, as a webhook that Harmony before 1.9.8 takes;
+//   - a bot's card names its accounts by actor URL, never by row ids of this instance.
 //
 // The BullMQ worker is not part of this harness: the job handler is called as the worker would.
 
@@ -44,6 +50,7 @@ export async function caseGroupAuthored(ctx: SystemEventsContext): Promise<void>
   const backend = (p: string) => import(pathToFileURL(path.join(ctx.backendRoot, 'src', p)).href)
   const bobUrl = `https://${instanceDomain}/users/fx_bob`
   const peerHost = new URL(peer.groupUrl).origin
+  const peerName = new URL(peer.groupUrl).hostname
   const row = async (id: string) => (await db.from('messages')
     .select('id, user_id, bot_id, channel_id, content, metadata').eq('id', id).maybeSingle()).data
   // https only: the receiver drops any other icon (parseGroupAuthor). The harness peer is http.
@@ -131,6 +138,78 @@ export async function caseGroupAuthored(ctx: SystemEventsContext): Promise<void>
   })
   assert(edited, 'the Group\'s edit reaches the stored message', await row(live))
 
+  // A greeting as the host's gateway stores it: the mentioned account by its own host, with the
+  // host's id of it.
+  const greeting = crypto.randomUUID()
+  const greet = JSON.stringify({
+    '@context': [AS, { harmony: 'https://mony.lol/ns#' }],
+    id: `${peer.groupUrl}/activities/${crypto.randomUUID()}`,
+    type: 'Create',
+    actor: peer.groupUrl,
+    to: [bobUrl],
+    object: {
+      ...groupNote(greeting, { kind: 'bot', id: crypto.randomUUID(), name: 'RT Greeter' }, '<p>@fx_bob joined</p>'),
+      'harmony:serverId': ids.remoteRef,
+      'harmony:rawContent': [
+        { type: 'mention', userId: crypto.randomUUID(), username: 'fx_bob', domain: instanceDomain, isLocal: false },
+        { type: 'text', text: ' joined' },
+      ],
+    },
+  })
+  eq(await deliver(ctx.post, ctx.signedHeaders, inbox, greet, peer.groupKey.privateKey, `${peer.groupUrl}#main-key`), 202,
+    'the inbox takes the Group\'s Create of a bot greeting fx_bob (202)')
+  const greeted = await poll(() => row(greeting))
+  const mentionOfBob = (greeted?.content as any[] | undefined)?.find((p) => p.type === 'mention')
+  eq(mentionOfBob?.userId, ids.bob, 'the mention is stored as fx_bob\'s own profile')
+  eq(mentionOfBob?.isLocal, true, 'as a member of this instance')
+  const noticed = await poll(async () => (await db.from('notifications').select('user_id')
+    .eq('type', 'mention').eq('data->>message_id', greeting).maybeSingle()).data)
+  eq(noticed?.user_id, ids.bob, 'and notifies him')
+
+  // A card from the Group (utils/cardParts.ts): a bot's is kept, a webhook's dropped.
+  const cardNote = (id: string, author: Record<string, unknown>, rawContent: unknown[]) => JSON.stringify({
+    '@context': [AS, { harmony: 'https://mony.lol/ns#' }],
+    id: `${peer.groupUrl}/activities/${crypto.randomUUID()}`,
+    type: 'Create',
+    actor: peer.groupUrl,
+    to: [bobUrl],
+    object: { ...groupNote(id, author, '<p>Leaderboard</p>'), 'harmony:serverId': ids.remoteRef, 'harmony:rawContent': rawContent },
+  })
+  const sentCard = [
+    {
+      type: 'card', title: 'Leaderboard\u202e', footer: 'f'.repeat(400), color: '#ff0000',
+      media: { kind: 'user', user: bobUrl },
+      blocks: [{ kind: 'ranking', items: [
+        { rank: 1, name: 'fx_bob', user: bobUrl },
+        { rank: 2, name: 'zed', user: 'https://elsewhere.example/users/zed' },
+        { rank: 3, name: 'alice', user: ids.alice },
+      ] }],
+    },
+    { type: 'text', text: 'nothing to see here', cardFallback: true },
+  ]
+  const botCard = crypto.randomUUID()
+  eq(await deliver(ctx.post, ctx.signedHeaders, inbox, cardNote(botCard, { kind: 'bot', id: crypto.randomUUID(), name: 'RT Ody' }, sentCard),
+    peer.groupKey.privateKey, `${peer.groupUrl}#main-key`), 202, 'the inbox takes the Group\'s Create of a bot card (202)')
+  const carded = (await poll(() => row(botCard)))?.content as any[] | undefined
+  const card = carded?.find((p) => p.type === 'card')
+  eq(card?.title, 'Leaderboard', 'the bot\'s card is kept, reduced')
+  eq(card?.footer?.length, 200, 'to the bot gateway\'s lengths')
+  eq(card?.color, undefined, 'with no field the client does not read')
+  eq(card?.media?.user, ids.bob, 'its account by actor URL is fx_bob\'s profile here')
+  eq(JSON.stringify(card?.blocks?.[0]?.items?.map((i: any) => i.user ?? null)), JSON.stringify([ids.bob, null, null]),
+    'an account unknown here and a row id of the sender are left out')
+  const cardText = carded?.filter((p) => p.cardFallback === true) ?? []
+  eq(cardText.length, 1, 'one text part stands for the card')
+  assert(String(cardText[0]?.text).includes('1. fx_bob'), 'written here from the card', cardText[0]?.text)
+  assert(!JSON.stringify(carded).includes('nothing to see'), 'the sender\'s text part is dropped', JSON.stringify(carded))
+
+  const hookCard = crypto.randomUUID()
+  eq(await deliver(ctx.post, ctx.signedHeaders, inbox, cardNote(hookCard, hook, sentCard),
+    peer.groupKey.privateKey, `${peer.groupUrl}#main-key`), 202, 'the inbox takes the Group\'s Create of a webhook card (202)')
+  const hooked = (await poll(() => row(hookCard)))?.content as any[] | undefined
+  eq(hooked?.some((p) => p.type === 'card'), false, 'a webhook\'s card is not kept')
+  assert(JSON.stringify(hooked).includes('nothing to see here'), 'its text stays', JSON.stringify(hooked))
+
   // Hosted here.
   const on = await db.from('servers').update({ federation_enabled: true }).eq('id', ids.hostedServer)
   assert(!on.error, 'federate the hosted server', on.error?.message)
@@ -146,7 +225,13 @@ export async function caseGroupAuthored(ctx: SystemEventsContext): Promise<void>
   assert(!botError && bot, 'a bot of fx_alice\'s', botError?.message)
   if (!bot) return
   const { data: message, error: messageError } = await db.from('messages').insert({
-    channel_id: ids.hostedChannel, bot_id: bot.id, content: [{ type: 'text', text: 'a bot speaks' }],
+    channel_id: ids.hostedChannel,
+    bot_id: bot.id,
+    // The peer's user as the bot gateway stores a mention of them (bot-gateway mentionedAccounts).
+    content: [
+      { type: 'mention', userId: ids.remote, username: 'fx_remote', domain: peerName, isLocal: false },
+      { type: 'text', text: ' a bot speaks' },
+    ],
   }).select('id, federation_status').single()
   assert(!messageError && message, 'the bot posts in the hosted channel', messageError?.message)
   if (!message) return
@@ -181,11 +266,54 @@ export async function caseGroupAuthored(ctx: SystemEventsContext): Promise<void>
     eq(body.actor, group, 'as the Group\'s Create')
     eq(body.object?.attributedTo, group, 'attributed to the Group')
     eq(body.object?.['harmony:author']?.name, 'RT Bot', 'naming the bot')
+    const peerUserUrl = `https://${peerName}/users/fx_remote`
+    assert(String(body.object?.content).includes(`href="${peerUserUrl}"`), 'its mention links the peer\'s user', body.object?.content)
+    const tag = (body.object?.tag ?? []).find((t: any) => t.type === 'Mention')
+    eq(JSON.stringify([tag?.href, tag?.name]), JSON.stringify([peerUserUrl, `@fx_remote@${peerName}`]), 'in the Mention tag')
+    eq(body.object?.['harmony:rawContent']?.[0]?.domain, peerName, 'and in harmony:rawContent')
     const refusal = await strictReceiverRefusal(delivered, localUrl, instanceDomain)
     assert(refusal === null, 'signed with the key the Group publishes', refusal)
   }
   eq((await db.from('messages').select('federation_status').eq('id', message.id).single()).data?.federation_status,
     'completed', 'and the message is marked federated')
+
+  // A bot's card naming accounts: actor URLs on the wire (utils/cardUsers.ts withCardActors).
+  const { data: cardMessage, error: cardError } = await db.from('messages').insert({
+    channel_id: ids.hostedChannel,
+    bot_id: bot.id,
+    content: [
+      { type: 'card', title: 'Board', media: { kind: 'user', user: ids.alice }, blocks: [{ kind: 'ranking', items: [
+        { rank: 1, name: 'fx_alice', user: ids.alice }, { rank: 2, name: 'fx_remote', user: ids.remote },
+      ] }] },
+      { type: 'text', text: 'Board\n1. fx_alice\n2. fx_remote', cardFallback: true },
+    ],
+  }).select('id').single()
+  assert(!cardError && cardMessage, 'the bot posts a card', cardError?.message)
+  if (cardMessage) {
+    const c = peer.captured.length
+    await handleChannelMessageFederation({
+      message_id: cardMessage.id, channel_id: ids.hostedChannel, server_id: ids.hostedServer,
+      channel_name: channel?.name ?? 'general', author_id: null,
+    })
+    const cardObjectId = `https://${instanceDomain}/messages/${cardMessage.id}`
+    const sent = await poll(async () => peer.captured.slice(c).find((x) => {
+      const body = JSON.parse(x.raw.toString('utf-8'))
+      return body.type === 'Create' && body.object?.id === cardObjectId
+    }))
+    assert(sent, 'the bot\'s card reaches the peer\'s instance')
+    if (sent) {
+      const raw = JSON.parse(sent.raw.toString('utf-8')).object?.['harmony:rawContent'] ?? []
+      const sentCardPart = raw.find((p: any) => p.type === 'card')
+      const aliceUrl = `https://${instanceDomain}/users/fx_alice`
+      eq(sentCardPart?.media?.user, aliceUrl, 'an account of this instance leaves as its actor URL')
+      // The harness peer is http: only an https actor URL is sent.
+      const remoteUrl = peer.actorUrl.startsWith('https:') ? peer.actorUrl : null
+      eq(JSON.stringify(sentCardPart?.blocks?.[0]?.items?.map((i: any) => i.user ?? null)), JSON.stringify([aliceUrl, remoteUrl]),
+        'every account by actor URL')
+      assert(!JSON.stringify(raw).includes(ids.alice) && !JSON.stringify(raw).includes(ids.remote),
+        'no row id of this instance leaves', JSON.stringify(raw))
+    }
+  }
 
   // A Matrix person's message, relayed by a Matrix bridge bot of the hosted channel.
   const { data: bridgeBot, error: bridgeError } = await db.from('bots').insert({

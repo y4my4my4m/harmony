@@ -1,7 +1,8 @@
-import { supabase } from '../config/supabase.js'
+import { config, supabase } from '../config/supabase.js'
 import { botCanSeeChannel, loadEveryoneLayers, loadInstall } from '../auth/botPermissions.js'
 import { applyBridgeAttachmentPolicy } from '../utils/mirrorExternalMedia.js'
 import { stripBotSuppliedPaths } from '../utils/messageMedia.js'
+import { MAX_CARDS, cardWithFallback, withCardTextOnOwnLines } from './cards.js'
 
 // The displayed author of a relayed message (src/utils/messageAuthor.ts in the client). Kept
 // only from a bridge bot whose bridge relays the channel (bridgePairsChannel).
@@ -27,10 +28,12 @@ export function embedPart(part: Record<string, unknown>): Record<string, unknown
 
 /**
  * Bot-supplied parts without system parts, which are server-generated join and leave
- * notices, and with embed parts reduced to their fields or dropped when malformed.
+ * notices, with embed and card parts reduced to their fields or dropped when malformed, and
+ * with the text part of each card written here: one a bot sends is dropped.
  */
 export function botContentParts(parts: unknown[]): any[] {
   const out: any[] = []
+  let cards = 0
   for (const part of parts) {
     if (part && typeof part === 'object' && !Array.isArray(part)) {
       const type = (part as { type?: unknown }).type
@@ -40,10 +43,17 @@ export function botContentParts(parts: unknown[]): any[] {
         if (embed) out.push(embed)
         continue
       }
+      if (type === 'card') {
+        const made = cards < MAX_CARDS ? cardWithFallback(part as Record<string, unknown>) : []
+        if (made.length > 0) cards++
+        out.push(...made)
+        continue
+      }
+      if (type === 'text' && (part as { cardFallback?: unknown }).cardFallback === true) continue
     }
     out.push(part)
   }
-  return out
+  return cards > 0 ? withCardTextOnOwnLines(out) : out
 }
 
 export const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -138,7 +148,45 @@ async function typedMassMentions(parts: any[], content: unknown, channelId: stri
   return [...typedMassMentionParts(content, (role as { id?: string } | null)?.id ?? null), ...parts.slice(1)]
 }
 
+interface MentionedAccount {
+  id: string
+  username: string
+  domain: string
+  isLocal: boolean
+}
+
+const ACCOUNTS_PER_QUERY = 100
+
 /**
+ * The accounts of these profile ids by lowercase id; the ids of a failed query are absent. A local
+ * account's host is INSTANCE_DOMAIN, which federation compares mention hosts with.
+ */
+async function mentionedAccounts(ids: string[]): Promise<Map<string, MentionedAccount>> {
+  const accounts = new Map<string, MentionedAccount>()
+  for (let i = 0; i < ids.length; i += ACCOUNTS_PER_QUERY) {
+    const { data, error } = await supabase
+      .from('profiles')
+      .select('id, username, domain, is_local')
+      .in('id', ids.slice(i, i + ACCOUNTS_PER_QUERY))
+    if (error) {
+      console.warn(`profiles lookup of mentioned accounts failed: ${error.message}`)
+      continue
+    }
+    for (const p of (data ?? []) as Array<{ id: string; username: string | null; domain: string; is_local: boolean | null }>) {
+      if (!p.username) continue
+      const isLocal = p.is_local !== false
+      const host = isLocal ? (config.bridge?.instanceDomain ?? '').replace(/^https?:\/\//i, '').replace(/\/+$/, '') : ''
+      accounts.set(p.id, { id: p.id, username: p.username, domain: host || p.domain, isLocal })
+    }
+  }
+  return accounts
+}
+
+/**
+ * Mention parts as they are stored. A member's mention part, `userId` an account's id, carries
+ * that account's username and host, whatever the bot sent; one naming no account, and a bridged
+ * person's, stays as sent.
+ *
  * role_mention and channel_mention parts against the channel's server: a role or channel of
  * that server keeps its part, carrying the stored name (and the role's color); any other part
  * of those types becomes the text `@name` or `#name`. @everyone (the server's default role)
@@ -155,11 +203,16 @@ export async function resolveMentionParts(parts: any[], channelId: string | null
   const isChannel = (p: any) => p?.type === 'channel_mention'
   const isDiscordMember = (p: any) =>
     p?.type === 'mention' && typeof p.userId === 'string' && (p.bridgeSource === 'discord' || p.domain === 'discord.com')
-  if (!parts.some((p) => isRole(p) || isChannel(p) || isDiscordMember(p))) return parts
+  const isMember = (p: any) =>
+    p?.type === 'mention' && typeof p.userId === 'string' && UUID_PATTERN.test(p.userId)
+    && !isDiscordMember(p) && !p.bridgeSource && p.isBridged !== true
+  const inServer = parts.some((p) => isRole(p) || isChannel(p) || isDiscordMember(p))
+  if (!inServer && !parts.some(isMember)) return parts
 
-  const serverId = channelId ? await channelServerId(channelId) : null
+  const serverId = inServer && channelId ? await channelServerId(channelId) : null
   const uuids = (values: unknown[]) =>
     [...new Set(values.filter((v): v is string => typeof v === 'string' && UUID_PATTERN.test(v)))]
+  const accounts = await mentionedAccounts(uuids(parts.filter(isMember).map((p) => p.userId.toLowerCase())))
   const roleIds = uuids(parts.filter(isRole).map((p) => p.roleId))
   const channelIds = uuids(parts.filter(isChannel).map((p) => p.channelId))
 
@@ -204,6 +257,11 @@ export async function resolveMentionParts(parts: any[], channelId: string | null
   return parts.map((part) => {
     if (isDiscordMember(part) && (optedOut === null || optedOut.has(part.userId))) {
       return { type: 'text', text: `@${label(part.displayName, label(part.username, 'user'))}` }
+    }
+    if (isMember(part)) {
+      const account = accounts.get(part.userId.toLowerCase())
+      if (!account) return part
+      return { ...part, userId: account.id, username: account.username, domain: account.domain, isLocal: account.isLocal }
     }
     if (isHere(part)) {
       if (!canPingAll) return { type: 'text', text: `@${HERE_ROLE_ID}` }

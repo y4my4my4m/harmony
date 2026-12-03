@@ -1,6 +1,7 @@
 import { isAuthError, isAuthRetryableFetchError } from '@supabase/supabase-js'
 import { supabase } from '@/supabase'
 import { activityRelayUrl } from './catalog'
+import { ActivityError, isFinalRemoteCode, remoteTicket, type RemoteTicket } from './sessions'
 import {
   PROTOCOL_VERSION,
   type ClientFrame,
@@ -9,13 +10,18 @@ import {
 } from '../../../activities/sdk/protocol'
 
 /**
- * The client's socket to the instance relay (federation-backend src/activities/relay.ts) for one
- * session. Reconnects with backoff after a drop, or while the account's token cannot be refreshed;
- * refusals, a replacement by another tab, a sign-out and the session's end are final. Sends the
- * refreshed access token as `auth` so the relay keeps the socket past the token's expiry. Measures the
+ * The client's socket to a relay (federation-backend src/activities/relay.ts) for one session: this
+ * instance's with the account's access token, or the hosting instance's with a ticket this instance
+ * asks it for (ticketRelayAuth). Reconnects with backoff after a drop, or while no token can be had;
+ * refusals, a replacement by another tab, a sign-out and the session's end are final. Sends each
+ * refreshed token as `auth` so the relay keeps the socket past the token's expiry. Measures the
  * relay clock from pings: offset = serverTime minus the local midpoint of the round trip with the
  * shortest round trip of the last PING_SAMPLES.
  */
+
+/** A ticket is asked for again this long before it expires, and every TICKET_REFRESH_MS. */
+const TICKET_MARGIN_MS = 60_000
+const TICKET_REFRESH_MS = 5 * 60_000
 
 const PING_MS = 15_000
 const PING_SAMPLES = 8
@@ -45,6 +51,67 @@ function isRetryable(error: unknown): boolean {
   return !isAuthError(error) || isAuthRetryableFetchError(error) || (error.status ?? 0) >= 500
 }
 
+export type TokenResult = { token: string } | { retry: true } | { final: FinalReason }
+
+/** Where a connection opens and what it says in hello and auth. */
+export interface RelayAuth {
+  url(): string
+  token(): Promise<TokenResult>
+  /** Hands refreshed tokens to `push` until the returned stop; `fail` ends the connection. */
+  watch(push: (token: string) => void, fail: (reason: FinalReason) => void): () => void
+}
+
+/** This instance's relay, with the account's access token. */
+export function localRelayAuth(): RelayAuth {
+  return {
+    url: activityRelayUrl,
+    async token() {
+      const { data, error } = await supabase.auth.getSession()
+        .catch((thrown: unknown) => ({ data: { session: null }, error: thrown }))
+      const token = data.session?.access_token
+      if (token) return { token }
+      // No session and a retryable error: auth-js keeps the stored session for its next attempt.
+      return isRetryable(error) ? { retry: true } : { final: { kind: 'unauthorized' } }
+    },
+    watch(push) {
+      const { data } = supabase.auth.onAuthStateChange((event, session) => {
+        if (event === 'TOKEN_REFRESHED' && session?.access_token) push(session.access_token)
+      })
+      return () => data.subscription.unsubscribe()
+    },
+  }
+}
+
+/** The relay of the instance hosting `sessionId`, with tickets asked for through this instance. */
+export function ticketRelayAuth(sessionId: string, first: RemoteTicket): RelayAuth {
+  let current: RemoteTicket | null = first
+  const fetchTicket = async (): Promise<TokenResult> => {
+    try {
+      current = await remoteTicket(sessionId)
+      return { token: current.ticket }
+    } catch (error) {
+      const code = error instanceof ActivityError ? error.code : 'HOST_UNREACHABLE'
+      return isFinalRemoteCode(code) ? { final: { kind: 'refused', refusal: code } } : { retry: true }
+    }
+  }
+  return {
+    url: () => first.relay.url,
+    async token() {
+      if (current && current.expiresAt - Date.now() > TICKET_MARGIN_MS) return { token: current.ticket }
+      return fetchTicket()
+    },
+    watch(push, fail) {
+      const timer = setInterval(() => {
+        void fetchTicket().then((result) => {
+          if ('token' in result) push(result.token)
+          else if ('final' in result) fail(result.final)
+        })
+      }, TICKET_REFRESH_MS)
+      return () => clearInterval(timer)
+    },
+  }
+}
+
 export class RelayConnection {
   private ws: WebSocket | null = null
   private attempt = 0
@@ -56,22 +123,34 @@ export class RelayConnection {
   private unsubscribeAuth: (() => void) | null = null
   private lastFinal: FinalReason | null = null
 
-  constructor(private readonly sessionId: string, private readonly handlers: RelayHandlers) {}
+  constructor(
+    private readonly sessionId: string,
+    private readonly handlers: RelayHandlers,
+    private readonly auth: RelayAuth = localRelayAuth(),
+  ) {}
 
   start(): void {
-    const { data } = supabase.auth.onAuthStateChange((event, session) => {
+    const { data } = supabase.auth.onAuthStateChange((event) => {
       if (event === 'SIGNED_OUT') {
         this.finish({ kind: 'closed' })
         const ws = this.ws
         this.ws = null
         ws?.close(1000, 'signed out')
-        return
-      }
-      if (event === 'TOKEN_REFRESHED' && session?.access_token && this.welcomed) {
-        this.send({ op: 'auth', token: session.access_token })
       }
     })
-    this.unsubscribeAuth = () => data.subscription.unsubscribe()
+    const stopWatch = this.auth.watch(
+      (token) => { if (this.welcomed) this.send({ op: 'auth', token }) },
+      (reason) => {
+        this.finish(reason)
+        const ws = this.ws
+        this.ws = null
+        ws?.close(1000, 'left')
+      },
+    )
+    this.unsubscribeAuth = () => {
+      data.subscription.unsubscribe()
+      stopWatch()
+    }
     void this.open()
   }
 
@@ -95,16 +174,15 @@ export class RelayConnection {
 
   private async open(): Promise<void> {
     if (this.stopped) return
-    const { data, error } = await supabase.auth.getSession()
-      .catch((thrown: unknown) => ({ data: { session: null }, error: thrown }))
-    const token = data.session?.access_token
+    const got = await this.auth.token()
     if (this.stopped) return
-    // No session and a retryable error: auth-js keeps the stored session for its next attempt.
-    if (!token) return isRetryable(error) ? this.retry() : this.finish({ kind: 'unauthorized' })
+    if ('final' in got) return this.finish(got.final)
+    if ('retry' in got) return this.retry()
+    const token = got.token
 
     let ws: WebSocket
     try {
-      ws = new WebSocket(activityRelayUrl())
+      ws = new WebSocket(this.auth.url())
     } catch (error) {
       return this.finish({ kind: 'error', message: (error as Error).message })
     }

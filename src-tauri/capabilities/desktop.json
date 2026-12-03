@@ -5,7 +5,6 @@
   "platforms": ["linux", "macOS", "windows"],
   "windows": ["main"],
   "permissions": [
-    "autostart:allow-enable",
     "autostart:allow-disable",
     "autostart:allow-is-enabled",
     "updater:default",

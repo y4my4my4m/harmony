@@ -9,6 +9,7 @@ import { asyncHandler } from '../middleware/errorHandler.js';
 import { logger } from '../utils/logger.js';
 import { actorHostname } from '../utils/mentionParts.js';
 import { inboundRawContent } from '../utils/inboundContent.js';
+import { withKnownCardUsers } from '../utils/cardUsers.js';
 import config from '../config/index.js';
 import { validateExternalHostname, safeFetch } from '../utils/ssrfProtection.js';
 import { discoveryLimiter } from '../middleware/rateLimit.js';
@@ -32,6 +33,13 @@ import { HARMONY_NS } from '../activitypub/harmonyContext.js';
 import { HARMONY_AUTHOR, parseGroupAuthor, remoteAuthorMetadata, type GroupAuthor } from '../activitypub/groupAuthor.js';
 import { applyPagePollState, preparePoll, storeInboundPoll } from '../activitypub/messagePolls.js';
 import { federationSwitches } from './FederationSwitches.js';
+import {
+  HARMONY_INSTANCE_RULES,
+  HARMONY_WELCOME,
+  parseGroupWelcome,
+  parseInstanceRules,
+  ruleTitles,
+} from '../activitypub/groupWelcome.js';
 import {
   HARMONY_MEMBER_ROLES,
   HARMONY_PINNED_AT,
@@ -217,6 +225,9 @@ router.get(
         federationEnabled: !ownInstance && typeof serverData['harmony:federationEnabled'] === 'boolean'
           ? serverData['harmony:federationEnabled']
           : null,
+        // Shown before joining, as an invite's are (groupWelcome.ts). Empty from Harmony before 1.9.9.
+        rules: ruleTitles(parseGroupWelcome(serverData[HARMONY_WELCOME])),
+        instanceRules: parseInstanceRules(serverData[HARMONY_INSTANCE_RULES]),
       },
     });
   })
@@ -1050,8 +1061,9 @@ export async function cacheChannelItems(
     const thread = threadRef ? await resolveThreadInChannel(supabase, threadRef, channelId) : null;
     if (thread && thread.status !== 'found') return null;
     const messageUuid = note.id?.match(/\/messages\/([a-f0-9-]{36})$/i)?.[1];
+    // A bot's cards are kept, reduced, their accounts as profiles known here (utils/cardParts.ts).
     const content = Array.isArray(note['harmony:rawContent'])
-      ? inboundRawContent(note['harmony:rawContent'], actorHostname(groupUrl))
+      ? await withKnownCardUsers(inboundRawContent(note['harmony:rawContent'], actorHostname(groupUrl), groupAuthor.kind === 'bot'))
       : [{ type: 'text', text: noteContentText(note.content) }];
     const createdAt = note.published || new Date().toISOString();
     const metadata = { ap_id: note.id, is_remote: true, federated: true, ...remoteAuthorMetadata(groupAuthor) };
@@ -1945,6 +1957,8 @@ export class ServerDiscoveryService {
       if (roles) await CopyMirrorService.applyGroupRoles(serverId, server.ap_id, roles);
       const emojis = parseGroupEmojis(remoteServer[HARMONY_EMOJIS], server.ap_id);
       if (emojis) await CopyMirrorService.applyGroupEmojis(serverId, server.ap_id, emojis);
+      const welcome = parseGroupWelcome(remoteServer[HARMONY_WELCOME]);
+      if (welcome) await CopyMirrorService.applyGroupWelcome(serverId, welcome);
       await this.syncAdvertisedPins(serverId, server.ap_id, remoteServer['harmony:channels'], signer);
 
       logger.info(`Synced remote server: ${remoteServer.name}`);

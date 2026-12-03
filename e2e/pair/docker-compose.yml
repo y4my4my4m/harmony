@@ -1,0 +1,82 @@
+# Two instances, a.test and b.test, for journeys across instances (e2e/pair/pair.sh).
+#
+# Each instance is a journey stack of e2e/stack.sh (A: the default one, B: a second one under
+# e2e/pair/b/) and a federation backend here, run from the checkout by node with the repo's
+# federation-backend/node_modules. The backends reach each other only by name and over TLS:
+# a.test and b.test resolve to the gateway, which holds a certificate of a throwaway CA
+# (NODE_EXTRA_CA_CERTS) and proxies each name to its backend as Caddy does in the self-host
+# stack: /api/federation/* without the prefix, everything else as it is.
+#
+# The network is RFC 5737 TEST-NET-2, an address range the backend's SSRF guard fetches. Each
+# backend also sits on its stack's network and reaches PostgREST and GoTrue through that stack's
+# gateway. The test runner reaches each backend on 127.0.0.1:E2E_PAIR_PORT_A / _B.
+
+name: hmpair
+
+networks:
+  pair:
+    ipam:
+      config:
+        - subnet: ${E2E_PAIR_SUBNET:-198.51.100.0/24}
+  stack-a:
+    external: true
+    name: ${E2E_PAIR_NETWORK_A:-hme2e_default}
+  stack-b:
+    external: true
+    name: ${E2E_PAIR_NETWORK_B:-hme2epairb_default}
+
+x-backend: &backend
+  image: ${E2E_NODE_IMAGE:-node:24-bookworm-slim}
+  user: "${E2E_UID:-1000}:${E2E_GID:-1000}"
+  working_dir: /tmp
+  command: ["node", "/repo/federation-backend/node_modules/tsx/dist/cli.mjs", "/repo/e2e/backend-server.ts"]
+  volumes:
+    - ../..:/repo:ro
+    - ./certs/ca.pem:/certs/ca.pem:ro
+  extra_hosts:
+    - "a.test:${E2E_PAIR_GATEWAY_IP:-198.51.100.10}"
+    - "b.test:${E2E_PAIR_GATEWAY_IP:-198.51.100.10}"
+
+services:
+  gateway:
+    image: ${E2E_NGINX_IMAGE:-nginx:alpine}
+    networks:
+      pair:
+        ipv4_address: ${E2E_PAIR_GATEWAY_IP:-198.51.100.10}
+    volumes:
+      - ./gateway.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./certs:/etc/nginx/certs:ro
+    depends_on:
+      - backend-a
+      - backend-b
+
+  backend-a:
+    <<: *backend
+    networks: [pair, stack-a]
+    ports:
+      - "127.0.0.1:${E2E_PAIR_PORT_A:-54701}:3001"
+    environment: &backend-env
+      NODE_ENV: development
+      NODE_EXTRA_CA_CERTS: /certs/ca.pem
+      BACKEND_HOST: 0.0.0.0
+      BACKEND_PORT: "3001"
+      INSTANCE_DOMAIN: a.test
+      SUPABASE_URL: http://gateway:8000
+      SUPABASE_ANON_KEY: ${E2E_PAIR_ANON_KEY_A:-unset}
+      SUPABASE_SERVICE_ROLE_KEY: ${E2E_PAIR_SERVICE_KEY_A:-unset}
+      APP_URL: ${E2E_PAIR_APP_URL:-http://localhost:5173}
+      CORS_ORIGIN: ${E2E_PAIR_APP_URL:-http://localhost:5173}
+      REDIS_URL: redis://127.0.0.1:9
+      REQUIRE_VALID_SIGNATURES: "true"
+      LOG_LEVEL: ${E2E_PAIR_LOG_LEVEL:-warn}
+
+  backend-b:
+    <<: *backend
+    networks: [pair, stack-b]
+    ports:
+      - "127.0.0.1:${E2E_PAIR_PORT_B:-54702}:3001"
+    environment:
+      <<: *backend-env
+      INSTANCE_DOMAIN: b.test
+      SUPABASE_ANON_KEY: ${E2E_PAIR_ANON_KEY_B:-unset}
+      SUPABASE_SERVICE_ROLE_KEY: ${E2E_PAIR_SERVICE_KEY_B:-unset}

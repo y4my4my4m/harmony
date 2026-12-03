@@ -5,6 +5,7 @@ import { mergeQuestionPoll, questionPollMetadata } from '../utils/polls.js';
 import { isPollVoteNote, preparePoll, receivePollState, receivePollVote, storeInboundPoll } from './messagePolls.js';
 import { actorHostname } from '../utils/mentionParts.js';
 import { inboundRawContent, urlFormEmojis } from '../utils/inboundContent.js';
+import { withKnownCardUsers } from '../utils/cardUsers.js';
 import { withInboundSticker } from '../utils/stickers.js';
 import { actorToProfile, asNoteObject, isPostObjectType, objectLanguage, noteToContent, extractFollowData, extractLikeData, extractAnnounceData, extractDeleteData, extractMediaAttachments, normalizeActor, parseAlsoKnownAs, parseMovedTo, noteQuoteUrl, ownNoteUrl, noteContext, noteAudience } from './converters/fromActivityPub.js';
 import { VoiceActivityHandler } from './VoiceActivityHandler.js';
@@ -45,8 +46,11 @@ import {
   parseMemberRolesObject,
   pinsTargetChannel,
 } from './copyMirror.js';
+import { HARMONY_WELCOME, parseGroupWelcome } from './groupWelcome.js';
 import { hostFlagsOf } from './channelFlags.js';
 import { audienceOf, authorActorUrl, recipientsOf, visibilityOf } from './audience.js';
+import { hasActivitySession, logNoticeOutcome, receiveActivityNotice } from '../activities/noticeInbound.js';
+import { profileIdsOfActors, storeRemoteSession } from '../activities/remoteSessions.js';
 import { CopyMirrorService } from '../services/CopyMirrorService.js';
 import {
   authorizeChannelWrite,
@@ -773,6 +777,12 @@ export class ActivityProcessor {
   private static async processCreate(activity: any, options: { skipSpamGuard?: boolean; audience?: string } = {}): Promise<void> {
     const object = asNoteObject(activity.object);
     const supabase = getSupabaseClient();
+
+    // A session notice of an activity another instance hosts (activities/noticeInbound.ts).
+    if (object?.type === 'Note' && hasActivitySession(object)) {
+      await this.processActivityNotice(activity, object);
+      return;
+    }
 
     logger.info(`processCreate: object.type=${object?.type}, id=${object?.id?.substring?.(0, 80)}`);
 
@@ -1616,6 +1626,11 @@ export class ActivityProcessor {
     const supabase = getSupabaseClient();
     const actorUrl = normalizeActor(activity.actor);
 
+    if (object?.type === 'Note' && hasActivitySession(object)) {
+      await this.processActivityNotice(activity, object);
+      return;
+    }
+
     // Bot accounts are `Service` (Mastodon) or `Application`; Group is a
     // Harmony server and handled below.
     if (['Person', 'Service', 'Application', 'Organization'].includes(object.type)) {
@@ -1799,6 +1814,8 @@ export class ActivityProcessor {
       if (roles) await CopyMirrorService.applyGroupRoles(existingServer.id, serverActorUrl, roles);
       const emojis = parseGroupEmojis(object[HARMONY_EMOJIS], serverActorUrl);
       if (emojis) await CopyMirrorService.applyGroupEmojis(existingServer.id, serverActorUrl, emojis);
+      const welcome = parseGroupWelcome(object[HARMONY_WELCOME]);
+      if (welcome) await CopyMirrorService.applyGroupWelcome(existingServer.id, welcome);
     } else if (object.type === MEMBER_ROLES_TYPE) {
       await this.processMemberRolesUpdate(actorUrl, object);
     }
@@ -4033,6 +4050,34 @@ export class ActivityProcessor {
     return savedProfile;
   }
 
+  /** A host's notice of an activity session (activities/noticeInbound.ts). */
+  private static async processActivityNotice(activity: any, object: any): Promise<void> {
+    const actorUrl = normalizeActor(activity.actor);
+    const outcome = await receiveActivityNotice({ ...activity, actor: actorUrl }, object, {
+      enabled: async () => config.ALLOW_FEDERATED_ACTIVITIES,
+      groupRefusal: (url, channelId) => this.groupChannelPostRefusal(url, channelId),
+      remoteProfile: async (url) => {
+        if (urlHost(url) === config.INSTANCE_DOMAIN.toLowerCase()) {
+          const [id] = await profileIdsOfActors([url]);
+          return id ? { id } : null;
+        }
+        const profile = await this.ensureRemoteUser(url);
+        return profile?.id ? { id: profile.id } : null;
+      },
+      localRecipients: async (urls) => (await resolveRecipients(urls)).filter((r) => r.local).map((r) => r.id),
+      allowing: (senderId, ids) => this.dmRecipientsAllowing(senderId, ids),
+      conversation: async (senderId, locals, remoteConversation, group) => {
+        const { data, error } = await getSupabaseClient().rpc('activity_notice_conversation', {
+          p_author: senderId, p_locals: locals, p_remote_conversation: remoteConversation, p_group: group,
+        });
+        if (error) logger.warn(`activity_notice_conversation: ${error.message}`);
+        return (data as string | null) ?? null;
+      },
+      store: storeRemoteSession,
+    });
+    logNoticeOutcome(object, actorUrl, outcome);
+  }
+
   /**
    * System notice of a remote server's channel, sent by the Group hosting the channel
    * (systemNotes.ts). Stored as an authorless system row naming local profiles.
@@ -4132,7 +4177,7 @@ export class ActivityProcessor {
     const { error } = await supabase.from('messages').insert({
       id: messageId,
       channel_id: channelId,
-      content: await this.channelMessageContent(object, actorUrl),
+      content: await this.channelMessageContent(object, actorUrl, author.kind === 'bot'),
       created_at: notAfterNow(object.published),
       updated_at: object.updated ? notAfterNow(object.updated) : null,
       reply_to: replyTo,
@@ -4605,8 +4650,9 @@ export class ActivityProcessor {
       }
       const author = parseGroupAuthor(object[HARMONY_AUTHOR]);
       const metadata = stored?.metadata && typeof stored.metadata === 'object' ? stored.metadata : {};
+      const kind = author ? author.kind : remoteAuthor?.kind;
       const { error } = await supabase.from('messages').update({
-        content: await this.channelMessageContent(object, actorUrl),
+        content: await this.channelMessageContent(object, actorUrl, kind === 'bot'),
         updated_at: notAfterNow(object.updated),
         ...(author ? { metadata: { ...metadata, ...remoteAuthorMetadata(author) } } : {}),
       }).eq('id', message.id);
@@ -4657,15 +4703,17 @@ export class ActivityProcessor {
   /**
    * Content of a channel message Note as stored here: mention locality re-derived, file
    * paths and polls dropped, mention ids mapped to local profiles, emoji in the URL form.
+   * Card parts are kept only with `botCards`, for the Group's Note of a bot (utils/cardParts.ts),
+   * their accounts mapped to profiles known here.
    */
-  private static async channelMessageContent(object: any, actorUrl: string): Promise<any> {
+  private static async channelMessageContent(object: any, actorUrl: string, botCards = false): Promise<any> {
     let content: any;
     if (object['harmony:rawContent'] && Array.isArray(object['harmony:rawContent'])) {
-      content = inboundRawContent(object['harmony:rawContent'], actorHostname(actorUrl));
+      content = inboundRawContent(object['harmony:rawContent'], actorHostname(actorUrl), botCards);
     } else if (typeof object.content === 'string') {
       content = noteToContent(object);
     } else if (Array.isArray(object.content)) {
-      content = inboundRawContent(object.content, actorHostname(actorUrl));
+      content = inboundRawContent(object.content, actorHostname(actorUrl), botCards);
     } else {
       content = [{ type: 'text', text: String(object.content || '') }];
     }
@@ -4674,6 +4722,7 @@ export class ActivityProcessor {
     if (Array.isArray(content)) {
       const { resolveMentionUserIds } = await import('../utils/mentionResolver.js');
       content = await resolveMentionUserIds(content);
+      if (botCards) content = await withKnownCardUsers(content);
     }
     
     return urlFormEmojis(content, new URL(actorUrl).hostname);

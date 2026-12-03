@@ -161,6 +161,15 @@ Notifications and push for encrypted messages read "Encrypted message" instead o
 
 Some features do not work in encrypted channels and conversations: polls, webhooks, server-side search and moderation of message content. Bots and bridges cannot read encrypted messages or post in encrypted channels; the channel's settings warn when the server has some. Encrypted messages are never sent to other instances.
 
+Activities are not end-to-end encrypted, in an encrypted conversation or channel too: what you type or draw in one passes through the instance hosting it. See [Play together](/use/play-together#with-people-on-other-instances).
+
+## Who sees your address
+
+Instances you talk to through your own instance never see your IP address. Two features connect your device straight to another instance, which then sees it, as any site you visit does:
+
+- a call or voice channel that instance hosts (its voice server carries the call);
+- an activity that instance hosts (its relay carries the game). The activity's notice and the line above the game name the hosting instance.
+
 ### What you see in an encrypted channel
 
 - A lock next to the channel name; hovering it reads "End-to-end encrypted" (or "Voice and video are end-to-end encrypted" for encrypted calls).

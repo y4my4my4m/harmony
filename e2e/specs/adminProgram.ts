@@ -1,7 +1,7 @@
 // Runs node programs of self-host/admin.sh as run_node and fed_node do (PARAMS_B64, NODE_LIB, the
 // programs, on node --input-type=module), from the host against the stack, with its service key.
-// Requests to E2E_IDP_HOST go through a CONNECT proxy to 127.0.0.1 and trust the stack's IdP CA,
-// as federation-server reaches the issuer on a self-host.
+// Requests to E2E_IDP_HOST and E2E_IDP_COGNITO_HOST go through a CONNECT proxy to 127.0.0.1 and
+// trust the stack's IdP CA, as federation-server reaches the issuer on a self-host.
 
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'
@@ -27,12 +27,12 @@ function env(name: string): string {
   return value
 }
 
-/** A CONNECT proxy that sends HOST:any-port to 127.0.0.1 and refuses other targets. */
-async function proxyFor(host: string): Promise<{ url: string; close(): Promise<void> }> {
+/** A CONNECT proxy that sends each of HOSTS, any port, to 127.0.0.1 and refuses other targets. */
+async function proxyFor(hosts: string[]): Promise<{ url: string; close(): Promise<void> }> {
   const proxy = http.createServer()
   proxy.on('connect', (req, socket, head) => {
     const [target, port] = (req.url ?? '').split(':')
-    if (target !== host) {
+    if (!hosts.includes(target)) {
       socket.end('HTTP/1.1 403 Forbidden\r\n\r\n')
       return
     }
@@ -60,7 +60,7 @@ export async function runAdminProgram(names: string[], params: Record<string, st
   const b64 = (s: string) => Buffer.from(s).toString('base64')
   const json = JSON.stringify(Object.fromEntries(Object.entries(params).map(([k, v]) => [k, b64(v)])))
   const source = [`const PARAMS_B64 = "${b64(json)}";`, program('NODE_LIB'), ...names.map(program)].join('\n')
-  const proxy = await proxyFor(process.env.E2E_IDP_HOST || 'idp.e2e.test')
+  const proxy = await proxyFor([process.env.E2E_IDP_HOST || 'idp.e2e.test', env('E2E_IDP_COGNITO_HOST')])
   try {
     return await new Promise((resolve, reject) => {
       const child = spawn(process.execPath, ['--input-type=module', '-'], {

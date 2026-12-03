@@ -1,12 +1,18 @@
 /**
- * The relay's database half: token checks through GoTrue, membership through the
- * activity_session_* functions of db_schema/migrations/20261117500001_play_together.sql.
+ * The relay's database half: access tokens through GoTrue, tickets (tickets.ts) in process,
+ * membership through the activity_session_* functions of
+ * db_schema/migrations/20261117500001_play_together.sql. A ticket is refused while
+ * ALLOW_FEDERATED_ACTIVITIES or inbound federation is off, so its player is removed at the next
+ * readmit.
  */
 
+import config from '../config/index.js'
 import { getSupabaseClient } from '../config/supabase.js'
+import { inboundAllowed } from '../services/FederationSwitches.js'
 import { decodeClaims, meetsAssurance } from '../utils/sessionAssurance.js'
-import type { Admission, RelayDeps } from './relay.js'
+import type { Admission, RelayDeps, Verified } from './relay.js'
 import type { EndReason } from './protocol.js'
+import { isTicket, verifyTicket } from './tickets.js'
 
 /** Verified tokens are trusted for VERIFY_CACHE_MS; at most VERIFY_CACHE_SIZE are kept. */
 const VERIFY_CACHE_MS = 30_000
@@ -15,13 +21,17 @@ const VERIFY_CACHE_SIZE = 5_000
 /** GoTrue refuses a token with 401 or 403; auth-js reports a signed-out session as 400. */
 const REFUSED_TOKEN_STATUS = [400, 401, 403]
 
-type Verified = { profileId: string; expiresAt: number | null } | null
 
 export function supabaseRelayDeps(): RelayDeps {
   const supabase = getSupabaseClient()
-  const verifiedAt = new Map<string, { at: number; result: Verified }>()
+  const verifiedAt = new Map<string, { at: number; result: Verified | null }>()
 
-  async function verify(token: string): Promise<Verified> {
+  async function verify(token: string): Promise<Verified | null> {
+    if (isTicket(token)) {
+      const ticket = verifyTicket(token)
+      if (!ticket || !config.ALLOW_FEDERATED_ACTIVITIES || !(await inboundAllowed())) return null
+      return { profileId: ticket.profileId, expiresAt: ticket.expiresAt, session: ticket.session }
+    }
     const cached = verifiedAt.get(token)
     if (cached && Date.now() - cached.at < VERIFY_CACHE_MS) return cached.result
     const result = await verifyWithGoTrue(token)
@@ -32,7 +42,7 @@ export function supabaseRelayDeps(): RelayDeps {
     return result
   }
 
-  async function verifyWithGoTrue(token: string): Promise<Verified> {
+  async function verifyWithGoTrue(token: string): Promise<Verified | null> {
     const { data: { user }, error } = await supabase.auth.getUser(token)
     if (error && !REFUSED_TOKEN_STATUS.includes(error.status ?? 0)) throw new Error(`token check: ${error.message}`)
     if (error || !user || !meetsAssurance(user, token)) return null
@@ -67,7 +77,7 @@ export function supabaseRelayDeps(): RelayDeps {
   }
 }
 
-/** Finishes sessions no relay has touched for 3 minutes. */
+/** Finishes sessions no relay has touched for 3 minutes, and remote ones unheard of for 12. */
 export async function reapActivitySessions(): Promise<number> {
   const { data, error } = await getSupabaseClient().rpc('reap_activity_sessions')
   if (error) throw new Error(`reap_activity_sessions: ${error.message}`)

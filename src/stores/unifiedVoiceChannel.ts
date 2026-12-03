@@ -1,4 +1,5 @@
 import { defineStore } from 'pinia';
+import { i18n } from '@/i18n';
 import { apiUrl } from '@/services/instanceConfig';
 import { nextTick, watch, type WatchStopHandle } from 'vue';
 import { webrtcManager } from '@/services/webrtcManager';
@@ -37,8 +38,8 @@ import { userStorage } from '@/utils/userScopedStorage';
 import { grantsFromRolePermissions, type VoiceGrants } from '@/services/voice/voiceGrants';
 import { useVoiceModerationStore } from './voiceModeration';
 
-// Upper bound, ms, on waiting for DM call presence before the call counts as connected.
-const DM_PRESENCE_WAIT_MS = 5000;
+// Upper bound, ms, on waiting for DM call membership before the call counts as connected.
+const DM_MEMBERSHIP_WAIT_MS = 5000;
 
 let voiceSessionHeartbeat: ReturnType<typeof setInterval> | null = null;
 const VOICE_SESSION_HEARTBEAT_MS = 2000;
@@ -94,6 +95,7 @@ interface RecentSpeaker {
 interface VoiceChannelState {
   currentChannelId: string | null;
   currentServerId: string | null;
+  /** Null when unknown; the fallback label is translated where it shows. */
   currentChannelName: string | null;
   dmOtherUserId: string | null;
   isConnected: boolean;
@@ -366,8 +368,12 @@ export const useUnifiedVoiceChannelStore = defineStore('unifiedVoiceChannel', {
       return state.connectionQuality[userId] ?? 'unknown';
     },
 
+    /** Speakers still in this call, latest first. */
     getRecentSpeakers: (state) => {
-      return [...state.recentSpeakers]
+      const here = new Set(state.allUsers.map(u => u.userId));
+      here.add(state.localState.userId);
+      return state.recentSpeakers
+        .filter(s => here.has(s.userId))
         .sort((a, b) => b.lastSpokeAt - a.lastSpokeAt)
         .slice(0, 5);
     },
@@ -480,9 +486,9 @@ export const useUnifiedVoiceChannelStore = defineStore('unifiedVoiceChannel', {
         const channel = serverChannelStore.channels.find((c: any) => c.id === channelId);
         this.optimisticChannelId = channelId;
         this.optimisticServerId = serverId;
-        this.optimisticChannelName = channel?.name || 'Voice Channel';
+        this.optimisticChannelName = channel?.name || null;
         this.isConnecting = true;
-        if (serverId !== 'dm') voiceAnnouncer.connecting(this.optimisticChannelName);
+        if (serverId !== 'dm') voiceAnnouncer.connecting(this.optimisticChannelName || i18n.global.t('voice.voiceChannel'));
         // Library download overlaps the presence and token round trips.
         webrtcManager.preloadTransport();
 
@@ -541,7 +547,7 @@ export const useUnifiedVoiceChannelStore = defineStore('unifiedVoiceChannel', {
         }
         
         debug.error('Failed to join voice channel:', error);
-        this.joinError = error instanceof Error && error.message ? error.message : 'Could not join the call.';
+        this.joinError = error instanceof Error && error.message ? error.message : i18n.global.t('voice.joinCallFailed');
         this.isConnecting = false;
         this.connectionAbortController = null;
         this.optimisticChannelId = null;
@@ -657,9 +663,9 @@ export const useUnifiedVoiceChannelStore = defineStore('unifiedVoiceChannel', {
           || conv?.other_user?.username
           || 'DM Call';
 
-        // Realtime presence announces membership for local calls only;
-        // federated participants live on another instance. Presence expires
-        // with the socket, so a refresh or crash leaves no ghost call.
+        // Membership is recorded for local calls only; federated participants
+        // live on another instance. A closing page leaves it, and the database
+        // sweeps a crashed client's row 60 s after its last heartbeat.
         if (!federatedMatch) {
           try {
             const { authContextService } = await import('@/services/AuthContextService');
@@ -667,23 +673,23 @@ export const useUnifiedVoiceChannelStore = defineStore('unifiedVoiceChannel', {
             if (profileId) {
               const activeCall = dmCallSignaling.getActiveCall(conversationId);
               // Bounded: an unreachable realtime service would otherwise hold a connected
-              // call in "connecting". Tracking carries on in the background.
+              // call in "connecting". The announcement carries on in the background.
               await Promise.race([
-                dmCallSignaling.trackCallPresence(conversationId, {
+                dmCallSignaling.announceInCall(conversationId, {
                   callType: activeCall?.callType ?? 'voice',
                   isCaller: activeCall?.callerId === profileId,
                   systemMessageId: activeCall?.systemMessageId ?? null,
                 }),
-                new Promise<void>((resolve) => setTimeout(resolve, DM_PRESENCE_WAIT_MS)),
+                new Promise<void>((resolve) => setTimeout(resolve, DM_MEMBERSHIP_WAIT_MS)),
               ]);
             }
           } catch (e) {
-            debug.warn('Failed to track DM call presence:', e);
+            debug.warn('Failed to announce DM call membership:', e);
           }
         }
       } else {
         this.dmOtherUserId = null;
-        this.currentChannelName = (serverChannelStore as any).getChannelNameById?.(channelId) || 'Voice Channel';
+        this.currentChannelName = (serverChannelStore as any).getChannelNameById?.(channelId) || null;
       }
       // Cancelled while DM presence was awaited: the transport is gone.
       if (abortSignal?.aborted) {
@@ -847,7 +853,7 @@ export const useUnifiedVoiceChannelStore = defineStore('unifiedVoiceChannel', {
             this.currentChannelId = channelId;
             this.currentServerId = serverId;
             const channel = serverChannelStore.channels.find((c: any) => c.id === channelId);
-            this.currentChannelName = channel ? channel.name : 'Voice Channel';
+            this.currentChannelName = channel?.name || null;
             this.isConnected = true;
             this.isConnecting = false;
             this.connectionAbortController = null;
@@ -1569,8 +1575,8 @@ export const useUnifiedVoiceChannelStore = defineStore('unifiedVoiceChannel', {
       await this.leaveVoiceChannel({ lost: true });
       useNotificationStore().showToast(
         'server_update',
-        'Disconnected from voice',
-        'The connection to the voice server was lost.',
+        i18n.global.t('voice.connectionLost.title'),
+        i18n.global.t('voice.connectionLost.message'),
         6000
       );
     },
@@ -1620,10 +1626,6 @@ export const useUnifiedVoiceChannelStore = defineStore('unifiedVoiceChannel', {
           this.recentSpeakers = this.recentSpeakers.slice(0, 10);
         }
       }
-    },
-
-    clearRecentSpeakers(): void {
-      this.recentSpeakers = [];
     },
 
     setCallStartTime(timestamp: Date | null): void {
@@ -1936,8 +1938,8 @@ export const useUnifiedVoiceChannelStore = defineStore('unifiedVoiceChannel', {
         if (!this.isConnectedOrJoining) return;
         useNotificationStore().showToast(
           'server_update',
-          'Microphone unavailable',
-          'Joined muted: the microphone could not be opened.',
+          i18n.global.t('voice.microphoneUnavailable.title'),
+          i18n.global.t('voice.microphoneUnavailable.message'),
           6000
         );
       });
@@ -2296,7 +2298,7 @@ export const useUnifiedVoiceChannelStore = defineStore('unifiedVoiceChannel', {
     /** Join sound and "Connected to X", once the transport is up. */
     announceConnected(): void {
       useThemeStore().playAudio('voice_connect');
-      voiceAnnouncer.connected(this.currentChannelName || 'Voice Channel');
+      voiceAnnouncer.connected(this.currentChannelName || i18n.global.t('voice.voiceChannel'));
     },
 
     /**
@@ -2365,6 +2367,7 @@ export const useUnifiedVoiceChannelStore = defineStore('unifiedVoiceChannel', {
       this.sessionStartTime = null;
       this.callStartTime = null;
       this.allUsers = [];
+      this.recentSpeakers = [];
       this.localState = {
         userId: '',
         isAudioEnabled: true,

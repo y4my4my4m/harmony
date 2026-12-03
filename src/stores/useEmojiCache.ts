@@ -3,6 +3,7 @@ import { effectScope, markRaw, watch } from 'vue';
 import { supabase } from '@/supabase';
 import type { Emoji, ResolvedEmoji } from '@/types';
 import { debug } from '@/utils/debug'
+import { i18n } from '@/i18n';
 import { getAvatarUrl } from '@/utils/avatarUtils';
 import { isDefaultShortcode } from '@/services/unifiedEmojiService';
 import {
@@ -47,9 +48,10 @@ function personalGroupLabels(
 ): Record<string, GroupLabel> {
   const name = instanceName?.trim();
   return {
-    [PERSONAL_EMOJI_GROUPS.user]: { name: 'My Emoji', icon: getAvatarUrl(avatarUrl, 64) },
+    [PERSONAL_EMOJI_GROUPS.ai]: { name: i18n.global.t('emoji.groups.ai') },
+    [PERSONAL_EMOJI_GROUPS.user]: { name: i18n.global.t('emoji.groups.mine'), icon: getAvatarUrl(avatarUrl, 64) },
     [PERSONAL_EMOJI_GROUPS.instance]: {
-      name: name ? `${name} Emoji` : 'Instance Emoji',
+      name: name ? i18n.global.t('emoji.groups.instance', { name }) : i18n.global.t('emoji.groups.instanceUnnamed'),
       icon: instanceIcon?.trim() || INSTANCE_ICON_FALLBACK,
     },
   };
@@ -499,7 +501,7 @@ export const useEmojiCacheStore = defineStore('emojiCache', {
         await this.followPersonalGroupLabels();
         const labels = this._personalGroupLabels;
 
-        this.updateServerCache(PERSONAL_EMOJI_GROUPS.ai, aiEmojis, { name: 'AI Generated' }, false);
+        this.updateServerCache(PERSONAL_EMOJI_GROUPS.ai, aiEmojis, labels[PERSONAL_EMOJI_GROUPS.ai], false);
         this.updateServerCache(PERSONAL_EMOJI_GROUPS.user, ownEmojis, labels[PERSONAL_EMOJI_GROUPS.user], false);
         this.updateServerCache(PERSONAL_EMOJI_GROUPS.instance, instanceEmojis, labels[PERSONAL_EMOJI_GROUPS.instance], false);
         this.rebuildResolvedEmojis();
@@ -512,9 +514,9 @@ export const useEmojiCacheStore = defineStore('emojiCache', {
     },
 
     /**
-     * Keeps the "My Emoji" and instance group labels current with the profile's avatar and the
-     * instance settings, which can load after the groups and change during the session. Resolves
-     * once the labels reflect both stores.
+     * Keeps the personal and instance group labels current with the app language, the profile's
+     * avatar and the instance settings, which can load after the groups and change during the
+     * session. Resolves once the labels reflect both stores.
      */
     followPersonalGroupLabels(): Promise<void> {
       let ready = labelWatchers.get(this);
@@ -563,15 +565,20 @@ export const useEmojiCacheStore = defineStore('emojiCache', {
       if (resolved) this.resolvedEmojis = markRaw(resolved);
     },
 
-    /** Add a single emoji to a personal group (e.g. a freshly generated one). */
-    addPersonalEmoji(groupKey: string, groupName: string, emoji: Emoji) {
+    /**
+     * Add a single emoji to a personal group (e.g. a freshly generated one). A group with a
+     * followed label (PERSONAL_EMOJI_GROUPS) takes it; `groupName` names any other.
+     */
+    addPersonalEmoji(groupKey: string, emoji: Emoji, groupName = '') {
       const cache = this.serverCaches.get(groupKey);
       const existing = cache
         ? Array.from(cache.emojis.values())
             .map((e) => e.emoji)
             .filter((e) => e.id !== emoji.id)
         : [];
-      this.updateServerCache(groupKey, [emoji, ...existing], { name: groupName }, false);
+      const followed = this._personalGroupLabels[groupKey];
+      if (followed) void this.followPersonalGroupLabels();
+      this.updateServerCache(groupKey, [emoji, ...existing], followed ?? { name: groupName }, false);
       this.rebuildResolvedEmojis();
     },
 

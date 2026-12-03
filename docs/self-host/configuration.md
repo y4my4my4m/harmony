@@ -32,11 +32,15 @@ so do `harmony config` and `harmony update`.
 | `federation.env` | `federation-server`, `federation-worker` | Always |
 | `bot-gateway.env` | `bot-gateway` | With bots on |
 | `discord-bridge.env` | `discord-bridge-host` | With Discord bridge hosting on |
+| `matrix-bridge.env` | `matrix-bridge-host` | With Matrix bridge hosting on |
 | `livekit.yaml` | `livekit` | With voice on; kept once it exists |
 | `supabase/.env` | The Supabase stack, including the sign-in service (`auth`), and `supabase-overrides.yml` | Always |
 
 The web container has no file of its own: `docker-compose.yml` passes it
 values from `.env` (see [Web app](#web-app)).
+
+`docker-compose.override.yml` beside them is yours alone: nothing writes it
+(see [Local changes](#local-changes)).
 
 These files hold the only copy of the instance's secrets. `harmony backup`
 saves them with the database.
@@ -62,7 +66,8 @@ Some settings exist both as a variable and in the database:
 | Credentials of Google, GitHub, Twitch and Discord | `<PROVIDER>_ENABLED`, `<PROVIDER>_CLIENT_ID`, `<PROVIDER>_SECRET` in `supabase/.env` | `auth_provider_credentials` (secret in Vault) | The database, per provider, once **Authentication** saved one: the federation server renders it into the auth service's `--config-dir`. See [OAuth sign-in](/self-host/oauth#set-it-up-in-the-admin-panel) |
 | Buttons of your own sign-in providers | none | `instance_config.custom_oauth_providers` | The database. `harmony auth add-provider` and `remove-provider` write it; **Authentication** lists it read-only. See [Your own identity provider](/self-host/oauth#your-own-identity-provider) |
 | Terms and privacy links | `TERMS_URL`, `PRIVACY_URL` | `instance_config.terms_url`, `privacy_url` | The database value, empty included, once the instance settings load. A new database holds empty values, so set the links in **Config** → **Branding** |
-| Registration | `REGISTRATION` | `instance_config.open_registration` | `harmony registration` sets both, together with `DISABLE_SIGNUP` in `supabase/.env`. Sign-up follows `DISABLE_SIGNUP`; NodeInfo announces `open_registration`. The admin panel's **Invites** states the first and notes when the second differs |
+| Registration | `REGISTRATION` | `instance_config.registration_policy`, `open_registration` | `harmony registration` sets all three, and `DISABLE_SIGNUP` in `supabase/.env`. The sign-up hook applies `registration_policy`; NodeInfo announces `open_registration`. The admin panel's **Invites** states the policy and notes when the announcement differs |
+| Sign-up through each sign-in provider | none | `instance_config.signup_providers` | The database. The admin panel's **Invites** and `harmony auth sign-up` write it. See [New accounts per provider](/self-host/oauth#new-accounts-per-provider) |
 | Call transport, federated calls | `WEBRTC_MODE`, `ALLOW_FEDERATED_VOICE` | `instance_webrtc_settings` | The variables. **Voice & video** shows the state of federated calls; the backend does not read the mode it stores |
 | Upload ceiling | `FILE_SIZE_LIMIT` in `supabase/.env` | `instance_config.upload_ceiling_bytes` | Storage refuses a larger file whatever the database says. `harmony config --upload-ceiling` sets both; `bootstrap.sh` copies the variable into the database on every run. See [Upload limits](#upload-limits) |
 | Storage origin | `DB_DOMAIN` | `instance_config.storage_origin` | `https://DB_DOMAIN`, where every public file URL starts. Sticker and emoji uploads under any other origin are refused. `bootstrap.sh` writes it on every run, `harmony update` included; `harmony doctor` warns when it is empty or differs |
@@ -125,7 +130,7 @@ Limits on what one local account creates and how fast it writes, on by default o
 | **Calls placed per minute**, to this instance and to others; hanging up is never refused | `account_rings_per_minute` | `10` |
 | **Role picks per minute**: taking and dropping self-assignable roles | `account_role_picks_per_minute` | `60` |
 | **Requests per minute, per bot** | `bot_requests_per_minute` | `600` |
-| **Requests per minute, per linked Discord bridge** | `bridge_requests_per_minute` | `3000` |
+| **Requests per minute, per linked Discord or Matrix bridge** | `bridge_requests_per_minute` | `3000` |
 | **An account counts as new for (hours)** | `new_account_hours` | `24` |
 | **Messages per minute**, new accounts | `new_account_messages_per_minute` | `20` on a new install, else `0` |
 | **Posts per hour**, new accounts | `new_account_posts_per_hour` | `20` on a new install, else `0` |
@@ -282,8 +287,9 @@ docker compose up -d
 | `HARMONY_DB_DOMAIN` | API name; default the configured one, else `db.DOMAIN` |
 | `HARMONY_LIVEKIT_DOMAIN` | LiveKit name; default the configured one, else `live.DOMAIN` |
 | `HARMONY_VOICE` | `y` or `n`: LiveKit voice and video |
-| `HARMONY_BOTS` | `y` or `n`: the bot gateway |
-| `HARMONY_DISCORD` | `y` or `n`: Discord bridge hosting; `y` turns bots on |
+| `HARMONY_BOTS` | `y` or `n`: the bot gateway; `y` on a new install |
+| `HARMONY_DISCORD` | `y` or `n`: run Discord bridges for your communities; `y` turns bots on. `harmony bridges add discord` and `remove discord` set it |
+| `HARMONY_MATRIX` | `y` or `n`: run Matrix bridges for your communities; `y` turns bots on. `harmony bridges add matrix` and `remove matrix` set it |
 | `HARMONY_ANALYTICS` | `y` or `n`: Supabase's log collection, Logflare and vector; see [Log collection](/self-host/#log-collection) |
 | `HARMONY_REGISTRATION` | `open`, `invite` or `closed` |
 | `HARMONY_SMTP_HOST` | SMTP server. Unset keeps the current email settings |
@@ -294,6 +300,7 @@ docker compose up -d
 | `HARMONY_BUILD` | `1` builds Harmony's images from the checkout; `0` returns to published images |
 | `HARMONY_REGISTRY` | Where Harmony's images come from. Default `ghcr.io/y4my4my4m`; a fork that publishes its own (see [Forks](update-backup.md#forks)): `ghcr.io/<owner>`, lower case |
 | `DISCORD_BRIDGE_REGISTRY` | The same for the Discord bridge image |
+| `MATRIX_BRIDGE_REGISTRY` | The same for the Matrix bridge image |
 | `HARMONY_HTTP_PORT`, `HARMONY_HTTPS_PORT` | `[address:]port` Caddy publishes for 80 and 443 |
 | `SUPABASE_REF` | Commit, tag or branch of the upstream Supabase stack, used by `--refresh-supabase` |
 
@@ -314,7 +321,7 @@ is a mounted file, so a change to it needs `docker compose restart livekit`.
 `configure.sh` runs again on every `harmony config` and `harmony update`. It
 keeps every key it finds, adds missing ones, and never regenerates a secret.
 The answers in `.env` (`DOMAIN`, `INSTANCE_NAME`, `ADMIN_EMAIL`,
-`ENABLE_VOICE`, `ENABLE_BOTS`, `ENABLE_DISCORD_BRIDGE`, `ENABLE_ANALYTICS`, `REGISTRATION`,
+`ENABLE_VOICE`, `ENABLE_BOTS`, `ENABLE_DISCORD_BRIDGE`, `ENABLE_MATRIX_BRIDGE`, `ENABLE_ANALYTICS`, `REGISTRATION`,
 `HARMONY_HTTP_PORT`, `HARMONY_HTTPS_PORT`) default to their current values,
 so a hand edit of them stays and takes effect on the next run. The keys below
 are recomputed on every run, and a hand edit of them is lost:
@@ -332,7 +339,8 @@ are recomputed on every run, and a hand edit of them is lost:
 | `federation.env` | `LIVEKIT_URL`, `LIVEKIT_PUBLIC_URL` | Removed while voice is off |
 | `bot-gateway.env` | `SUPABASE_SERVICE_ROLE_KEY` | `supabase/.env` |
 | `bot-gateway.env` | `INTERNAL_API_SECRET` | `federation.env` |
-| `bot-gateway.env` | `BRIDGE_HOST_SECRET` | `discord-bridge.env`; removed while hosting is off |
+| `bot-gateway.env` | `BRIDGE_HOST_SECRET` | `discord-bridge.env`; removed while Discord bridge hosting is off |
+| `bot-gateway.env` | `MATRIX_BRIDGE_HOST_SECRET` | `BRIDGE_HOST_SECRET` of `matrix-bridge.env`; removed while Matrix bridge hosting is off |
 | `supabase/.env` | `SMTP_*` | The email answers, when email is configured in that run |
 
 Values derived from the domain (`INSTANCE_DOMAIN`, `API_BASE_URL`,
@@ -351,6 +359,37 @@ it at each provider ([OAuth](/self-host/oauth)).
 `federation.env` and under `redis:` in `livekit.yaml`. `configure.sh` does not
 update those copies; change all three together.
 :::
+
+### Local changes {#local-changes}
+
+A setting that no `.env` key, `harmony config` option or admin panel page
+covers goes in `self-host/docker-compose.override.yml`, a file you create.
+Docker Compose loads it after `docker-compose.yml` and the Supabase stack that
+file includes, and merges it over every service, Supabase's among them. git
+ignores it, `harmony update` leaves it alone and `harmony backup` saves it with
+the configuration. A variable on the storage service:
+
+```yaml
+services:
+  storage:
+    environment:
+      TUS_ALLOW_S3_TAGS: "false"
+```
+
+Apply it from `self-host/` with `docker compose up -d`; `docker compose config`
+prints the merged result. Compose merges `environment` by name, adds the items
+of `ports` and `volumes`, and replaces `command` and `entrypoint` whole.
+`!reset` drops a setting: `IMGPROXY_MAX_ANIMATION_FRAMES: !reset null` under
+`imgproxy`'s `environment`. A `${NAME}` in the override reads `NAME` from
+`self-host/.env`; only the Supabase files read `supabase/.env`. With
+`HARMONY_BUILD=1`, `COMPOSE_FILE` in `.env` names the files Compose loads, and
+`configure.sh` lists the override last once it exists. A setting the override
+gives stays when a release changes it; `harmony update` names each one.
+
+The files git tracks, `docker-compose.yml`, `supabase-overrides.yml` and the
+`Caddyfile` among them, change with each release. Edits to them are handled
+by [`harmony update`](/self-host/update-backup#tracked-edits) and named by
+[`harmony doctor`](/self-host/cli) (`checkout`).
 
 ## Manual deployment
 
@@ -395,17 +434,20 @@ by hand; see [OAuth sign-in](/self-host/oauth).
 | `CADDY_TLS` | `internal` | An email address: Let's Encrypt certificates with that contact. `internal`: Caddy's local CA, for LAN installs |
 | `CADDY_TRUSTED_PROXIES` | empty | A proxy with a public address in front of Caddy, space-separated CIDRs. Proxies on private addresses and Cloudflare's edges are built in. See [the client address](/self-host/signup-limits#client-address) |
 | `ENABLE_VOICE` | `false` | `true` defines the LiveKit site in Caddy. `configure.sh` adds the `voice` profile and the LiveKit URLs |
-| `ENABLE_BOTS` | `false` | `configure.sh` adds the `bots` profile and writes `bot-gateway.env`; `harmony doctor` checks the gateway |
-| `ENABLE_DISCORD_BRIDGE` | `false` | `configure.sh` adds the `discord` profile and writes `discord-bridge.env` |
+| `ENABLE_BOTS` | `true` on a new install | `configure.sh` adds the `bots` profile and writes `bot-gateway.env`; `harmony doctor` checks the gateway |
+| `ENABLE_DISCORD_BRIDGE` | `false` | `configure.sh` adds the `discord` profile and writes `discord-bridge.env`. `harmony bridges` sets it |
+| `ENABLE_MATRIX_BRIDGE` | `false` | `configure.sh` adds the `matrix` profile and writes `matrix-bridge.env`. `harmony bridges` sets it |
 | `ENABLE_ANALYTICS` | `false`, also on an instance configured before the key existed | `configure.sh` adds the `logs` profile: Supabase's log collection, `analytics` (Logflare) and `vector`. `harmony analytics on\|off` sets it. Absent, `harmony update`, `harmony install` and `harmony config` write `false`, remove both containers and delete the logs they stored |
 | `ENABLE_STUDIO` | `false`, also on an instance configured before the key existed | `configure.sh` adds the `studio` profile: `studio` and `meta`. `harmony studio on` or `off` sets it. `HARMONY_STUDIO=y` or `n` sets it for `configure.sh` |
 | `REGISTRATION` | `open` | `open`, `invite` or `closed`. `harmony registration` without an argument applies it |
-| `COMPOSE_PROFILES` | from `ENABLE_*` | Read by Docker Compose: the optional services (`voice`, `bots`, `discord`, `logs`, `studio`) `docker compose up -d` starts |
+| `COMPOSE_PROFILES` | from `ENABLE_*` | Read by Docker Compose: the optional services (`voice`, `bots`, `discord`, `matrix`, `logs`, `studio`) `docker compose up -d` starts |
 | `COMPOSE_FILE` | unset | `docker-compose.yml:docker-compose.build.yml` after `HARMONY_BUILD=1`: images are built from the checkout |
 | `HARMONY_VERSION` | `edge` | Tag of the `harmony-*` images (from `HARMONY_REGISTRY`). Rewritten by every `configure.sh` run; `harmony update --version` changes it |
 | `DISCORD_BRIDGE_VERSION` | `2` | Tag of the Discord bridge image, versioned separately from Harmony |
+| `MATRIX_BRIDGE_VERSION` | `1` | Tag of the Matrix bridge image, versioned separately from Harmony |
 | `HARMONY_REGISTRY` | unset (`ghcr.io/y4my4my4m`) | Registry path of the `harmony-*` images. Written only when it differs from the default; `HARMONY_REGISTRY=ghcr.io/y4my4my4m bash configure.sh --non-interactive` removes it |
 | `DISCORD_BRIDGE_REGISTRY` | unset (`ghcr.io/y4my4my4m`) | Registry path of the Discord bridge image |
+| `MATRIX_BRIDGE_REGISTRY` | unset (`ghcr.io/y4my4my4m`) | Registry path of the Matrix bridge image |
 | `HARMONY_HTTP_PORT` | `80` | `[address:]port` Caddy publishes for port 80 |
 | `HARMONY_HTTPS_PORT` | `443` | `[address:]port` Caddy publishes for 443/tcp and 443/udp |
 | `HARMONY_KEEP_UPDATE_BACKUPS` | `5` | Update backups `harmony update` keeps of each kind; `0` keeps all ([Delete old backups](/self-host/update-backup#delete-old-backups)) |
@@ -432,14 +474,14 @@ values.
 | `API_EXTERNAL_URL` | `https://DB_DOMAIN` | Public API URL; base of the OAuth callback |
 | `SUPABASE_PUBLIC_URL` | `https://DB_DOMAIN` | Upstream's public URL setting |
 | `ADDITIONAL_REDIRECT_URLS` | `https://DOMAIN`, then `tauri://localhost/**` and `http://tauri.localhost/**` (added on every run when absent) | Redirect targets the sign-in service accepts besides `SITE_URL`. The two `tauri` entries are the desktop and mobile apps' own pages, where their provider sign-in ends |
-| `DISABLE_SIGNUP` | `true` on a new install | `harmony registration` sets it: `false` for `open`, `true` otherwise |
+| `DISABLE_SIGNUP` | `true` on a new install | The auth service's own switch: `true` refuses every new account, a sign-in provider's included. `harmony registration` sets it `false` wherever the sign-up hook applies the policy, and `true` for `invite` and `closed` otherwise; `harmony update` turns it off once the hook applies them |
 | `ENABLE_EMAIL_AUTOCONFIRM` | `true` without SMTP, `false` with | `false` makes new accounts confirm their address by email |
 | `STUDIO_DEFAULT_PROJECT` | instance name | Project name in Studio |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_ADMIN_EMAIL`, `SMTP_SENDER_NAME` | from the email answers | Outgoing email. See [Email (SMTP)](/self-host/email) |
 | `GOOGLE_ENABLED`, `GOOGLE_CLIENT_ID`, `GOOGLE_SECRET`, and the same for `GITHUB`, `TWITCH` and `DISCORD` | not written | OAuth providers, mapped by `supabase-overrides.yml`. See [OAuth sign-in](/self-host/oauth) |
 | `PROVIDER_LINKING_DOMAINS` | `discord=discord,github=github,google=google,twitch=twitch` while `ENABLE_EMAIL_AUTOCONFIRM=true` (`configure.sh`, for each built-in provider without an entry); `harmony auth add-provider` adds `custom:ID=custom:ID` per provider | Sign-in providers that never join an existing account by its address, as comma-separated `provider=domain` pairs (`GOTRUE_EXPERIMENTAL_PROVIDER_LINKING_DOMAINS`); `PROVIDER=default` joins by address. `harmony auth linking` sets a built-in provider's entry. A value that is not such pairs stops the sign-in service from starting. See [Existing accounts](/self-host/oauth#existing-accounts) and [First sign-in and existing accounts](/self-host/oauth#first-sign-in-and-existing-accounts) |
 | `FILE_SIZE_LIMIT` | not written; `harmony config --upload-ceiling` writes it | Largest file storage accepts, bytes, resumable uploads included; `52428800` when absent (`supabase-overrides.yml`). See [Upload limits](#upload-limits) |
-| `STORAGE_BACKEND`, `STORAGE_S3_BUCKET`, `STORAGE_S3_ENDPOINT`, `STORAGE_S3_REGION`, `STORAGE_S3_FORCE_PATH_STYLE`, `STORAGE_S3_ACCESS_KEY_ID`, `STORAGE_S3_SECRET_ACCESS_KEY` | not written | Where uploads live: `file` (the default) under `supabase/volumes/storage`, or `s3` in the named bucket of an S3-compatible store (Cloudflare R2, MinIO, AWS). For R2: `STORAGE_S3_ENDPOINT=https://<account id>.r2.cloudflarestorage.com` and `STORAGE_S3_REGION=auto`; `STORAGE_S3_FORCE_PATH_STYLE` is `true` unless set. The storage container gets the keys that are set, under the names storage reads (`GLOBAL_S3_*`, `AWS_*`, `REGION`), and no `AWS_*` or `REGION` variable of the shell that runs Compose; an endpoint, key or path style left out leaves what a `docker-compose.override.yml` of your own gives, its `env_file` included. `harmony doctor` warns when storage runs with `s3` and without a bucket or keys. Switching backends moves no files. `harmony backup` archives `supabase/volumes/storage` only, so a bucket needs its own backup |
+| `STORAGE_BACKEND`, `STORAGE_S3_BUCKET`, `STORAGE_S3_ENDPOINT`, `STORAGE_S3_REGION`, `STORAGE_S3_FORCE_PATH_STYLE`, `STORAGE_S3_ACCESS_KEY_ID`, `STORAGE_S3_SECRET_ACCESS_KEY`, `STORAGE_S3_TAGS` | not written | Where uploads live: `file` (the default) under `supabase/volumes/storage`, or `s3` in the named bucket of an S3-compatible store (Cloudflare R2, MinIO, AWS). For R2: `STORAGE_S3_ENDPOINT=https://<account id>.r2.cloudflarestorage.com` and `STORAGE_S3_REGION=auto`; `STORAGE_S3_FORCE_PATH_STYLE` is `true` unless set. The storage container gets the keys that are set, under the names storage reads (`GLOBAL_S3_*`, `AWS_*`, `REGION`), and no `AWS_*` or `REGION` variable of the shell that runs Compose; an endpoint, key or path style left out leaves what a `docker-compose.override.yml` of your own gives, its `env_file` included. Uploads over 6 MiB go up in parts; storage can tag their bookkeeping objects so that a bucket lifecycle rule expires abandoned ones, which `STORAGE_S3_TAGS=true` turns on. It is off by default because R2 refuses tagged objects, and every upload over 6 MiB then fails. `harmony doctor` warns when storage runs with `s3` and without a bucket or keys. Switching backends moves no files. `harmony backup` archives `supabase/volumes/storage` only, so a bucket needs its own backup |
 | `RATE_LIMIT_EMAIL_SENT` | not written; the stack reads it as `100` | Mail per hour for the whole instance while email confirmation is on. Keep it under your SMTP provider's limit. See [Sign-up limits](/self-host/signup-limits#email-budget) |
 | `GOTRUE_IMAGE` | `configure.sh` | The sign-in service's image: the Supabase stack's own `supabase/gotrue` image from `v2.197.0` on, otherwise `supabase/gotrue:v2.197.0`. A newer image set by hand stays |
 | `STORAGE_IMAGE` | `configure.sh` | The storage service's image: the Supabase stack's own `supabase/storage-api` image from `v1.90.0` on, otherwise `supabase/storage-api:v1.90.0`. A newer image set by hand stays. See [Storage and realtime versions](#storage-and-realtime-versions) |
@@ -649,6 +691,14 @@ See [Push notifications](/self-host/push).
 
 See [Voice and video](/self-host/voice).
 
+### Activities
+
+| Variable | Default | What it does |
+|---|---|---|
+| `ALLOW_FEDERATED_ACTIVITIES` | `true` | Play together with people on other instances: their joining and starting activities here, and members here joining activities hosted elsewhere. **Admin** → **Activities** shows the state |
+
+See [Activities](/self-host/activities).
+
 ### GIFs and AI emoji
 
 | Variable | Default | What it does |
@@ -688,6 +738,7 @@ The gateway stops at start without `SUPABASE_URL` and
 | `WS_IDENTIFY_TIMEOUT_MS` | `30000` | Time a new gateway connection has to identify, clamped to 1000-60000 ms; past it the connection closes with `4003` |
 | `WS_REVALIDATE_INTERVAL_MS` | `30000` | Interval at which open connections are checked against their bot and token, clamped to 1000-60000 ms |
 | `BRIDGE_HOST_SECRET` | unset | Shared secret of the Discord bridge host; under 32 characters, hosting stays off. Must equal the one in `discord-bridge.env` |
+| `MATRIX_BRIDGE_HOST_SECRET` | unset | Shared secret of the Matrix bridge host; under 32 characters, hosting stays off. Must equal `BRIDGE_HOST_SECRET` in `matrix-bridge.env` |
 | `BRIDGE_CONFIG_POLL_MS` | `5000` | Interval of the bridge configuration poll, clamped to 1000-60000 ms |
 
 ## Discord bridge host
@@ -698,6 +749,16 @@ gateway's. `docker-compose.yml` sets the host's other variables itself:
 `HARMONY_PUBLIC_URL=https://DOMAIN`. The image comes from the
 [bridge repository](https://github.com/y4my4my4m/harmony-discord-bridge);
 [Discord bridges](/self-host/discord-bridges) covers hosting it.
+
+## Matrix bridge host
+
+`self-host/matrix-bridge.env` holds `BRIDGE_HOST_SECRET`, equal to the
+gateway's `MATRIX_BRIDGE_HOST_SECRET`. `docker-compose.yml` sets
+`BRIDGE_MODE=host`, `HARMONY_URL=http://bot-gateway:3002` and
+`HARMONY_PUBLIC_URL=https://DOMAIN`. Caddy passes
+`https://DOMAIN/matrix-appservice/` to it, for homeservers. The image comes
+from the [bridge repository](https://github.com/y4my4my4m/harmony-matrix-bridge);
+[Matrix bridges](/self-host/matrix-bridges) covers hosting it.
 
 ## LiveKit
 

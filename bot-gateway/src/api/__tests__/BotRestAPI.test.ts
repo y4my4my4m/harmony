@@ -195,6 +195,9 @@ describe('route table', () => {
     expect(res.body.id).toBe(BOT_ID)
     expect(res.body.capabilities).toEqual([
       'bridge_sound_sync', 'bridge_emoji_sync', 'bridge_sticker_sync', 'bridge_history_import', 'bridge_privacy',
+      'matrix_bridge_v2',
+      'matrix_bridge_check',
+      'cards',
     ])
   })
 
@@ -791,9 +794,10 @@ describe('server routes', () => {
     const server = (icon: string | null) => ({
       ...INSTALLED,
       servers: {
-        data: { id: SERVER_ID, name: 'Lounge', icon, owner: 'o1', description: null, member_count: 3 },
+        data: { id: SERVER_ID, name: 'Lounge', icon, owner: 'o1', description: null, member_count: 0 },
         error: null,
       },
+      server_member_stats: { data: { member_count: 3 }, error: null },
     })
 
     it('reports servers.icon as an absolute URL', async () => {

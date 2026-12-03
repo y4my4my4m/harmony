@@ -5,7 +5,7 @@ description: Write a play-together activity for Harmony - the sandbox it runs in
 
 # Activities SDK
 
-An activity is a web app that runs inside Harmony, in a DM, a group, a text channel or a call, and that every member there can join. This page is for developers writing one. DrawinPhone (`activities/drawinphone/` in the repository) is a complete example.
+An activity is a web app that runs inside Harmony, in a DM, a group, a text channel or a voice channel (one session for its call and its chat), and that every member there can join. This page is for developers writing one. DrawinPhone (`activities/drawinphone/` in the repository) is a complete example.
 
 ## How an activity runs
 
@@ -55,7 +55,7 @@ Any instance can install an activity that is not built in. Build your entry into
 
 | File | Limit |
 | --- | --- |
-| `manifest.json` | 64 KB; the fields above, `accent` as `#rrggbb`, `i18n` keys among `en es fr de ja ko zh` |
+| `manifest.json` | 64 KB; the fields above, `accent` as `#rrggbb`, `i18n` keys among `en es fr de nl ja ko zh` |
 | the script `manifest.entry` names, ending `.js` | 5 MB, UTF-8 |
 | the icon `manifest.icon` names | SVG, PNG or WebP, 256 KB |
 
@@ -159,7 +159,7 @@ The client speaks JSON text frames to `wss://<instance>/api/federation/activitie
 | 4000 | No `hello` in time |
 | 4001 | Token invalid or expired; refresh with `{ "op": "auth", "token": … }` before it expires |
 | 4002 | Malformed frame |
-| 4003 | Refused; the error's `refusal` names why (`NOT_FOUND`, `NOT_IN_CALL`, `ENDED`, `FULL`, …) |
+| 4003 | Refused; the error's `refusal` names why (`NOT_FOUND`, `CANNOT_SEND`, `ENDED`, `FULL`, …) |
 | 4004 | Too many frames, or too slow to read them |
 | 4005 | The session ended |
 | 4009 | The same account connected again elsewhere |

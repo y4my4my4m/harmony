@@ -531,7 +531,7 @@ function registerGeneratedEmoji(raw: { id: string; name: string; url: string }):
         created_at: new Date(),
     };
     const cache = useEmojiCacheStore();
-    cache.addPersonalEmoji(PERSONAL_EMOJI_GROUPS.ai, 'AI Generated', emoji);
+    cache.addPersonalEmoji(PERSONAL_EMOJI_GROUPS.ai, emoji);
     invalidateEmojiResolverCache();
     return emoji;
 }

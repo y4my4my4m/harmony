@@ -52,6 +52,9 @@ vi.mock('@/stores/voiceModeration', () => ({ useVoiceModerationStore: () => mode
 const caps = vi.hoisted(() => ({ voiceAnnounce: true }))
 vi.mock('@/services/instanceCapabilities', () => ({ hasCapability: (name: string) => name !== 'voice-announce' || caps.voiceAnnounce }))
 
+const games = vi.hoisted(() => ({ receiveVoiceGame: vi.fn() }))
+vi.mock('@/stores/playTogether', () => ({ usePlayTogetherStore: () => games }))
+
 import { MAX_RESTRICTED_VOICE_TOPICS, UNWATCHED_VOICE_READ_MS, useServerUsersStore } from '@/stores/useServerUsers'
 
 const S = 'server-a'
@@ -390,5 +393,18 @@ describe('voice-grants', () => {
     deliver({ event: 'voice-grants', serverId: 'server-b', channelId: null, userId: null })
     deliver({ event: 'voice-grants', serverId: S, channelId: 'voice-staff', userId: null }, 1)
     expect(moderation.recheckGrants.mock.calls).toEqual([[S, null, 'me'], [S, 'voice-staff', null]])
+  })
+})
+
+describe('a voice channel\'s game on the voice topics', () => {
+  it('reaches play together from the server topic, for this server only', async () => {
+    games.receiveVoiceGame.mockClear()
+    await useServerUsersStore().setupVoiceChannelBroadcast(S)
+    const topic = realtime.opened.find((o) => o.topic === `voice-channels:${S}`)!
+    const game = { event: 'game', channelId: 'v1', serverId: S, session: { id: 's1' } }
+    topic.handlers['voice-channel-event']({ payload: game })
+    topic.handlers['voice-channel-event']({ payload: { ...game, serverId: 'server-b' } })
+    await vi.waitFor(() => expect(games.receiveVoiceGame).toHaveBeenCalledTimes(1))
+    expect(games.receiveVoiceGame).toHaveBeenCalledWith(game)
   })
 })

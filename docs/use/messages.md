@@ -126,21 +126,21 @@ The channel shows a "started a thread" notice, and the new thread opens.
 
 ### Open a thread
 
-- Active threads are listed under their channel in the channel sidebar. Select one to open it in the full chat area. Right-click it and choose **Open in split view** to open it in a panel beside the channel.
-- **View all threads** in the channel header lists every thread in the channel, including closed ones. Threads you joined come first; the rest are under **Older threads**. **Search for thread name** filters the list.
-- A thread drops off the sidebar list after 24 hours without a new message, or when it is closed. It stays in **View all threads**.
+- The channel sidebar lists, under each channel, the active threads you are a member of, and the thread you have open. Select one to open it in the full chat area. Right-click it and choose **Open in split view** to open it in a panel beside the channel.
+- **View all threads** in the channel header lists the channel's threads, including closed ones and those you have not joined. Threads you joined come first; the rest are under **Older threads**. **Search for thread name** finds any thread of the channel by name.
+- A thread drops off the sidebar list after 24 hours without a new message, or when it is closed. It stays in **View all threads**, and a new reply brings it back.
 
 A thread's first message scrolls with its replies. A long thread opens at the latest reply; **Go to first message** in the thread menu (⋮) returns to the start, and **Show in channel** opens the first message in its channel.
 
 ### Join, mute or leave a thread
 
-Sending a message in a thread makes you a member. Members are notified of new replies, within the notification level of the channel ([Notifications and apps](/use/notifications-apps)).
+You are a member of a thread you started, of one you sent a message in, and of one where someone @mentioned you. A mention adds only people who can view the channel, and nobody who blocked the author; a role, `@everyone` or `@here` mention adds no one. Members are notified of new replies, within the notification level of the channel ([Notifications and apps](/use/notifications-apps)).
 
 The thread panel's **Thread options** menu, and the right-click menu of a thread in the sidebar, hold:
 
 | Item | What it does |
 |---|---|
-| **Join thread**, **Leave thread** | Add or remove yourself as a member. A thread you leave drops off your sidebar until you join or post in it again. It stays in **View all threads**. |
+| **Join thread**, **Leave thread** | Add or remove yourself as a member. A thread you leave drops off your sidebar until you join it, post in it or are mentioned in it again. It stays in **View all threads**. |
 | **Mute thread**, **Unmute thread** | Stop or resume reply notifications for this thread. |
 | **Copy link**, **Copy thread ID** | Copy a link to the thread or its ID. |
 

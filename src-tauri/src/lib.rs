@@ -1,5 +1,7 @@
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 mod apple_navigation;
+#[cfg(desktop)]
+mod autostart;
 mod commands;
 mod external_links;
 #[cfg(desktop)]
@@ -172,6 +174,9 @@ pub fn run() {
   let context = tauri::generate_context!();
 
   #[cfg(target_os = "linux")]
+  runtime::set_program_name();
+
+  #[cfg(target_os = "linux")]
   if runtime::hand_off_to_running_instance(&context.config().identifier) {
     return;
   }
@@ -260,6 +265,7 @@ pub fn run() {
     float_dock::float_dock_close,
     float_dock::float_dock_focus_main,
     updater::updater_status,
+    autostart::autostart_enable,
     commands::download::download_file,
     commands::download::download_cancel
   ]);

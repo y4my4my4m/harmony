@@ -96,7 +96,7 @@ export function buildDockState({ t, profile: profileOf }: DockStateDeps): DockSt
       ...profileOf(u.userId),
     })),
   ];
-  const channelName = store.dmOtherUserId ? profileOf(store.dmOtherUserId).name : store.currentChannelName || '';
+  const channelName = store.dmOtherUserId ? profileOf(store.dmOtherUserId).name : store.currentChannelName || t('voice.voiceChannel');
   return {
     channelName,
     selfId: self.userId,

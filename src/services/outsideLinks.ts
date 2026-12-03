@@ -13,7 +13,9 @@
  * dialog shows in that window, the call pop-out's included (App.vue hosts one per window).
  *
  * Web: a link that needs no confirmation keeps the browser's behaviour, modifiers and middle
- * click included. A link that needs one is stopped whatever opens it (click, Ctrl/Cmd/Shift
+ * click included, except a plain click on an outside link that names no other window (an
+ * anchor in announcement HTML): the browser would load it over the app, so it opens in a new
+ * tab. A link that needs confirmation is stopped whatever opens it (click, Ctrl/Cmd/Shift
  * click, middle click): its label can hide the destination however it is opened. Open in
  * the dialog opens it in a new tab. The browser's context menu ("Open link in new tab") is
  * out of reach; it opens the href the status bar shows.
@@ -198,7 +200,20 @@ export function handleOutsideLinkActivation(event: MouseEvent, anchor: HTMLAncho
   if (isTauriRuntime() && HTTP.test(decision.url) && originOf(decision.url) !== originOf(base)) {
     event.preventDefault()
     void openExternalUrl(decision.url)
+    return
   }
+  // Web: an outside link the browser would load in the app's own window opens in a new tab.
+  if (!isTauriRuntime() && decision.action === 'open' && HTTP.test(decision.url) && loadsInPlace(event, anchor)) {
+    event.preventDefault()
+    launch(decision.url)
+  }
+}
+
+/** A plain primary click on an anchor whose target names no other window. */
+function loadsInPlace(event: MouseEvent, anchor: HTMLAnchorElement): boolean {
+  if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return false
+  const target = (anchor.getAttribute('target') ?? '').trim().toLowerCase()
+  return target === '' || target === '_self' || target === '_parent' || target === '_top'
 }
 
 function originOf(url: string): string | null {

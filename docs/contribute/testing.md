@@ -21,7 +21,7 @@ Unit tests and pgTAP tests are expected as well, but alone they are not enough. 
 | Suite | Location | Command | Needs | CI job |
 | --- | --- | --- | --- | --- |
 | App unit tests | `src/**/__tests__/`, `tests/unit/` | `npm test` | Nothing | Unit Tests |
-| Release script tests | `scripts/github-release.test.mjs` | `node --test scripts/github-release.test.mjs` | Nothing | Unit Tests |
+| Release script tests | `scripts/github-release.test.mjs`, `scripts/nix-pin.test.mjs` | `node --test scripts/github-release.test.mjs scripts/nix-pin.test.mjs` | Nothing | Unit Tests |
 | Federation backend | `federation-backend/src/` | `npm run test:federation` | Nothing | Federation Tests |
 | Bot gateway | `bot-gateway/src/` | `npm test` in `bot-gateway/` | Nothing | Bot Gateway Tests |
 | Bot gateway database | `bot-gateway/tests/db/` | `npm run test:db` in `bot-gateway/` | Docker | Bot Gateway DB Tests |
@@ -164,7 +164,7 @@ Two workflows check every pull request into `master`. Each ends in a verdict job
 
 | Job | Runs |
 | --- | --- |
-| Unit Tests | `npm run test`, then `node --test scripts/github-release.test.mjs` |
+| Unit Tests | `npm run test`, then `node --test scripts/github-release.test.mjs scripts/nix-pin.test.mjs` |
 | Federation Tests | `npx vitest run` in `federation-backend/` |
 | Bot Gateway Tests | `npx vitest run` in `bot-gateway/` |
 | Bot Gateway DB Tests | `npm run test:db` in `bot-gateway/` |

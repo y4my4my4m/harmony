@@ -5,8 +5,12 @@
 // Authorization code flow with PKCE (S256, plain), client_secret_basic or client_secret_post,
 // RS256 ID tokens. GET <issuer>/_requests lists the requests served, newest last.
 //
-// Environment: ISSUER, PORT, TLS_CERT, TLS_KEY, CLIENT_ID, CLIENT_SECRET, REDIRECT_URIS
-// (comma-separated), PASSWORD, USERS (comma-separated email|name|preferred_username).
+// COGNITO_ISSUER is a second issuer on the same port, told apart by the Host header, that answers
+// as Amazon Cognito: the ID token carries the claims with email_verified a boolean, userinfo sends
+// email_verified as the string "true" (Cognito developer guide, userInfo endpoint).
+//
+// Environment: ISSUER, COGNITO_ISSUER, PORT, TLS_CERT, TLS_KEY, CLIENT_ID, CLIENT_SECRET,
+// REDIRECT_URIS (comma-separated), PASSWORD, USERS (comma-separated email|name|preferred_username).
 
 import crypto from 'node:crypto'
 import fs from 'node:fs'
@@ -17,8 +21,11 @@ const env = (k) => {
   if (!v) throw new Error(`${k} is not set`)
   return v
 }
-const ISSUER = env('ISSUER')
-const BASE = new URL(ISSUER).pathname.replace(/\/$/, '')
+const provider = (issuer, cognito) => ({
+  issuer, cognito, host: new URL(issuer).host, base: new URL(issuer).pathname.replace(/\/$/, ''), requests: [],
+})
+const MAIN = provider(env('ISSUER'), false)
+const COGNITO = provider(env('COGNITO_ISSUER'), true)
 const CLIENT_ID = env('CLIENT_ID')
 const CLIENT_SECRET = env('CLIENT_SECRET')
 const REDIRECT_URIS = env('REDIRECT_URIS').split(',')
@@ -32,7 +39,6 @@ const { privateKey, publicKey } = crypto.generateKeyPairSync('rsa', { modulusLen
 const KID = crypto.randomBytes(8).toString('hex')
 const codes = new Map()
 const tokens = new Map()
-const requests = []
 
 const b64url = (buf) => Buffer.from(buf).toString('base64url')
 function sign(payload) {
@@ -54,10 +60,17 @@ async function form(req) {
   return new URLSearchParams(Buffer.concat(chunks).toString('utf8'))
 }
 
-function loginPage(params, error = '') {
+function claims(user, scopes) {
+  return {
+    ...(scopes.includes('email') ? { email: user.email, email_verified: true } : {}),
+    ...(scopes.includes('profile') ? { name: user.name, preferred_username: user.username } : {}),
+  }
+}
+
+function loginPage(idp, params, error = '') {
   const hidden = [...params].filter(([k]) => k !== 'login' && k !== 'password')
     .map(([k, v]) => `<input type="hidden" name="${esc(k)}" value="${esc(v)}">`).join('')
-  return `<!doctype html><title>Userinfo IdP</title><form method="post" action="${BASE}/oauth2/authorize">${hidden}
+  return `<!doctype html><title>Userinfo IdP</title><form method="post" action="${idp.base}/oauth2/authorize">${hidden}
 <p>${esc(error)}</p><input name="login" type="email"><input name="password" type="password"><button type="submit">Sign in</button></form>`
 }
 
@@ -78,18 +91,19 @@ function verifier(entry, codeVerifier) {
 }
 
 const server = https.createServer({ cert: fs.readFileSync(env('TLS_CERT')), key: fs.readFileSync(env('TLS_KEY')) }, async (req, res) => {
-  const url = new URL(req.url ?? '/', ISSUER)
-  const path = url.pathname.startsWith(BASE) ? url.pathname.slice(BASE.length) : url.pathname
-  if (path !== '/_requests') requests.push(`${req.method} ${path}`)
+  const idp = req.headers.host === COGNITO.host ? COGNITO : MAIN
+  const url = new URL(req.url ?? '/', idp.issuer)
+  const path = url.pathname.startsWith(idp.base) ? url.pathname.slice(idp.base.length) : url.pathname
+  if (path !== '/_requests') idp.requests.push(`${req.method} ${path}`)
 
-  if (path === '/_requests') return send(res, 200, requests)
+  if (path === '/_requests') return send(res, 200, idp.requests)
   if (path === '/.well-known/openid-configuration') {
     return send(res, 200, {
-      issuer: ISSUER,
-      authorization_endpoint: `${ISSUER}/oauth2/authorize`,
-      token_endpoint: `${ISSUER}/oauth2/token`,
-      userinfo_endpoint: `${ISSUER}/oauth2/userinfo`,
-      jwks_uri: `${ISSUER}/jwks`,
+      issuer: idp.issuer,
+      authorization_endpoint: `${idp.issuer}/oauth2/authorize`,
+      token_endpoint: `${idp.issuer}/oauth2/token`,
+      userinfo_endpoint: `${idp.issuer}/oauth2/userinfo`,
+      jwks_uri: `${idp.issuer}/jwks`,
       response_types_supported: ['code'],
       subject_types_supported: ['public'],
       id_token_signing_alg_values_supported: ['RS256'],
@@ -107,16 +121,16 @@ const server = https.createServer({ cert: fs.readFileSync(env('TLS_CERT')), key:
     if (p.get('client_id') !== CLIENT_ID || !REDIRECT_URIS.includes(p.get('redirect_uri') ?? '') || p.get('response_type') !== 'code') {
       return send(res, 400, '<p>invalid client, redirect_uri or response_type</p>')
     }
-    return send(res, 200, loginPage(p))
+    return send(res, 200, loginPage(idp, p))
   }
   if (path === '/oauth2/authorize' && req.method === 'POST') {
     const p = await form(req)
     const user = USERS.get(p.get('login') ?? '')
-    if (!user || p.get('password') !== PASSWORD) return send(res, 200, loginPage(p, 'Wrong address or password'))
+    if (!user || p.get('password') !== PASSWORD) return send(res, 200, loginPage(idp, p, 'Wrong address or password'))
     if (p.get('client_id') !== CLIENT_ID || !REDIRECT_URIS.includes(p.get('redirect_uri') ?? '')) return send(res, 400, '<p>invalid client</p>')
     const code = crypto.randomBytes(24).toString('base64url')
     codes.set(code, {
-      user, scope: p.get('scope') ?? '', nonce: p.get('nonce'), redirect: p.get('redirect_uri'),
+      idp, user, scope: p.get('scope') ?? '', nonce: p.get('nonce'), redirect: p.get('redirect_uri'),
       challenge: p.get('code_challenge'), method: p.get('code_challenge_method') || 'plain', exp: Date.now() + 60_000,
     })
     const to = new URL(p.get('redirect_uri'))
@@ -130,30 +144,28 @@ const server = https.createServer({ cert: fs.readFileSync(env('TLS_CERT')), key:
     if (!clientOf(req, p)) return send(res, 401, { error: 'invalid_client' }, { 'WWW-Authenticate': 'Basic' })
     const entry = codes.get(p.get('code') ?? '')
     codes.delete(p.get('code') ?? '')
-    if (p.get('grant_type') !== 'authorization_code' || !entry || entry.exp < Date.now() ||
+    if (p.get('grant_type') !== 'authorization_code' || !entry || entry.idp !== idp || entry.exp < Date.now() ||
         entry.redirect !== p.get('redirect_uri') || !verifier(entry, p.get('code_verifier'))) {
       return send(res, 400, { error: 'invalid_grant' })
     }
     const now = Math.floor(Date.now() / 1000)
     const accessToken = crypto.randomBytes(24).toString('base64url')
-    tokens.set(accessToken, { user: entry.user, scope: entry.scope, exp: Date.now() + 600_000 })
+    tokens.set(accessToken, { idp, user: entry.user, scope: entry.scope, exp: Date.now() + 600_000 })
     const idToken = sign({
-      iss: ISSUER, sub: entry.user.sub, aud: CLIENT_ID, iat: now, exp: now + 600, auth_time: now,
+      iss: idp.issuer, sub: entry.user.sub, aud: CLIENT_ID, iat: now, exp: now + 600, auth_time: now,
       ...(entry.nonce ? { nonce: entry.nonce } : {}),
+      ...(idp.cognito ? claims(entry.user, entry.scope.split(' ')) : {}),
     })
     return send(res, 200, { access_token: accessToken, token_type: 'Bearer', expires_in: 600, id_token: idToken, scope: entry.scope })
   }
   if (path === '/oauth2/userinfo') {
     const t = tokens.get(/^Bearer (.+)$/.exec(req.headers.authorization || '')?.[1] ?? '')
-    if (!t || t.exp < Date.now()) return send(res, 401, { error: 'invalid_token' }, { 'WWW-Authenticate': 'Bearer error="invalid_token"' })
-    const scopes = t.scope.split(' ')
-    return send(res, 200, {
-      sub: t.user.sub,
-      ...(scopes.includes('email') ? { email: t.user.email, email_verified: true } : {}),
-      ...(scopes.includes('profile') ? { name: t.user.name, preferred_username: t.user.username } : {}),
-    })
+    if (!t || t.idp !== idp || t.exp < Date.now()) return send(res, 401, { error: 'invalid_token' }, { 'WWW-Authenticate': 'Bearer error="invalid_token"' })
+    const body = { sub: t.user.sub, ...claims(t.user, t.scope.split(' ')) }
+    if (idp.cognito && 'email_verified' in body) body.email_verified = String(body.email_verified)
+    return send(res, 200, body)
   }
   return send(res, 404, { error: 'not_found' })
 })
 
-server.listen(Number(env('PORT')), '0.0.0.0', () => console.log(`userinfo IdP at ${ISSUER}`))
+server.listen(Number(env('PORT')), '0.0.0.0', () => console.log(`userinfo IdP at ${MAIN.issuer} and ${COGNITO.issuer}`))

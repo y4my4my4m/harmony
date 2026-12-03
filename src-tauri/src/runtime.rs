@@ -6,6 +6,14 @@ use std::sync::Mutex;
 use tauri::webview::{PageLoadPayload, PermissionKind, PermissionResponse, Webview};
 use tauri_runtime_cef::Cef;
 
+// GDK takes a window's X11 class (WM_CLASS) from GLib's program name. winit's GTK 4
+// backend builds its GtkApplication without an id and nothing else sets the name, so the
+// class is empty and no desktop matches the window to its launcher entry. The value is the
+// entry's StartupWMClass. Set before GDK opens the display.
+pub fn set_program_name() {
+  unsafe { glib_sys::g_set_prgname(c"harmony".as_ptr()) };
+}
+
 pub fn cef() -> Cef {
   // Chromium otherwise installs distro-provided external extensions
   // (/usr/share/chromium/extensions, e.g. Plasma Browser Integration) into the

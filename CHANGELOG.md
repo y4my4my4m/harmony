@@ -7,6 +7,259 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [1.9.9] - 2026-12-02
+
+### Added
+
+- **Matrix bridges offer every way Discord bridges do.** **Server settings** → **Bridges** →
+  **Matrix** asks where the bridge runs: this instance's bridge (recommended), a Matrix account of
+  the community's own that the instance runs, a bridge the community runs itself, or a bridge
+  program of its own, as in 1.9.8. The first two are there where the instance's admin offers them.
+  Servers whose own program was set up before open on it, unchanged.
+- **Link a Matrix room with a code.** With the instance's bridge, a manager gets a code for a
+  channel, invites the bridge's account to a room and posts `!harmony link ML-…` there. The code is
+  valid for 30 minutes, works once, and only for someone who may change the room's settings. It
+  moves the room from whatever it was linked with; the pair that lost it says so and takes a new
+  code.
+- **Bring your own Matrix account.** A community signs in to its homeserver in the app and the
+  instance runs the bridge with that account. The password goes from the browser to the homeserver
+  alone; Harmony stores the access token, in Supabase Vault. Homeservers without password sign-in
+  take a pasted token.
+- **Run a Matrix bridge yourself, set up from the app.** **Run it yourself** gives a setup code and
+  the commands for Docker, Docker Compose or the source, as an application service of a homeserver
+  or with an ordinary Matrix account, waits for the bridge, and says what keeps it from connecting.
+  Channels are paired with rooms from the bridge's list, or with a typed address, ID or `matrix.to`
+  link; end-to-end encrypted channels and rooms are greyed out. Each pair has its direction, how
+  Harmony members appear, its state, and the fix when it does not work. Bridges of other servers may
+  relay the same room. A room the bridge is removed from is unbound; invited back, the bridge takes
+  it up again. Needs harmony-matrix-bridge 1.0.0.
+- **Everyone is relayed unless they opt out**, on Matrix as on Discord: Harmony members in **Bridge
+  privacy**, Matrix people with `!bridge-privacy opt-out`, `opt-in`, `status` and `erase` in a
+  paired room. Managers remove a Matrix person's messages on the same page as Discord's. A member's
+  opt-out reaches the bridge at once, and their Matrix user leaves the rooms. A bridge program of a
+  community's own lifts only the opt-outs made through it, and `erase` through it deletes only what
+  it relayed.
+- **Matrix bridges in the admin panel.** **Instance admin** → **Config** → **General** → **Matrix
+  bridge** sets up the instance's bridge, as an application service with its registration file or
+  with an account, and offers communities' own accounts, with limits and counts. The Discord and
+  Matrix cards show when the bridge service was last heard from, its version and its problems, and
+  the command that starts it while it is absent.
+- **`harmony bridges`** shows, adds and removes the bridges a self-hosted instance runs, Discord's
+  and Matrix's: `harmony bridges add discord`, `matrix` or `both`, and `harmony bridges remove …`,
+  which says how many communities' bridges stop and asks. Communities' settings and the data stay.
+  The installer asks one question, which bridges to run (none, Discord, Matrix or both), in place
+  of the one about Discord hosting. Each bridge service has a secret of its own and reads its own
+  platform's tokens alone. See
+  [Hosting Matrix bridges](https://docs.mony.lol/self-host/matrix-bridges).
+- **For bridge programs:** `GET /api/v1/channels/{id}/bridge-check` answers binding, room, sender
+  mode, encryption, consent and member of a Matrix pair in one request (400 a minute per channel,
+  capability `matrix_bridge_check`); `bridge-members` takes `user_id`.
+- **New accounts per sign-in provider.** **Admin** → **Invites** → **New accounts through sign-in
+  providers** sets, for each provider, whom a first sign-in makes an account for: the same as
+  registration, anyone it signs in, or only addresses it has verified at email domains you list
+  (`myschool.edu` admits `cs.myschool.edu` too). A school or company can keep email sign-up closed
+  and let its own sign-in make accounts for its people. Self-hosters can also run
+  `harmony auth sign-up PROVIDER --open | --domains D | --follow-registration`; `harmony auth
+  providers` shows each rule. See
+  [New accounts per provider](https://docs.mony.lol/self-host/oauth#new-accounts-per-provider).
+- **`harmony repair`** brings a self-hosted instance back after its disk filled: it empties
+  container logs over 100 MB, repairs a Redis append-only file Redis cannot load (keeping the
+  original beside it), and starts the stack. `harmony doctor` names oversized logs, containers
+  without log rotation, and a damaged Redis file. See
+  [After the disk filled](https://docs.mony.lol/self-host/troubleshooting#disk-full).
+- **The `/gif` results magnify like the macOS Dock.** Resting the pointer on the strip above the
+  message box grows the result under it to full size, uncropped, so the text in it can be read; the
+  results beside it grow less and the row spreads around it, following the pointer along the strip.
+  The same holds for `/sticker`, `/clip`, `/meme` and `/aiemoji`. A click sends the result under the
+  pointer. **↑** in the message box moves into the results, **←**/**→** move between them, **Enter**
+  sends and **Esc** returns to the message box. On a touchscreen, press and hold a result; letting
+  go sends nothing.
+- **Dutch.** **User settings** → **Language** offers **Nederlands**, and a browser set to Dutch starts
+  in it. The public profile and post pages, the invite badges and cards, and DrawinPhone speak Dutch
+  too, and activity packages may carry an `nl` name and description.
+- **Play together with people on other instances.** People on other Harmony instances join
+  activities in your DMs, groups and channels, and you join theirs, from the notice or the banner as
+  any activity. A session runs on one instance (a channel's on its server's, a DM's on its
+  starter's), named **Hosted on** on the notice, the banner and above the game; that instance
+  carries the game and sees each player's IP address, as a call it hosts does. A member of a server
+  hosted elsewhere starts an activity in its channels too. Each player runs their own instance's
+  copy of the activity: never code sent by another instance. A built-in plays across instances at
+  the same version, an installed package only where both instances installed the same file. The
+  hosting instance's moderators keep **End for everyone**, and its kicks, bans and timeouts remove
+  a player within 30 seconds. Instance admins turn it off with `ALLOW_FEDERATED_ACTIVITIES=false`;
+  **Admin** → **Activities** shows the state. Harmony before 1.9.9 neither hosts nor joins these
+  sessions. See [Play together](https://docs.mony.lol/use/play-together#with-people-on-other-instances).
+- **For federation developers:** `harmony:activitySession` on the notices of activities,
+  `POST /api/federation/activities/ticket` and `/start`. See
+  [Play together](https://docs.mony.lol/federation/reference#play-together).
+- **An @mention in a thread adds the person to the thread**, as on Discord. The thread appears in
+  their sidebar at once, and they are notified of its replies like any member; someone who left is
+  added again. Only people who can view the channel are added, and nobody who blocked the author.
+  Role, `@everyone` and `@here` mentions add no one. (#203, ROODAY)
+- **Search in View all threads finds any thread of the channel by name**, also one older than the
+  50 most recently active threads the list opens with.
+- **Docs: sign-in through Dex, and a provider on the same machine or LAN.**
+  [OAuth sign-in](docs/self-host/oauth.md) gains a Dex section, with the YunoHost `dex` app, and
+  the compose override that gives the sign-in service a provider's public address when its name
+  resolves to a LAN address on the server. (#179, doesnm)
+- **NixOS package.** `nix run github:y4my4my4m/harmony` runs the desktop app on NixOS and on Nix on
+  other x86-64 Linux systems, and the flake's overlay installs it. It is the release's Linux build
+  set up for the Nix store, with Chromium's sandbox on, and it moves to each release within a day
+  of publication. **Launch at startup** starts the profile's `harmony`, so it survives updates.
+  (#223, ZaneH)
+- **Cards from bots.** A bot's message can hold cards: rankings, progress, stats, fields, command lists
+  and chips, drawn in each viewer's own theme, with live names and avatars. A ranking marks the
+  viewer's own row, and a name opens its profile. Members on other Harmony instances see the cards of
+  a server's bots too: their instance takes a card only from the server's own signed message for a
+  bot, re-checks every field and writes the card's text itself, and shows only the accounts it
+  already knows. Search, notifications, AutoMod and earlier apps read the card as text. Bot API: the
+  `card` message part and the `cards` capability.
+
+### Changed
+
+- **Activities in the message box.** In a text channel, a voice channel's chat, a DM or a group,
+  **+** beside the message box offers **Activities**. A text channel keeps its header button; the
+  entry in a DM's **More options** (⋮) is gone. Calls keep theirs in the call controls.
+- **A voice channel has one game, for its call and its chat.** Anyone in the call, or who can write
+  in the voice channel, plays it. Who can write starts or joins it from the channel's chat too, from
+  **+** → **Activities** or the notice, without joining the call. In the call the game takes the call's
+  stage; outside it, it sits above the channel's messages. Hanging up leaves a game you played in the
+  call, as on Discord; playing from the chat, you stay until you leave. When a game starts, the people
+  in the call see it beside the participants at once and hear a short sound (**Voice activity sounds**).
+- **New self-hosted instances preselect the bot gateway**, which bots and the bridges people run
+  themselves need; about 45 MB of memory when idle. The question is still asked when no bridge is
+  chosen. Existing instances keep what they run.
+- The encryption notice of a channel counts its Matrix bridges.
+- A managed Matrix bridge has the request limit of a linked Discord bridge, and its bot does not
+  count towards the bots an account may own.
+- Naming a Matrix room no longer reserves it: the bridge that joins and binds it has it.
+- **The app icon has a transparent background on Linux and in the macOS menu bar.** The launcher,
+  window and tray icon were the mascot on a white square. (#223, ZaneH)
+- **An announcement's image shows above its text**, under the title, in the pop-up and in
+  **Settings** → **Announcements**. It was below the text.
+- **The channel sidebar lists the threads you joined**, as on Discord: threads you started, posted
+  in, joined from the menu or were mentioned in, plus the thread you have open. It used to list the
+  20 most recently active threads of the server, joined or not, so a busy server pushed your own
+  threads off the list. Threads you have not joined are in **View all threads**; one opened from
+  there is listed while it is open. (#203, ROODAY)
+- **A reply in a thread sends one update of the thread to the server's members, not two or
+  three.** Each update goes to every member online, and the realtime service counts one event per
+  recipient against the instance's limit. A reply that adds people to the thread sends one as well.
+
+### Fixed
+
+- **Deleting a bridge's bot in My bots deleted every message the bridge had relayed.** The member who
+  set up a Discord or Matrix bridge owns its bot, and kept that bot after they stopped managing the
+  server. **My bots** now shows such a bot without **Delete bot** or **Reset token**, and links to
+  **Server settings** → **Bridges**, where removing the bridge removes it and a bridge you run gets
+  a new token from a setup code.
+- **Self-hosted container logs filled the disk.** No container's log rotated, and Kong writes a line
+  per request: one instance's `supabase-kong` log reached 4.5 GB of a 16 GB disk. Every container
+  now keeps about 100 MB of log, compressed, with Docker's `json-file` driver whatever `log-driver`
+  `/etc/docker/daemon.json` names; a service's `logging:` in `docker-compose.override.yml` sets
+  another. `harmony update` applies it, and empties logs over 100 MB before it pulls anything; it
+  stops, changing nothing else, when less than 1 GB stays free.
+- **`harmony backup` could fill the disk** and leave the database unable to start. It now refuses
+  with less than 1 GB free, or when the last dump and the uploads would not leave 1 GB, and stops
+  a dump that brings free space below that. A failed backup deletes what it wrote and stops the
+  database again when it started it. When Postgres does not start on a full disk, it says so.
+  `harmony update` makes that room itself from its own older backups, oldest first, and names
+  what it deleted; it keeps the newest, and deletes nothing when that would not be enough.
+- **A Redis that could not load its data kept the whole instance offline.** The proxy waited for
+  the federation server, which waited for Redis, so nothing was reachable. The site and the
+  database now start without Redis; `harmony update` repairs a damaged Redis file.
+- **The bot gateway polled at full rate while the database was down**, up to 7.5 requests a
+  second, each an error line. Its polls now pause from 1 s up to 60 s while the database API answers
+  502, 503 or 504 or does not answer, and resume at its first answer. Uploads and sign-in checks
+  that fail or time out do not pause them.
+- With registration set to invite only or closed, sign-in through the instance's own identity
+  provider made no account for new people ("Signups not allowed for this instance"). The sign-up
+  hook now applies the registration policy per sign-in method, and `harmony update` moves invite
+  and closed registration to it; email sign-up stays as closed as before, and invitations work as
+  before. The refusal now says why: closed, invitation only, or not at an allowed domain.
+- The Matrix setup steps said that whoever runs the instance sets the bridge service up. Anyone can
+  run one.
+- The line above a reply, in chats and in the social feed, draws custom emojis, this instance's and
+  other instances', instead of their names.
+- Inbox previews draw a message's custom emojis, which they left out; a message of emojis alone no
+  longer reads "New message". Spoilers in them stay covered.
+- A server banner shown above the channel list had a dark line across it under the server name,
+  darker still on hover. The name's shading now fades out cleanly into the banner. The banner also
+  fits the channel list's width, so its picture is centred under the name; it was shifted right,
+  with part of it cut off at the edge.
+- A profile card's Posts, Following, Followers, Messages and Voice time no longer flicker between
+  0 and a dash while it opens. The card reads the profile once per open instead of four times, each
+  figure goes from a dash straight to its value, and a card opened again shows its figures at once.
+- **Members from other instances skipped a server's rules.** Joining a server hosted elsewhere by
+  its handle or from a directory showed no rules; only an invite did. **Join remote server** now
+  lists the host instance's rules and the server's for every join. A server's welcome screen and
+  rules now reach its members' instances: they see the welcome screen there, and when the server
+  requires accepting the rules, their own instance holds their messages until they accept, as the
+  host does for its own members. Servers hosted on Harmony before 1.9.9 send neither.
+- **The chosen language reaches every screen.** The admin panel, **User settings** → **Advanced**, encryption
+  setup, profiles, calls, notifications and toasts showed English text whatever the language; it now comes in the
+  user's language. Dates, times and counts follow the app's language instead of the browser's or US English.
+  Messages that come from the server stay English.
+- **A link in an announcement opens in a new tab.** On the web it loaded over Harmony in the same
+  tab, the "All the changes" link of a release announcement included. The rule covers every outside
+  link that names no window of its own; in the desktop and mobile apps such a link opens in the
+  default browser.
+- **Sign-in through Amazon Cognito.** A Cognito provider added on 1.9.8 with
+  `harmony auth add-provider --issuer` ended every sign-in with "Error getting user profile from
+  external provider": Cognito's userinfo sends `email_verified` as text, which the sign-in service
+  cannot read. `add-provider` now has it read Cognito's ID token. A Cognito provider added on 1.9.8 is
+  repaired by the same `add-provider --issuer` command, which asks for the client secret again;
+  those added before work as they are. For another provider that does the same, `--id-token`.
+- **Uploads over 6 MiB failed on instances that keep uploads in Cloudflare R2**, with "Something
+  went wrong with that request". Storage tagged the bookkeeping objects of a large upload, and R2
+  refuses tagged objects. Tags are now off unless `STORAGE_S3_TAGS=true` in `supabase/.env`.
+  Self-host: `harmony update` applies it.
+- **An edit to `supabase-overrides.yml` stopped `harmony update`** at "Your local changes to the
+  following files would be overwritten by checkout", as did an edit to any file git tracks that
+  the release changes. A self-hosted instance's own Compose settings now live in
+  `self-host/docker-compose.override.yml`, which git ignores and backups include. `harmony update`
+  saves every edit to a tracked file in `backups/local-edits-*`, moves an edit of
+  `supabase-overrides.yml` or `docker-compose.yml` into that override when Compose renders the
+  same configuration, with the variables of `supabase/.env` it reads, carries other edits across
+  the update by three-way merge, and stops with everything as it was when an edit conflicts with
+  the release or the update is interrupted. It names each setting of the override that a release
+  changes. `harmony doctor` names edited tracked files. An update from 1.9.8 or older still
+  stops on such an edit; see
+  [Local changes stop an update](https://docs.mony.lol/self-host/troubleshooting#local-changes).
+- **Linux desktops match the Harmony window to its launcher.** The window carried no X11 class, so
+  a taskbar could not tell it belonged to the Harmony entry. (#223, ZaneH)
+- **Bot API: `GET /servers/{server.id}` answers the owner's ID and the member count.** `owner_id` held
+  the owner's profile instead of its ID, and `member_count` was always 0.
+- **Bots mention members of other instances by their own account.** A bot that named such a member as a
+  local one sent other instances a link to whoever has that username here, or to nobody, and the member
+  got no notification. The server fills in the username and instance of every account a bot mentions.
+- **A bot command whose options are all optional runs on the first Enter**, as on Discord. The member
+  list of an optional option opened by itself over the command's name, and Enter chose its first
+  entry; on a true or false option Enter flipped the switch. The list now opens when you type, press
+  the down arrow, or click or tap the field, and Space flips a switch.
+- After sending a GIF, sticker, clip or meme from the results above the message box (`/gif` and the
+  like), what you typed next went nowhere until you clicked the message box again. Typing now goes
+  on in the message box, as in Discord.
+- **Encryption edits in Server settings survive a section switch.** A change under **Privacy
+  settings** was dropped without warning when another section opened, and **Save changes** went
+  disabled. It now stays, keeps **Save changes** enabled and saves from any section. An encryption
+  change that fails to save says **Failed to update server** instead of **Server updated**.
+
+### Security
+
+- **A Matrix room ID no longer keeps a room from other bridges.** The first bridge to bind a room had
+  it for the whole instance, though nothing showed the room was its own: a server could bind the ID
+  of a busy room, or a bridge program report one, and every other self-run, hosted or custom bridge
+  was refused that room. A room is now one channel's alone only when it was linked with a code posted
+  in it by someone who may change the room's settings; otherwise each bridge relays the rooms its
+  own Matrix account is in.
+- **Who is in a direct-message call is what the server recorded.** A call listed its members from
+  what each app said about itself, so a member of the conversation could list another member as in
+  the call. The server now records each member who joins and leaves; an app that closes leaves at
+  once, and one that stops answering, such as a crashed one, is out within about a minute. A member
+  on an app older than 1.9.9 counts once the server has passed on their call or their answer, for
+  as long as their app stays connected; older apps list members their own way until they update.
+
 ## [1.9.8] - 2026-11-25
 
 ### Added
@@ -1388,7 +1641,8 @@ Key features at this snapshot:
 - Tauri desktop app and web app from the same codebase
 - Self-hosting via Docker Compose; install script under `scripts/install.sh`
 
-[Unreleased]: https://github.com/y4my4my4m/harmony/compare/v1.9.8...HEAD
+[Unreleased]: https://github.com/y4my4my4m/harmony/compare/v1.9.9...HEAD
+[1.9.9]: https://github.com/y4my4my4m/harmony/compare/v1.9.8...v1.9.9
 [1.9.8]: https://github.com/y4my4my4m/harmony/compare/v1.9.7...v1.9.8
 [1.9.7]: https://github.com/y4my4my4m/harmony/compare/v1.9.6...v1.9.7
 [1.9.6]: https://github.com/y4my4my4m/harmony/compare/v1.9.5...v1.9.6

@@ -1,4 +1,4 @@
-import { RelayConnection, type FinalReason } from './relayConnection'
+import { RelayConnection, type FinalReason, type RelayAuth } from './relayConnection'
 import type { ActivitySession } from './sessions'
 import {
   MEMBER_STATE_MAX_BYTES,
@@ -63,6 +63,8 @@ export interface RuntimeOptions {
   /** The activity asked to close itself for this account. */
   leave(): void
   save(blob: Blob, name: string): Promise<boolean>
+  /** Another instance's relay and its tickets; this instance's relay when absent. */
+  relayAuth?: RelayAuth
 }
 
 const AVATAR_TIMEOUT_MS = 2_500
@@ -261,7 +263,7 @@ export class ActivityRuntime {
         this.view.final = reason
         this.view.status = reason.kind === 'ended' ? 'ended' : 'failed'
       },
-    })
+    }, options.relayAuth)
   }
 
   start(): void {

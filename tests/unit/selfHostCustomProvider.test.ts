@@ -318,6 +318,70 @@ describe('harmony auth add-provider on an existing provider', () => {
   })
 })
 
+// Cognito's userinfo sends email_verified as a string; GoTrue decodes a bool (provider.Claims) and
+// ends the sign-in. Its ID token has a boolean.
+describe('harmony auth add-provider with an Amazon Cognito issuer', () => {
+  const POOL = 'https://cognito-idp.eu-west-1.amazonaws.com/eu-west-1_Abc123'
+  const ELSEWHERE = () => `${base}/elsewhere/.well-known/openid-configuration`
+
+  it.each([
+    POOL,
+    'https://issuer-cognito-idp.us-east-1.amazonaws.com/us-east-1_Abc123',
+    'https://cognito-idp.us-gov-west-1.amazonaws.com/us-gov-west-1_Abc123',
+  ])('stores %s as the OIDC type, without fetching its document', async (issuer) => {
+    const r = await newIssuer({ issuer, discovery_url: ELSEWHERE() })
+    expect(r, r.error).toMatchObject({ ok: true, reads: 'id_token', created: true, cognito: true, noUserinfo: false })
+    expect(providers.get('custom:auth')).toMatchObject({ provider_type: 'oidc', issuer, scopes: ['openid', 'email', 'profile'] })
+    expect(calls.filter((c) => c.includes('.well-known'))).toEqual([])
+  })
+
+  it.each([
+    'https://cognito-idp.eu-west-1.amazonaws.com.example.test/pool',
+    'https://example.test/cognito-idp.eu-west-1.amazonaws.com/pool',
+    'https://cognito-idp.example.test/pool',
+    'https://notcognito-idp.eu-west-1.amazonaws.com/pool',
+    'https://cognito-idp.eu-west-1.amazonaws.com@example.test/pool',
+  ])('takes %s for any other issuer', async (issuer) => {
+    discovery.body = { ...DOC(), issuer }
+    const r = await newIssuer({ issuer, discovery_url: ELSEWHERE() })
+    expect(r, r.error).toMatchObject({ ok: true, reads: 'userinfo', cognito: false })
+  })
+
+  it('refuses --userinfo, on a new provider and on a stored one, changing nothing', async () => {
+    discovery.body = { ...DOC(), issuer: POOL }
+    expect((await newIssuer({ issuer: POOL, claims: 'userinfo', discovery_url: ELSEWHERE() })).error).toContain('Amazon Cognito')
+    expect(providers.size).toBe(0)
+
+    storedOidc({ issuer: POOL, discovery_url: ELSEWHERE() })
+    expect((await add({ claims: 'userinfo', client_secret: 'given' })).error).toContain('Amazon Cognito')
+    expect(providers.get('custom:auth')).toMatchObject({ provider_type: 'oidc', issuer: POOL })
+    expect(calls.filter((c) => c.startsWith('DELETE') || c.startsWith('POST'))).toEqual([])
+  })
+
+  it('makes one stored by 1.9.8 as userinfo again on --issuer, which needs the client secret', async () => {
+    const stored = {
+      provider_type: 'oauth2', identifier: 'custom:auth', name: 'Auth', client_id: 'harmony', scopes: ['openid', 'email', 'profile'],
+      pkce_enabled: true, email_optional: false, enabled: true, authorization_url: 'https://pool.test/oauth2/authorize',
+      token_url: 'https://pool.test/oauth2/token', userinfo_url: 'https://pool.test/oauth2/userInfo',
+    }
+    providers.set('custom:auth', { ...stored })
+    const without = await add({ source: 'issuer', issuer: POOL, discovery_url: ELSEWHERE() })
+    expect(without.error).toContain('needs the client secret')
+    expect(providers.get('custom:auth')).toEqual(stored)
+
+    const r = await add({ source: 'issuer', issuer: POOL, discovery_url: ELSEWHERE(), client_secret: 'given' })
+    expect(r, r.error).toMatchObject({ ok: true, reads: 'id_token', replaced: true, cognito: true })
+    expect(providers.get('custom:auth')).toMatchObject({ provider_type: 'oidc', issuer: POOL, name: 'Auth' })
+  })
+
+  it('knows a stored one on an update that gives no issuer', async () => {
+    storedOidc({ issuer: POOL })
+    expect(await add({ name: 'Renamed' })).toMatchObject({ ok: true, reads: 'id_token', cognito: true, replaced: false })
+    storedOidc()
+    expect(await add({ name: 'Renamed' })).toMatchObject({ ok: true, reads: 'id_token', cognito: false })
+  })
+})
+
 describe('harmony auth providers', () => {
   it('names where each provider takes the address from', async () => {
     storedOidc()

@@ -59,7 +59,7 @@ The notes users read are the body of the GitHub release for each tag: a one-sent
 4. **Wait for the draft.** `release.yml` creates a draft GitHub release named `Harmony X.Y.Z` and uploads every build to it.
 5. **Write the notes and publish.** Add the release notes below the draft's first line ("Download the installer for your platform below."), then publish the draft. Publishing is the rollout: installed desktop apps and the Android app look only at the newest published release.
 
-To rebuild an existing tag, run the Release workflow by hand (**Actions** → **Release** → **Run workflow**) with the tag. It reuses the tag's release and replaces assets of the same name. A manual run builds the tag's tree but takes the helper scripts from the workflow's own commit, so tags that predate a script still build.
+To rebuild an existing tag, run the Release workflow by hand (**Actions** → **Release** → **Run workflow**) with the tag. It reuses the tag's release and replaces assets of the same name. A manual run builds the tag's tree but takes the helper scripts from the workflow's own commit, so tags that predate a script still build. A rebuilt deb has a new hash; the [Nix package](#nix-package) takes it on its next daily run, or at once from **Actions** → **Nix package** → **Run workflow**.
 
 ## What release.yml does
 
@@ -96,6 +96,14 @@ Every asset name comes from `scripts/name-artifact.sh`: `Harmony_<Platform>_V<ve
 | Linux | `Harmony_Linux_VX.Y.Z.AppImage` and its `.sig`, `Harmony_Linux_VX.Y.Z.deb` |
 | Android | `Harmony_Android_VX.Y.Z.apk` (aarch64) |
 | All desktop | `latest.json`, the updater manifest |
+
+## Nix package
+
+`flake.nix` and `nix/package.nix` package the release's Linux deb for NixOS; the package fetches `Harmony_Linux_VX.Y.Z.deb` by that name. `nix/release.json` holds the version and the hash of that deb. A deb's hash exists only after its tag is built, so the tree of a tag names an earlier release and `master` names the newest.
+
+[`nix.yml`](https://github.com/y4my4my4m/harmony/blob/master/.github/workflows/nix.yml) keeps `master` there. It runs when a release is published and once a day: it reads the newest published release with `scripts/nix-pin.mjs`, builds the package, runs `src-tauri/linux/smoke-test.sh` on it and commits `nix/release.json` to `master`. A failed build or smoke test commits nothing. The commit is pushed with the workflow's own token and starts no other workflow.
+
+The same workflow builds and smoke-tests the package on a pull request that changes it. **Run workflow** with **nixpkgs** ticked also moves `flake.lock` to the current `nixos-unstable`, after the same checks. `node --test scripts/nix-pin.test.mjs` tests the pin script against a stand-in for the GitHub API; CI runs it with the unit tests.
 
 ## Container images
 
@@ -134,4 +142,5 @@ Each build is uploaded as a workflow artifact named `Harmony_<Platform>_V<versio
 | Web app | Served by each instance, so it changes when the instance updates. |
 | Desktop app (Windows, macOS, Linux AppImage) | `tauri-plugin-updater` reads `releases/latest/download/latest.json`, which resolves to the newest published release, and verifies the payload against the committed public key. |
 | Linux deb | Does not update itself; install the new deb. |
+| Nix package | `nix/release.json` on `master` names the release; the user updates the flake input and rebuilds. |
 | Android app | Checks the newest published GitHub release at most once a day and shows a notice linking to its APK. |

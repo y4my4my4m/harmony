@@ -60,10 +60,12 @@ import inviteWidgetRouter from './routes/inviteWidget.js';
 import driveLinkPageRouter from './routes/driveLinkPage.js';
 import publicPagesRouter from './publicPages/routes.js';
 import pushRelayRouter from './routes/pushRelay.js';
-import activityFrameRouter from './activities/frame.js';
+import activityFrameRouter, { assetOrigin } from './activities/frame.js';
 import { adminActivitiesRouter, packageFilesRouter } from './activities/packageRoutes.js';
+import activityFederationRouter from './activities/federationRoutes.js';
 import { ActivityRelay, isRelayUpgrade } from './activities/relay.js';
 import { reapActivitySessions, supabaseRelayDeps } from './activities/relayDeps.js';
+import { sendDueActivityNotices } from './activities/notices.js';
 import { documentCache, subscribeDocumentInvalidation } from './middleware/documentCache.js';
 import { BlockedInstancesCache } from './services/BlockedInstancesCache.js';
 import { refuseInboxWhenInboundOff } from './middleware/inboundFederation.js';
@@ -156,6 +158,8 @@ export function createApp(): Application {
   app.use('/api/federation/admin/emojis', adminEmojisRouter);
   app.use('/activities', activityFrameRouter);
   app.use('/api/federation/activities', activityFrameRouter);
+  app.use('/activities', activityFederationRouter);
+  app.use('/api/federation/activities', activityFederationRouter);
   app.use('/activities', packageFilesRouter);
   app.use('/api/federation/activities', packageFilesRouter);
   app.use('/admin/activities', adminActivitiesRouter);
@@ -207,13 +211,16 @@ export function createApp(): Application {
 
 /**
  * The activity relay on `server`'s upgrade requests (activities/relay.ts), with a reaper that
- * finishes sessions no relay touches. The client address follows the app's trust proxy setting,
+ * finishes sessions no relay touches and the sender of notices to other instances
+ * (activities/notices.ts), every 5 seconds. The client address follows the app's trust proxy setting,
  * as rateLimit.clientIp.
  */
 export function attachActivityRelay(server: Server, app: Application): ActivityRelay {
   const trust = app.get('trust proxy fn') as ((addr: string, i: number) => boolean) | undefined;
   const relay = new ActivityRelay(supabaseRelayDeps(), {
     allowedOrigins: [...new Set([...corsOrigins(config.CORS_ORIGIN), config.APP_URL ? new URL(config.APP_URL).origin : `https://${config.INSTANCE_DOMAIN}`])],
+    instanceDomain: config.INSTANCE_DOMAIN,
+    publicOrigin: assetOrigin(),
     clientIp: (req: IncomingMessage) => {
       const peer = req.socket.remoteAddress ?? '';
       if (peer && trust?.(peer, 0)) {
@@ -231,6 +238,14 @@ export function attachActivityRelay(server: Server, app: Application): ActivityR
   };
   reap();
   setInterval(reap, 60_000).unref();
+  let sending = false;
+  setInterval(() => {
+    if (sending) return;
+    sending = true;
+    sendDueActivityNotices()
+      .catch((error: Error) => logger.warn(`Activity notices not sent: ${error.message}`))
+      .finally(() => { sending = false; });
+  }, 5_000).unref();
   return relay;
 }
 

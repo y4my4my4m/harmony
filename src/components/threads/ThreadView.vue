@@ -243,6 +243,7 @@
                         :decryption-error="displayParentMessage.decryption_error"
                         :replayed="displayParentMessage.decryption_replayed || false"
                         :media-hidden="mediaHidden"
+                        :cards="messageDrawsCards(displayParentMessage)"
                       />
                     </div>
                   </div>
@@ -390,7 +391,7 @@ import { useConfirmDialog } from '@/composables/useConfirmDialog'
 import { useOpenThreadGone } from '@/composables/useOpenThreadGone'
 import { useThreadDraft } from '@/composables/useThreadDraft'
 import { useThreadMessageDecryption } from '@/composables/useThreadMessageDecryption'
-import { getForeignAuthor, getBridgeSource } from '@/utils/messageAuthor'
+import { getForeignAuthor, getBridgeSource, messageDrawsCards } from '@/utils/messageAuthor'
 import BridgeSourceBadge from '@/components/messages/BridgeSourceBadge.vue'
 import { useDialog } from '@/composables/useDialog'
 import { useMenu, useMenuButton } from '@/composables/useMenu'
@@ -450,6 +451,20 @@ const canManageThread = computed(() => canManageChannels.value)
 // profiles.id (not the auth user id), so this must be the profile id.
 const profileStore = useProfileStore()
 const currentUserId = computed(() => profileStore.profileId)
+
+// The sidebar lists the open thread whether or not the account joined it.
+watch(
+  () => (props.isVisible ? (props.threadId || props.initialThread?.id || null) : null),
+  (id, previous) => {
+    if (id && !isOptimisticThreadId(id)) threadsStore.panelThreadId = id
+    else if (threadsStore.panelThreadId === previous) threadsStore.panelThreadId = null
+  },
+  { immediate: true },
+)
+onUnmounted(() => {
+  const id = props.threadId || props.initialThread?.id
+  if (id && threadsStore.panelThreadId === id) threadsStore.panelThreadId = null
+})
 
 /** Thread id for the composer; a draft thread's (draftThreadId) before its row exists. */
 const effectiveThreadIdForTyping = computed(() => {
@@ -559,11 +574,11 @@ const displayThreadName = computed(() => {
   if (isDraftMode.value && props.draftParentMessage) {
     // find() doesn't narrow the discriminated union, so cast to access .text safely.
     const text = Array.isArray(props.draftParentMessage.content)
-      ? ((props.draftParentMessage.content.find(p => p.type === 'text') as any)?.text || 'Thread')
-      : 'Thread'
+      ? ((props.draftParentMessage.content.find(p => p.type === 'text') as any)?.text || t('message.thread'))
+      : t('message.thread')
     return text.substring(0, 50) + (text.length > 50 ? '...' : '')
   }
-  return 'Thread'
+  return t('message.thread')
 })
 
 
@@ -841,7 +856,7 @@ const toggleMute = async () => {
 const editThread = async () => {
   showOptions.value = false
   if (!thread.value) return
-  const newName = (await prompt({ title: 'Edit thread', message: 'Rename this thread.', label: 'Thread name', initialValue: thread.value.name, confirmButtonText: 'Save' }))?.trim()
+  const newName = (await prompt({ title: t('chatNav.thread.edit'), message: t('chatNav.thread.renameMessage'), label: t('threadCreate.nameLabel'), initialValue: thread.value.name, confirmButtonText: t('common.save') }))?.trim()
   if (newName && thread.value && newName !== thread.value.name) {
     threadService.updateThread(thread.value.id, { name: newName }).then((updated) => {
       if (updated && thread.value) {
@@ -912,7 +927,7 @@ const unlockThread = async () => {
 const deleteThread = async () => {
   showOptions.value = false
   if (!thread.value) return
-  if (!(await confirm({ title: 'Delete thread', message: `Are you sure you want to delete "${thread.value.name}"? This cannot be undone.`, confirmButtonText: 'Delete', dangerAction: true }))) return
+  if (!(await confirm({ title: t('chatNav.thread.delete'), message: t('chatNav.thread.deleteConfirm', { name: thread.value.name }), confirmButtonText: t('common.delete'), dangerAction: true }))) return
   try {
     const deletedId = thread.value.id
     await threadService.deleteThread(deletedId)
@@ -1083,7 +1098,7 @@ const scrollToBottom = () => {
 }
 
 const getAuthorName = (userId?: string) => {
-  if (!userId) return 'Unknown'
+  if (!userId) return t('activitypub.unknown')
   return getDisplayName(userId).value
 }
 
