@@ -125,7 +125,7 @@ The channel editor lists these permissions:
 |---|---|
 | **General** | View Channel, Manage Channel, Manage Permissions, Manage Webhooks (text channels only) |
 | **Messages** | Send Messages, Embed Links, Attach Files, Add Reactions, Use External Emojis, Mention @everyone, Manage Messages, Pin Messages, Read Message History |
-| **Threads** | Create Public Threads, Send in Threads |
+| **Threads** | Create Public Threads, Send in Threads, Manage Threads |
 | **Voice** (voice channels only) | Connect, Speak, Video & Stream, Mute Members, Deafen Members, Move Members, Use Soundboard, Use External Sounds |
 
 Saving touches only the permissions listed for that channel type; any other bits already stored on the override stay as they are.
@@ -169,7 +169,7 @@ The bit is the position in the 64-bit mask stored for roles (`server_roles.permi
 |---|---|---|---|---|---|---|
 | 0 | 1 | `ADMINISTRATOR` | Administrator | not listed | No | Every permission in every channel; channel overrides do not apply. Members holding it cannot be timed out. Granting it needs it. Deleting the server stays with the owner. |
 | 1 | 2 | `VIEW_CHANNEL` | View Channels | View Channel | Yes | See the channel, read its messages, threads, reactions and search results, and receive its notifications. Also required to join a voice channel. |
-| 2 | 4 | `MANAGE_CHANNELS` | Manage Channels | Manage Channel | No | Create, edit, reorder and delete channels and categories; set a channel's encryption; edit channel overrides; rename or delete other members' threads. |
+| 2 | 4 | `MANAGE_CHANNELS` | Manage Channels | Manage Channel | No | Create, edit, reorder and delete channels and categories; set a channel's encryption; edit channel overrides; edit a forum's tags and settings. |
 | 3 | 8 | `MANAGE_ROLES` | Manage Roles | Manage Permissions | No | Create, edit, reorder, delete, assign and remove roles below the member's highest role; edit `@everyone`'s permissions; edit channel overrides. Grants are limited to permissions the member holds. |
 | 4 | 16 | `MANAGE_EMOJIS` | Manage Expressions | not listed | No | Add, rename and delete the server's custom emoji, stickers and soundboard sounds, and choose whether the server's sounds can be played in other servers. |
 | 5 | 32 | `VIEW_AUDIT_LOG` | View Audit Log | not listed | No | Read the **Audit log**, and see the moderator and reason on kick, ban and unban events. |
@@ -199,11 +199,12 @@ The bit is the position in the 64-bit mask stored for roles (`server_roles.permi
 | 29 | 536870912 | `MOVE_MEMBERS` | Move Members | Move Members | Yes | Move any member, the owner and oneself included, to another voice channel (also one they cannot connect to themselves, if they can see it) or disconnect them; end anyone's watch-together activity. Moving into a channel also needs Connect there. |
 | 30 | 1073741824 | `USE_SOUNDBOARD` | Use Soundboard | Use Soundboard | Yes | Play the server's soundboard sounds in a voice channel. Also needs Speak there. |
 | 31 | 2147483648 | `USE_EXTERNAL_SOUNDS` | Use External Sounds | Use External Sounds | Yes | Play sounds from the member's other servers. Also needs Use Soundboard and Speak there. |
+| 32 | 4294967296 | `MANAGE_THREADS` | Manage Threads | Manage Threads | No | Lock, unlock, close, reopen, rename and delete other members' threads and forum posts; reply in, rename and reopen locked ones; pin a forum post; apply and remove moderated forum tags. Roles and overrides that held Manage Channels when the permission was added hold it too. |
 
 "Not checked" means the switch is stored and shown, but no part of Harmony refuses an action because a member lacks it. Set those bits for bots, which read them through their install permissions; see [Bot permissions and rate limits](/build/permissions-rate-limits).
 
 ::: details Masks for common setups
-The default `@everyone` mask is `3343872258`. A role with every permission except Administrator is `4294967294` (bits 1 to 31).
+The default `@everyone` mask is `3343872258`. A role with every permission except Administrator is `8589934590` (bits 1 to 32).
 :::
 
 ## Instance staff

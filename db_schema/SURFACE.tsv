@@ -82,6 +82,7 @@ apply_channel_name_rule		trigger	invoker	public, pg_temp	service_role	trigger
 apply_domain_limit_on_profile_insert		trigger	invoker	public, pg_temp	service_role	trigger
 apply_federated_group_invite	p_actor_id uuid, p_recipient_ids uuid[], p_remote_conversation_id text	jsonb	definer	public, pg_temp	service_role	client
 apply_federated_message_poll_state	p_poll_id uuid, p_votes integer[], p_voters integer, p_expires_at timestamp with time zone	boolean	definer	public, pg_temp	service_role	client
+apply_forum_thread_rules		trigger	invoker	public, pg_temp	service_role	trigger
 apply_group_voice_state	p_server_id uuid, p_user_id uuid, p_muted boolean, p_deafened boolean	boolean	definer	public, pg_temp	service_role	client
 apply_instance_federation_switches		void	definer	public, pg_temp	service_role	unreferenced
 apply_notification_override	p_user_id uuid, p_server_id uuid, p_channel_id uuid, p_category_id uuid, p_changes jsonb	void	invoker	public, pg_temp	service_role	unreferenced
@@ -313,6 +314,7 @@ channel_messages_encrypted	p_channel_id uuid	boolean	definer	public, extensions,
 channel_mute_active	p_user_id uuid, p_channel_id uuid	boolean	invoker	public, pg_temp	service_role	unreferenced
 channel_name_normalized	p_name text, p_type integer	text	invoker	public, pg_temp	authenticated+service_role	unreferenced
 channel_permissions_synced	p_channel_id uuid	boolean	invoker	public, pg_temp	authenticated+service_role	client
+channel_send_permission	p_thread_id uuid, p_user_id uuid	text	definer	public, pg_temp	authenticated+service_role	client
 channel_viewer_ids	p_channel_id uuid	SETOF uuid	definer	public, pg_temp	service_role	unreferenced
 channel_voice_encrypted	p_channel_id uuid	boolean	definer	public, pg_temp	service_role	client
 channel_webhook_json	p_id uuid	jsonb	invoker	public, pg_temp	service_role	unreferenced
@@ -375,6 +377,7 @@ create_federated_emoji	p_name text, p_url text, p_created_by uuid, p_domain text
 create_federated_profile	p_username text, p_display_name text, p_domain text, p_avatar_url text, p_banner_url text, p_federated_id text, p_bio text, p_inbox_url text, p_outbox_url text, p_followers_url text, p_following_url text, p_public_key text, p_shared_inbox_url text	uuid	definer	public, extensions, pg_temp	service_role	unreferenced
 create_federated_report	p_ap_id text, p_actor text, p_source_domain text, p_reported_user_id uuid, p_post_ids uuid[], p_comment text, p_object_uris text[]	jsonb	definer	public, pg_temp	service_role	client
 create_federated_server_report	p_ap_id text, p_actor text, p_source_domain text, p_server_id uuid, p_message_id uuid, p_comment text, p_reason text, p_object_uris text[]	jsonb	definer	public, pg_temp	service_role	client
+create_forum_post	p_channel_id uuid, p_title text, p_tag_ids uuid[], p_message jsonb	jsonb	invoker	public, pg_temp	authenticated+service_role	client
 create_group_conversation	p_creator_user_id uuid, p_participant_ids uuid[], p_conversation_name text, p_is_private boolean	uuid	definer	public, extensions, pg_temp	anon+authenticated+service_role	client
 create_instance_emoji	p_name text, p_path text, p_url text	emojis	definer	public, pg_temp	authenticated+service_role	client
 create_message_poll	p_channel_id uuid, p_conversation_id uuid, p_question text, p_options text[], p_allow_multiple boolean, p_duration_hours integer, p_reply_to uuid	jsonb	invoker	public, pg_temp	authenticated+service_role	client
@@ -595,6 +598,11 @@ finish_following_import_item	p_item_id bigint, p_target_profile_id uuid, p_failu
 fold_heart_reaction		trigger	invoker	public, pg_temp	anon+authenticated+service_role	trigger
 follow_initial_status	p_follower uuid, p_following uuid	text	definer	public, pg_temp	service_role	unreferenced
 following_import_budget	p_profile uuid, OUT remaining integer, OUT retry_after integer	record	invoker	public, pg_temp	service_role	unreferenced
+forum_changed	p_channel_id uuid	void	definer	public, pg_temp	service_role	unreferenced
+forum_manager_server	p_channel_id uuid	uuid	definer	public, pg_temp	service_role	unreferenced
+forum_post_open	p_channel_id uuid, p_title text, p_tag_ids uuid[]	uuid	definer	public, pg_temp	authenticated+service_role	unreferenced
+forum_post_tags_checked	p_channel_id uuid, p_caller uuid, p_server_id uuid, p_tag_ids uuid[], p_old uuid[]	uuid[]	definer	public, pg_temp	service_role	unreferenced
+forum_tag_deleted		trigger	definer	public, pg_temp	service_role	trigger
 fulfill_megolm_key_request	p_request_id uuid, p_encrypted_key text, p_key_scope text	boolean	definer	public, pg_temp	authenticated+service_role	client
 generate_discord_bridge_pairing_code		text	invoker	public, pg_temp	anon+authenticated+service_role	unreferenced
 generate_livekit_token	room_name text, room_type text	jsonb	definer	public, extensions, pg_temp	service_role	unreferenced
@@ -726,6 +734,7 @@ guard_copy_emoji_write		trigger	invoker	public, pg_temp	service_role	trigger
 guard_dm_block		trigger	definer	public, pg_temp	service_role	trigger
 guard_emoji_object_delete		trigger	definer	public, pg_temp	service_role	trigger
 guard_follow_client_write		trigger	definer	public, pg_temp	service_role	trigger
+guard_forum_channel_type		trigger	invoker	public, pg_temp	anon+authenticated+service_role	trigger
 guard_instance_config_operator_keys		trigger	invoker	public, pg_temp	service_role	trigger
 guard_integration_bot_client_write		trigger	invoker	public, pg_temp	service_role	trigger
 guard_integration_install_client_write		trigger	invoker	public, pg_temp	service_role	trigger
@@ -837,6 +846,7 @@ kick_server_member	p_server_id uuid, p_user_id uuid, p_reason text, p_delete_mes
 leave_dm_call	p_conversation_id uuid	boolean	definer	public, pg_temp	authenticated+service_role	client
 leave_thread	p_thread_id uuid	void	definer	public, pg_temp	authenticated+service_role	client
 list_channel_webhooks	p_channel_id uuid	jsonb	definer	public, pg_temp	authenticated+service_role	client
+list_forum_posts	p_channel_id uuid, p_sort text, p_tag_ids uuid[], p_query text, p_archived boolean, p_limit integer, p_before_at timestamp with time zone, p_before_id uuid	TABLE(id uuid, channel_id uuid, name text, created_by uuid, created_at timestamp with time zone, archived boolean, locked boolean, pinned boolean, applied_tags uuid[], message_count integer, member_count integer, last_message_at timestamp with time zone, sort_at timestamp with time zone, is_member boolean, starter jsonb, reaction_count integer, reacted boolean)	invoker	public, pg_temp	authenticated+service_role	client
 list_my_sessions		TABLE(id uuid, created_at timestamp with time zone, last_active_at timestamp with time zone, user_agent text, ip text, aal text, is_current boolean, push_transports text[])	definer	pg_catalog, public, pg_temp	authenticated+service_role	client
 list_outgoing_webhook_deliveries	p_webhook_id uuid, p_limit integer	jsonb	definer	public, pg_temp	authenticated+service_role	client
 list_outgoing_webhooks	p_bot_id uuid, p_server_id uuid	jsonb	definer	public, pg_temp	authenticated+service_role	client
@@ -1042,6 +1052,7 @@ refresh_admin_instance_stats	p_exact_limit bigint	boolean	definer	public, pg_tem
 refuse_banned_membership		trigger	definer	public, pg_temp	service_role	trigger
 refuse_client_bridge_platform		trigger	invoker	public, pg_temp	service_role	trigger
 refuse_client_system_parts		trigger	definer	public, pg_temp	service_role	trigger
+refuse_forum_top_level_message		trigger	invoker	public, pg_temp	service_role	trigger
 refuse_instance_kept_out_membership		trigger	definer	public, pg_temp	service_role	trigger
 refuse_integration_bot_tokens		trigger	definer	public, pg_temp	service_role	trigger
 refuse_join_of_suspended_server		trigger	definer	public, pg_temp	service_role	trigger
@@ -1102,6 +1113,7 @@ sanitize_profile_text		trigger	invoker	public, extensions, pg_temp	anon+authenti
 sanitize_report_text		trigger	invoker	public, extensions, pg_temp	anon+authenticated+service_role	trigger
 sanitize_server_text		trigger	invoker	public, extensions, pg_temp	anon+authenticated+service_role	trigger
 sanitize_user_list_text		trigger	invoker	public, extensions, pg_temp	anon+authenticated+service_role	trigger
+save_forum_tags	p_channel_id uuid, p_tags jsonb	SETOF forum_tags	definer	public, pg_temp	authenticated+service_role	client
 save_recovery_codes	p_user_id uuid, p_codes text[]	void	definer	pg_catalog, public, pg_temp	authenticated+service_role	unreferenced
 search_cjk_grams	p_text text	tsvector	invoker	pg_catalog, pg_temp	service_role	unreferenced
 search_document	p_text text	tsvector	invoker	pg_catalog, pg_temp	service_role	unreferenced
@@ -1114,6 +1126,7 @@ search_tsquery	p_query text	tsquery	invoker	pg_catalog, pg_temp	service_role	unr
 search_typo_distance	p_words text[], p_fold text	integer	invoker	pg_catalog, pg_temp	service_role	unreferenced
 seed_channel_encryption_on_insert		trigger	definer	public, extensions, pg_temp	service_role	trigger
 seed_channel_encryption_settings	p_channel_ids uuid[]	void	definer	public, extensions, pg_temp	service_role	unreferenced
+seed_forum_settings		trigger	definer	public, pg_temp	service_role	trigger
 self_assign_refusal	p_role_id uuid	text	definer	public, pg_temp	service_role	unreferenced
 send_notification	p_notification_type character varying, to_user_ids uuid[], notification_data jsonb, p_server_id uuid, p_channel_id uuid, p_conversation_id uuid, p_from_user_id uuid, p_priority character varying	uuid[]	definer	public, pg_temp	service_role	unreferenced
 send_notification_to_user	p_notification_type character varying, p_to_user_id uuid, p_notification_data jsonb, p_server_id uuid, p_channel_id uuid, p_conversation_id uuid, p_from_user_id uuid, p_priority character varying	uuid	definer	public, extensions, pg_temp	service_role	client
@@ -1175,6 +1188,8 @@ set_conversation_hidden	p_conversation_id uuid, p_hidden boolean	void	definer	pu
 set_custom_status	p_user_id uuid, p_type text, p_text text, p_emoji text, p_emoji_url text, p_details text, p_state text, p_duration_minutes integer	jsonb	definer	public, pg_temp	anon+authenticated+service_role	client
 set_domain_moderation	p_domain text, p_policy text, p_reason text	void	definer	public, pg_temp	authenticated+service_role	client
 set_domain_reject_reports	p_domain text, p_reject boolean	void	definer	public, pg_temp	authenticated+service_role	client
+set_forum_post_pinned	p_thread_id uuid, p_pinned boolean	boolean	definer	public, pg_temp	authenticated+service_role	client
+set_forum_post_tags	p_thread_id uuid, p_tag_ids uuid[]	uuid[]	definer	public, pg_temp	authenticated+service_role	client
 set_instance_config	p_key text, p_value jsonb, p_user_id uuid, p_description text	boolean	definer	public, pg_temp	authenticated+service_role	client
 set_kofi_webhook_token	p_token text	void	definer	public, pg_temp	authenticated+service_role	client
 set_matrix_bridge_sender_mode	p_bot_id uuid, p_channel_id uuid, p_sender_mode text	jsonb	definer	public, pg_temp	authenticated	client
@@ -1315,6 +1330,7 @@ update_endpoint_health	p_endpoint_url text, p_domain text, p_success boolean, p_
 update_federation_health	p_instance_domain text, p_success boolean, p_latency_ms numeric, p_error text	void	definer	public, pg_temp	service_role	client
 update_federation_settings	p_user_id uuid, p_federation_enabled boolean, p_inbound_enabled boolean, p_outbound_enabled boolean, p_auto_accept_follows boolean, p_switches boolean	boolean	definer	public, pg_temp	authenticated+service_role	client
 update_follow_counts		trigger	definer	public, pg_temp	anon+authenticated+service_role	trigger
+update_forum_settings	p_channel_id uuid, p_default_sort text, p_default_layout text, p_require_tag boolean, p_default_reaction_emoji text, p_default_reaction_emoji_id uuid	forum_settings	definer	public, pg_temp	authenticated+service_role	client
 update_group_icon	conversation_uuid uuid, user_profile_id uuid, icon_path text	jsonb	definer	public, extensions, pg_temp	authenticated+service_role	client
 update_group_name	conversation_uuid uuid, user_profile_id uuid, new_name text	jsonb	definer	public, extensions, pg_temp	authenticated+service_role	client
 update_hashtag_trending_scores		integer	definer	public, extensions, pg_temp	anon+authenticated+service_role	client

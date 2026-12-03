@@ -146,14 +146,14 @@ The thread panel's **Thread options** menu, and the right-click menu of a thread
 
 ### Manage a thread
 
-Members with the **Manage Channels** permission also see:
+The thread's author and members with the **Manage Threads** permission see:
 
-| Item | What it does |
-|---|---|
-| **Edit thread** | Rename the thread (up to 100 characters), lock it or archive it. |
-| **Close thread**, **Reopen thread** | Closing archives the thread: it leaves the sidebar but can still be read. |
-| **Lock thread**, **Unlock thread** | Locking prevents new messages. |
-| **Delete thread** | Deletes the thread and its replies. |
+| Item | Who | What it does |
+|---|---|---|
+| **Edit thread** | Author while unlocked, Manage Threads | Rename the thread (up to 100 characters). |
+| **Close thread**, **Reopen thread** | Author while unlocked, Manage Threads | Closing archives the thread: it leaves the sidebar but can still be read. A new reply reopens it. |
+| **Lock thread**, **Unlock thread** | Manage Threads | Locking closes the thread, and only members with Manage Threads can reply in it, rename it or reopen it. |
+| **Delete thread** | Author, Manage Threads | Deletes the thread and its replies. |
 
 ## Polls
 

@@ -45,6 +45,7 @@ export enum Permission {
   MOVE_MEMBERS = 'MOVE_MEMBERS',
   USE_SOUNDBOARD = 'USE_SOUNDBOARD',
   USE_EXTERNAL_SOUNDS = 'USE_EXTERNAL_SOUNDS',
+  MANAGE_THREADS = 'MANAGE_THREADS',
 }
 
 // Permission categories for UI grouping
@@ -77,6 +78,7 @@ export const PERMISSION_CATEGORIES = {
       Permission.SEND_MESSAGES_IN_THREADS,
       Permission.CREATE_PUBLIC_THREADS,
       Permission.CREATE_PRIVATE_THREADS,
+      Permission.MANAGE_THREADS,
       Permission.EMBED_LINKS,
       Permission.ATTACH_FILES,
       Permission.ADD_REACTIONS,
@@ -149,6 +151,9 @@ export const PERMISSION_BITS: Record<Permission, number> = {
   [Permission.MOVE_MEMBERS]: 29,
   [Permission.USE_SOUNDBOARD]: 30,
   [Permission.USE_EXTERNAL_SOUNDS]: 31,
+
+  // Thread moderation (bit 32)
+  [Permission.MANAGE_THREADS]: 32,
 }
 
 /**
@@ -215,6 +220,7 @@ export const PERMISSION_DESCRIPTIONS: Record<Permission, string> = {
   [Permission.MOVE_MEMBERS]: 'Allows members to move members ranked below them between voice channels, and to disconnect them.',
   [Permission.USE_SOUNDBOARD]: 'Allows members to play soundboard sounds in voice channels.',
   [Permission.USE_EXTERNAL_SOUNDS]: 'Allows members to play sounds from other servers they belong to.',
+  [Permission.MANAGE_THREADS]: 'Allows members to lock, pin, close and delete threads and forum posts, and apply moderated forum tags.',
 }
 
 // Role Types

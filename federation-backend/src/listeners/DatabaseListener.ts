@@ -21,6 +21,7 @@ import { getFullServerBannerUrl, getFullServerIconUrl } from '../utils/urlUtils.
 import { getCategoryRecipientGroups, getChannelRecipientGroups, getRemoteMemberGroups } from '../utils/federationUtils.js';
 import { HARMONY_CONTEXT } from '../activitypub/harmonyContext.js';
 import { categoryFlagProperties, channelFlagProperties } from '../activitypub/channelFlags.js';
+import { FORUM_CHANNEL_TYPE, forumProperties } from '../activitypub/forumFederation.js';
 import { channelPosition, HARMONY_CROSS_SERVER_EMOJIS, HARMONY_EMOJIS, HARMONY_ROLES } from '../activitypub/copyMirror.js';
 import { loadApEmojis, loadApRoles, loadApWelcome } from '../activitypub/GroupService.js';
 import { HARMONY_WELCOME } from '../activitypub/groupWelcome.js';
@@ -713,7 +714,11 @@ async function channelChangeRecipients(channel: any): Promise<any[]> {
 /** harmony:encryption and harmony:private of a channel, or of a category (type 2). */
 async function channelChangeFlags(channel: any): Promise<Record<string, unknown>> {
   const read = channel.type === 2 ? categoryFlagProperties : channelFlagProperties;
-  return (await read(getSupabaseClient(), [channel.id])).get(channel.id) ?? {};
+  const flags = (await read(getSupabaseClient(), [channel.id])).get(channel.id) ?? {};
+  if (Number(channel.type) !== FORUM_CHANNEL_TYPE) return flags;
+  const serverUrl = `https://${config.INSTANCE_DOMAIN}/servers/${channel.server_id}`;
+  const forum = (await forumProperties(getSupabaseClient(), [channel.id], serverUrl)).get(channel.id) ?? {};
+  return { ...flags, ...forum };
 }
 
 /**

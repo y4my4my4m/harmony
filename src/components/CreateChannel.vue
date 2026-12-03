@@ -76,6 +76,31 @@
               </svg>
             </span>
           </label>
+
+          <label class="channel-type-option" :class="{ active: channelType === FORUM_CHANNEL_TYPE }">
+            <input
+              v-model="channelType"
+              type="radio"
+              class="channel-type-radio sr-only"
+              :name="typeGroupName"
+              :value="FORUM_CHANNEL_TYPE"
+              :aria-labelledby="`${typeGroupName}-forum`"
+              :aria-describedby="`${typeGroupName}-forum-desc`"
+              data-testid="channel-type-forum"
+            />
+            <span class="option-icon forum-channel" aria-hidden="true">
+              <Icon name="forum" :size="24" />
+            </span>
+            <span class="option-content">
+              <span :id="`${typeGroupName}-forum`" class="option-title">{{ $t('channel.forum') }}</span>
+              <span :id="`${typeGroupName}-forum-desc`" class="option-description">{{ $t('channel.forumDesc') }}</span>
+            </span>
+            <span v-if="channelType === FORUM_CHANNEL_TYPE" class="option-check" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="currentColor">
+                <path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/>
+              </svg>
+            </span>
+          </label>
         </div>
       </fieldset>
       
@@ -169,7 +194,7 @@
         </button>
         <div v-show="moreOpen" :id="`${optionsId}-more`" class="more-options-body">
           <div class="option-field">
-            <label :for="`${optionsId}-description`" class="section-label">{{ $t('channel.edit.description') }}</label>
+            <label :for="`${optionsId}-description`" class="section-label">{{ channelType === FORUM_CHANNEL_TYPE ? $t('forum.guidelines.label') : $t('channel.edit.description') }}</label>
             <textarea
               :id="`${optionsId}-description`"
               v-model="description"
@@ -179,7 +204,7 @@
               rows="2"
             />
           </div>
-          <div v-if="channelType === 0" class="option-field">
+          <div v-if="channelType === 0 || channelType === FORUM_CHANNEL_TYPE" class="option-field">
             <label :for="`${optionsId}-slowmode`" class="section-label">{{ $t('channel.edit.slowmode') }}</label>
             <div class="slowmode-control">
               <input
@@ -257,6 +282,7 @@ import {
 import { NAME_MAX_LENGTH, finalizeChannelNameFor, formatChannelNameFor, nameLength, namesKeepSpaces } from '@/utils/channelName'
 import { SLOWMODE_STEPS, formatSlowmode } from '@/utils/slowmode'
 import { hasCapability } from '@/services/instanceCapabilities'
+import { FORUM_CHANNEL_TYPE } from '@/utils/forumChannel'
 import type { HistoryVisibility } from '@/utils/channelEncryption'
 import { uid } from '@/utils/a11y/focus'
 
@@ -509,7 +535,7 @@ const createChannel = async () => {
     if (createOptions.value) {
       Object.assign(args, {
         p_description: description.value.trim() || null,
-        p_slowmode_seconds: channelType.value === 0 && slowmodeSeconds.value > 0 ? slowmodeSeconds.value : null,
+        p_slowmode_seconds: channelType.value !== 1 && slowmodeSeconds.value > 0 ? slowmodeSeconds.value : null,
         p_messages_encrypted: encryption.messagesEncrypted ?? null,
         p_voice_encrypted: encryption.voiceEncrypted ?? null,
         p_history_visibility: encryption.historyVisibility ?? null,

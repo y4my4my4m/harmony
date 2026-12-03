@@ -1197,6 +1197,10 @@
           "label": "Send Messages in Threads",
           "description": "Reply in threads"
         },
+        "MANAGE_THREADS": {
+          "label": "Manage Threads",
+          "description": "Lock, pin, close and delete threads and forum posts, and apply moderated tags"
+        },
         "CONNECT": {
           "label": "Connect",
           "description": "Join voice channels"
@@ -1310,6 +1314,8 @@
     "voice": "Voice",
     "textDesc": "Send messages, images, GIFs, emoji, opinions, and puns",
     "voiceDesc": "Hang out together with voice, video, and screen share",
+    "forum": "Forum",
+    "forumDesc": "Posts with a title and tags, each with its own replies",
     "willBeAddedToCategory": "Will be added to category",
     "createButton": "Create channel",
     "delete": "Delete channel",
@@ -1360,6 +1366,7 @@
       },
       "textChannel": "Text channel",
       "voiceChannel": "Voice channel",
+      "forumChannel": "Forum channel",
       "typeHint": "Channel type cannot be changed after creation",
       "noRoles": "No roles",
       "loadingRoles": "Loading roles...",
@@ -1444,6 +1451,10 @@
         "SEND_MESSAGES_IN_THREADS": {
           "label": "Send in Threads",
           "description": "Post messages inside threads."
+        },
+        "MANAGE_THREADS": {
+          "label": "Manage Threads",
+          "description": "Lock, pin, close and delete threads and posts here, and apply moderated tags."
         },
         "CONNECT": {
           "label": "Connect",
@@ -1655,6 +1666,7 @@
       "slowmodeOn": "Slowmode is on: one message every {seconds}s",
       "checkingPermissions": "Checking permissions...",
       "noPermissionThread": "You do not have permission to send messages in this thread.",
+      "threadLocked": "This thread is locked. Only members who can manage threads reply.",
       "noPermissionChannel": "You do not have permission to send messages in this channel.",
       "tooLongCount": "Message too long ({count} / {max})",
       "tooLongToast": "Message too long ({count} / {max}). Trim it and try again.",
@@ -8762,7 +8774,8 @@
       "thread": "thread",
       "dropHere": "Drop channels here",
       "moved": "{name} moved to position {position} of {total}",
-      "moveFailed": "Couldn't move {name}"
+      "moveFailed": "Couldn't move {name}",
+      "forum": "forum channel"
     },
     "menu": {
       "editChannel": "Edit channel",
@@ -11500,6 +11513,108 @@
       "apReaction": "Reacted to your post",
       "apFavorite": "Favorited your post",
       "apReblog": "Reblogged your post"
+    }
+  },
+  "forum": {
+    "newPost": {
+      "button": "New post",
+      "heading": "New post",
+      "titleLabel": "Post title",
+      "titlePlaceholder": "Title",
+      "messageLabel": "Message",
+      "submit": "Post",
+      "posting": "Posting…",
+      "failed": "Could not create the post.",
+      "titleRequired": "Give the post a title.",
+      "messageRequired": "Write a message or add a file."
+    },
+    "search": {
+      "placeholder": "Search or start a post…",
+      "label": "Search posts"
+    },
+    "sort": {
+      "label": "Sort posts",
+      "activity": "Recently active",
+      "creation": "Date posted"
+    },
+    "layout": {
+      "label": "Layout",
+      "list": "List",
+      "gallery": "Gallery"
+    },
+    "tags": {
+      "pick": "Tags",
+      "required": "Required",
+      "pickHint": "{count} of {max} selected",
+      "moderated": "Moderated",
+      "filterLabel": "Filter posts by tag",
+      "clear": "Clear"
+    },
+    "guidelines": {
+      "title": "Post guidelines",
+      "label": "Post guidelines"
+    },
+    "list": {
+      "label": "Posts",
+      "loading": "Loading posts…",
+      "failed": "Could not load the posts.",
+      "more": "Show more",
+      "emptyTitle": "No posts yet",
+      "empty": "Start the first post.",
+      "noMatchTitle": "No posts match",
+      "noMatch": "Try other words or tags."
+    },
+    "closed": {
+      "title": "Closed posts",
+      "empty": "No closed posts."
+    },
+    "post": {
+      "pinned": "Pinned",
+      "locked": "Locked",
+      "closed": "Closed",
+      "starterDeleted": "Original message was deleted",
+      "starterEncrypted": "Encrypted message",
+      "replies": "{count} reply | {count} replies",
+      "reactLabel": "React with the forum’s reaction, {count} so far",
+      "editTags": "Edit tags",
+      "pin": "Pin post",
+      "unpin": "Unpin post",
+      "tagsFailed": "Could not save the tags.",
+      "pinFailed": "Could not pin the post."
+    },
+    "errors": {
+      "FORUM_TAG_LIMIT": "A post has at most 5 tags.",
+      "FORUM_TAG_UNKNOWN": "A tag is no longer part of this forum.",
+      "FORUM_TAG_MODERATED": "Only members who can manage threads apply or remove this tag.",
+      "FORUM_TAG_REQUIRED": "This forum requires a tag.",
+      "FORUM_TAGS_LIMIT": "A forum has at most 20 tags.",
+      "FORUM_TAG_NAME": "Every tag needs a name of 1 to 20 characters.",
+      "FORUM_TAG_DUPLICATE": "Two tags have the same name.",
+      "FORUM_EMOJI_UNKNOWN": "Pick an emoji of this server."
+    },
+    "settings": {
+      "tab": "Forum",
+      "tagsTitle": "Tags",
+      "tagsHint": "Members pick tags for their posts and filter by them. Up to {max}.",
+      "tagEmoji": "Emoji of {name}",
+      "tagUnnamed": "new tag",
+      "tagName": "Tag name",
+      "tagNamePlaceholder": "Tag name",
+      "moveUp": "Move up",
+      "moveDown": "Move down",
+      "clearEmoji": "Remove emoji",
+      "removeTag": "Delete tag",
+      "addTag": "Add tag",
+      "requireTag": "Require a tag on new posts",
+      "reactionTitle": "Default reaction",
+      "reactionHint": "Shown on every post: one click reacts to its first message.",
+      "reactionPick": "Choose the default reaction",
+      "reactionNone": "No default reaction",
+      "sortTitle": "Default sort order",
+      "layoutTitle": "Default layout",
+      "save": "Save forum settings",
+      "saved": "Forum settings saved",
+      "failed": "Could not save the forum settings."
     }
   }
 }

@@ -1920,6 +1920,11 @@ export const useServerChannelStore = defineStore('serverChannel', {
             case 'thread:delete':
               void useThreadsStore().applyBroadcast(data);
               break;
+            case 'forum:update': {
+              const { useForumStore } = await import('@/stores/useForum');
+              useForumStore().applyBroadcast(data);
+              break;
+            }
             case 'settings:insert':
             case 'settings:update':
               window.dispatchEvent(new CustomEvent('server-structure:settings-change', { detail: data }));

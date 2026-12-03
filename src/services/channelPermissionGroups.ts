@@ -1,4 +1,5 @@
 import { Permission } from '@/services/RoleService'
+import { FORUM_CHANNEL_TYPE } from '@/utils/forumChannel'
 
 // Permissions are grouped Discord-style rather than as one flat toggle list.
 // Only permissions the server resolves per channel are offered. Server-scoped
@@ -45,6 +46,7 @@ const SHARED_GROUPS: PermissionGroup[] = [
     permissions: [
       { key: Permission.CREATE_PUBLIC_THREADS },
       { key: Permission.SEND_MESSAGES_IN_THREADS },
+      { key: Permission.MANAGE_THREADS },
     ],
   },
 ]
@@ -71,9 +73,15 @@ const VOICE_CHANNEL_GROUPS: PermissionGroup[] = [
   VOICE_GROUP,
 ]
 
-/** The groups a channel of `type` (0 text, 1 voice) offers. */
+// A forum takes no webhook (assert_webhook_channel).
+const FORUM_CHANNEL_GROUPS: PermissionGroup[] =
+  SHARED_GROUPS.map(g => ({ ...g, permissions: g.permissions.filter(p => !TEXT_ONLY.has(p.key)) }))
+
+/** The groups a channel of `type` (0 text, 1 voice, 15 forum) offers. */
 export function channelPermissionGroups(type: number | undefined): PermissionGroup[] {
-  return type === 1 ? VOICE_CHANNEL_GROUPS : SHARED_GROUPS
+  if (type === 1) return VOICE_CHANNEL_GROUPS
+  if (type === FORUM_CHANNEL_TYPE) return FORUM_CHANNEL_GROUPS
+  return SHARED_GROUPS
 }
 
 /** A category holds text and voice channels: every group, as Discord's category settings. */

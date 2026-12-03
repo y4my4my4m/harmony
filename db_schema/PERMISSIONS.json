@@ -418,7 +418,8 @@
       "scope": "channel",
       "sql": [
         "policy:messages:messages_insert_member",
-        "function:automod_check_message"
+        "function:automod_check_message",
+        "function:channel_send_permission"
       ],
       "backend": [
         "federation-backend/src/activitypub/channelWriteAuthz.ts",
@@ -445,7 +446,8 @@
       "scope": "channel",
       "sql": [
         "policy:messages:messages_insert_member",
-        "function:automod_check_message"
+        "function:automod_check_message",
+        "function:channel_send_permission"
       ],
       "backend": [
         "federation-backend/src/activitypub/channelWriteAuthz.ts",
@@ -892,6 +894,32 @@
       ],
       "unit": [
         "src/stores/__tests__/soundboard.test.ts"
+      ]
+    },
+    "MANAGE_THREADS": {
+      "scope": "channel",
+      "sql": [
+        "function:guard_thread_client_write",
+        "function:channel_send_permission",
+        "function:forum_post_tags_checked",
+        "function:set_forum_post_tags",
+        "function:set_forum_post_pinned"
+      ],
+      "backend": [],
+      "client": [
+        "src/composables/useThreadModeration.ts",
+        "src/composables/useChannelMessagePermissions.ts",
+        "src/components/MessageInput.vue"
+      ],
+      "pgtap": [
+        "db_schema/tests/417_forum_channels.sql",
+        "db_schema/tests/40_rls_convergence_and_channel_view.sql"
+      ],
+      "e2e": [
+        "e2e/specs/forum-channels.spec.ts"
+      ],
+      "unit": [
+        "src/composables/__tests__/useThreadModeration.test.ts"
       ]
     }
   }

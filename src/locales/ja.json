@@ -1197,6 +1197,10 @@
           "label": "スレッドでメッセージを送信",
           "description": "スレッドで返信します"
         },
+        "MANAGE_THREADS": {
+          "label": "スレッドの管理",
+          "description": "スレッドとフォーラム投稿のロック、ピン留め、クローズ、削除、モデレート用タグの付与"
+        },
         "CONNECT": {
           "label": "接続",
           "description": "ボイスチャンネルに参加します"
@@ -1310,6 +1314,8 @@
     "voice": "ボイス",
     "textDesc": "メッセージ、画像、GIF、絵文字、意見、ジョークを送信",
     "voiceDesc": "音声、ビデオ、画面共有で一緒に集まる",
+    "forum": "フォーラム",
+    "forumDesc": "タイトルとタグ付きの投稿。投稿ごとに返信できます",
     "willBeAddedToCategory": "カテゴリに追加されます",
     "createButton": "チャンネルを作成",
     "delete": "チャンネルを削除",
@@ -1360,6 +1366,7 @@
       },
       "textChannel": "テキストチャンネル",
       "voiceChannel": "ボイスチャンネル",
+      "forumChannel": "フォーラムチャンネル",
       "typeHint": "チャンネルの種類は作成後に変更できません",
       "noRoles": "ロールがありません",
       "loadingRoles": "ロールを読み込み中…",
@@ -1444,6 +1451,10 @@
         "SEND_MESSAGES_IN_THREADS": {
           "label": "スレッドで送信",
           "description": "スレッド内にメッセージを投稿します。"
+        },
+        "MANAGE_THREADS": {
+          "label": "スレッドの管理",
+          "description": "ここでスレッドと投稿のロック、ピン留め、クローズ、削除、モデレート用タグの付与ができます。"
         },
         "CONNECT": {
           "label": "接続",
@@ -1606,6 +1617,7 @@
       "slowmodeOn": "低速モード中: {seconds}秒ごとに1件",
       "checkingPermissions": "権限を確認中...",
       "noPermissionThread": "このスレッドでメッセージを送信する権限がありません。",
+      "threadLocked": "このスレッドはロックされています。スレッドを管理できるメンバーのみ返信できます。",
       "noPermissionChannel": "このチャンネルでメッセージを送信する権限がありません。",
       "tooLongCount": "メッセージが長すぎます ({count} / {max})",
       "tooLongToast": "メッセージが長すぎます ({count} / {max})。短くしてもう一度お試しください。",
@@ -8762,7 +8774,8 @@
       "thread": "スレッド",
       "dropHere": "ここにチャンネルをドロップ",
       "moved": "{name} を {total} 件中 {position} 番目に移動しました",
-      "moveFailed": "{name} を移動できませんでした"
+      "moveFailed": "{name} を移動できませんでした",
+      "forum": "フォーラムチャンネル"
     },
     "menu": {
       "editChannel": "チャンネルを編集",
@@ -11500,6 +11513,108 @@
       "apReaction": "あなたの投稿にリアクションしました",
       "apFavorite": "あなたの投稿をお気に入りに追加しました",
       "apReblog": "あなたの投稿をブーストしました"
+    }
+  },
+  "forum": {
+    "newPost": {
+      "button": "新規投稿",
+      "heading": "新規投稿",
+      "titleLabel": "投稿タイトル",
+      "titlePlaceholder": "タイトル",
+      "messageLabel": "メッセージ",
+      "submit": "投稿",
+      "posting": "投稿中…",
+      "failed": "投稿を作成できませんでした。",
+      "titleRequired": "投稿にタイトルを付けてください。",
+      "messageRequired": "メッセージを書くか、ファイルを追加してください。"
+    },
+    "search": {
+      "placeholder": "検索、または投稿を作成…",
+      "label": "投稿を検索"
+    },
+    "sort": {
+      "label": "投稿の並べ替え",
+      "activity": "最近のアクティビティ",
+      "creation": "投稿日"
+    },
+    "layout": {
+      "label": "レイアウト",
+      "list": "リスト",
+      "gallery": "ギャラリー"
+    },
+    "tags": {
+      "pick": "タグ",
+      "required": "必須",
+      "pickHint": "{max} 個中 {count} 個を選択",
+      "moderated": "モデレート",
+      "filterLabel": "タグで投稿を絞り込む",
+      "clear": "クリア"
+    },
+    "guidelines": {
+      "title": "投稿ガイドライン",
+      "label": "投稿ガイドライン"
+    },
+    "list": {
+      "label": "投稿",
+      "loading": "投稿を読み込み中…",
+      "failed": "投稿を読み込めませんでした。",
+      "more": "もっと見る",
+      "emptyTitle": "まだ投稿はありません",
+      "empty": "最初の投稿を作成しましょう。",
+      "noMatchTitle": "一致する投稿はありません",
+      "noMatch": "別の言葉やタグを試してください。"
+    },
+    "closed": {
+      "title": "クローズした投稿",
+      "empty": "クローズした投稿はありません。"
+    },
+    "post": {
+      "pinned": "ピン留め",
+      "locked": "ロック中",
+      "closed": "クローズ",
+      "starterDeleted": "元のメッセージは削除されました",
+      "starterEncrypted": "暗号化されたメッセージ",
+      "replies": "返信 {count} 件",
+      "reactLabel": "フォーラムのリアクションで反応(現在 {count})",
+      "editTags": "タグを編集",
+      "pin": "投稿をピン留め",
+      "unpin": "投稿のピン留めを外す",
+      "tagsFailed": "タグを保存できませんでした。",
+      "pinFailed": "投稿をピン留めできませんでした。"
+    },
+    "errors": {
+      "FORUM_TAG_LIMIT": "投稿に付けられるタグは 5 個までです。",
+      "FORUM_TAG_UNKNOWN": "このフォーラムにないタグが含まれています。",
+      "FORUM_TAG_MODERATED": "このタグはスレッドを管理できるメンバーのみ付け外しできます。",
+      "FORUM_TAG_REQUIRED": "このフォーラムではタグが必須です。",
+      "FORUM_TAGS_LIMIT": "フォーラムのタグは 20 個までです。",
+      "FORUM_TAG_NAME": "タグ名は 1〜20 文字で入力してください。",
+      "FORUM_TAG_DUPLICATE": "同じ名前のタグが 2 つあります。",
+      "FORUM_EMOJI_UNKNOWN": "このサーバーの絵文字を選んでください。"
+    },
+    "settings": {
+      "tab": "フォーラム",
+      "tagsTitle": "タグ",
+      "tagsHint": "メンバーは投稿にタグを付け、タグで絞り込めます。最大 {max} 個。",
+      "tagEmoji": "{name} の絵文字",
+      "tagUnnamed": "新しいタグ",
+      "tagName": "タグ名",
+      "tagNamePlaceholder": "タグ名",
+      "moveUp": "上へ移動",
+      "moveDown": "下へ移動",
+      "clearEmoji": "絵文字を外す",
+      "removeTag": "タグを削除",
+      "addTag": "タグを追加",
+      "requireTag": "新しい投稿にタグを必須にする",
+      "reactionTitle": "デフォルトのリアクション",
+      "reactionHint": "すべての投稿に表示され、クリックで最初のメッセージにリアクションします。",
+      "reactionPick": "デフォルトのリアクションを選ぶ",
+      "reactionNone": "デフォルトのリアクションなし",
+      "sortTitle": "デフォルトの並び順",
+      "layoutTitle": "デフォルトのレイアウト",
+      "save": "フォーラム設定を保存",
+      "saved": "フォーラム設定を保存しました",
+      "failed": "フォーラム設定を保存できませんでした。"
     }
   }
 }

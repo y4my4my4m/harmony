@@ -248,7 +248,7 @@
           />
           <label v-for="channel in accessChannels" :key="channel.id" class="permission-row channel-row">
             <input v-model="selectedChannelIds" type="checkbox" :value="channel.id" />
-            <Icon :name="Number(channel.type) === 1 ? 'volume' : 'hash'" :size="14" class="channel-icon" />
+            <ChannelTypeIcon :type="channel.type" :size="14" class="channel-icon" />
             <span class="channel-name">{{ channel.name }}</span>
             <span v-if="!channel.everyone_can_view" class="permission-required-badge hidden-badge">
               <Icon name="lock" :size="10" />
@@ -300,6 +300,7 @@ import BaseModal from '@/components/common/BaseModal.vue'
 import BotAvatar from '@/components/common/BotAvatar.vue'
 import DisplayName from '@/components/DisplayName.vue'
 import Icon from '@/components/common/Icon.vue'
+import ChannelTypeIcon from '@/components/common/ChannelTypeIcon.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import { useConfirmDialog } from '@/composables/useConfirmDialog'

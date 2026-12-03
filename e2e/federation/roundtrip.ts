@@ -75,6 +75,9 @@
 // emojis (cases/copyEmojis.ts).
 // A channel's encryption and privacy reach the copy each way, and a host refuses another instance's
 // join to an encrypted voice channel (cases/channelHostFlags.ts).
+// A forum crosses as a text channel with harmony:forum; its posts' tags and pins cross on their
+// ChatThreads, the host relays a copy's post to the other copies, and its moderators' changes leave
+// as the Group's Updates (cases/forumChannels.ts).
 // A member's activities reach the other member instances as the Group's
 // Announce, with a third instance each way (cases/groupRelay.ts), and threads
 // are dereferenced under their channel's read rules (cases/threadRoutes.ts).
@@ -154,6 +157,7 @@ import { caseCopyDisplay } from './cases/copyDisplay.ts'
 import { caseCopyEmojis } from './cases/copyEmojis.ts'
 import { caseServerWelcome } from './cases/serverWelcome.ts'
 import { caseChannelHostFlags } from './cases/channelHostFlags.ts'
+import { caseForumChannels } from './cases/forumChannels.ts'
 import { caseStickers } from './cases/stickers.ts'
 import { caseDiscovery } from './cases/discovery.ts'
 import { caseRemoteInviteCard } from './cases/remoteInviteCard.ts'
@@ -3107,6 +3111,11 @@ async function main() {
       db, peer, localUrl, instanceDomain: INSTANCE_DOMAIN, backendRoot: BACKEND_ROOT, post, get, signedHeaders, signedGetHeaders,
       assert, eq,
       ids: { bob: BOB, remote: REMOTE, hostedServer: PRIV_SERVER, remoteRef: REMOTE_REF, remoteChannel: REMOTE_CHANNEL },
+    })
+    await caseForumChannels({
+      db, peer, localUrl, instanceDomain: INSTANCE_DOMAIN, backendRoot: BACKEND_ROOT, post, get, signedHeaders, signedGetHeaders,
+      assert, eq,
+      ids: { alice: ALICE, bob: BOB, remote: REMOTE, hostedServer: PRIV_SERVER, remoteRef: REMOTE_REF, remoteChannel: REMOTE_CHANNEL },
     })
     await caseDiscovery({
       db, peer, localUrl, instanceDomain: INSTANCE_DOMAIN, backendRoot: BACKEND_ROOT, env, get, signedGetHeaders, assert, eq,

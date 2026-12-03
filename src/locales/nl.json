@@ -1197,6 +1197,10 @@
           "label": "Berichten versturen in threads",
           "description": "In threads antwoorden"
         },
+        "MANAGE_THREADS": {
+          "label": "Threads beheren",
+          "description": "Threads en forumberichten vergrendelen, vastpinnen, sluiten en verwijderen, en gemodereerde tags toekennen"
+        },
         "CONNECT": {
           "label": "Verbinden",
           "description": "Spraakkanalen betreden"
@@ -1310,6 +1314,8 @@
     "voice": "Spraak",
     "textDesc": "Verstuur berichten, afbeeldingen, GIF's, emoji, meningen en woordgrappen",
     "voiceDesc": "Breng samen tijd door met spraak, video en schermdeling",
+    "forum": "Forum",
+    "forumDesc": "Berichten met een titel en tags, elk met eigen antwoorden",
     "willBeAddedToCategory": "Wordt toegevoegd aan categorie",
     "createButton": "Kanaal aanmaken",
     "delete": "Kanaal verwijderen",
@@ -1360,6 +1366,7 @@
       },
       "textChannel": "Tekstkanaal",
       "voiceChannel": "Spraakkanaal",
+      "forumChannel": "Forumkanaal",
       "typeHint": "Het kanaaltype kan na het aanmaken niet meer worden gewijzigd",
       "noRoles": "Geen rollen",
       "loadingRoles": "Rollen laden...",
@@ -1444,6 +1451,10 @@
         "SEND_MESSAGES_IN_THREADS": {
           "label": "Versturen in threads",
           "description": "Berichten plaatsen in threads."
+        },
+        "MANAGE_THREADS": {
+          "label": "Threads beheren",
+          "description": "Threads en berichten hier vergrendelen, vastpinnen, sluiten en verwijderen, en gemodereerde tags toekennen."
         },
         "CONNECT": {
           "label": "Verbinden",
@@ -1655,6 +1666,7 @@
       "slowmodeOn": "Langzame modus staat aan: één bericht per {seconds} s",
       "checkingPermissions": "Rechten controleren...",
       "noPermissionThread": "Je hebt geen toestemming om berichten in deze thread te sturen.",
+      "threadLocked": "Deze thread is vergrendeld. Alleen leden die threads mogen beheren kunnen antwoorden.",
       "noPermissionChannel": "Je hebt geen toestemming om berichten in dit kanaal te sturen.",
       "tooLongCount": "Bericht te lang ({count} / {max})",
       "tooLongToast": "Bericht te lang ({count} / {max}). Maak het korter en probeer het opnieuw.",
@@ -8762,7 +8774,8 @@
       "thread": "thread",
       "dropHere": "Zet kanalen hier neer",
       "moved": "{name} verplaatst naar positie {position} van {total}",
-      "moveFailed": "Kan {name} niet verplaatsen"
+      "moveFailed": "Kan {name} niet verplaatsen",
+      "forum": "forumkanaal"
     },
     "menu": {
       "editChannel": "Kanaal bewerken",
@@ -11500,6 +11513,108 @@
       "apReaction": "Heeft op je post gereageerd",
       "apFavorite": "Heeft je post als favoriet gemarkeerd",
       "apReblog": "Heeft je post geboost"
+    }
+  },
+  "forum": {
+    "newPost": {
+      "button": "Nieuw bericht",
+      "heading": "Nieuw bericht",
+      "titleLabel": "Titel van het bericht",
+      "titlePlaceholder": "Titel",
+      "messageLabel": "Bericht",
+      "submit": "Plaatsen",
+      "posting": "Plaatsen…",
+      "failed": "Het bericht kon niet worden geplaatst.",
+      "titleRequired": "Geef het bericht een titel.",
+      "messageRequired": "Schrijf een bericht of voeg een bestand toe."
+    },
+    "search": {
+      "placeholder": "Zoek of begin een bericht…",
+      "label": "Berichten zoeken"
+    },
+    "sort": {
+      "label": "Berichten sorteren",
+      "activity": "Recent actief",
+      "creation": "Datum geplaatst"
+    },
+    "layout": {
+      "label": "Weergave",
+      "list": "Lijst",
+      "gallery": "Galerij"
+    },
+    "tags": {
+      "pick": "Tags",
+      "required": "Verplicht",
+      "pickHint": "{count} van {max} gekozen",
+      "moderated": "Gemodereerd",
+      "filterLabel": "Berichten filteren op tag",
+      "clear": "Wissen"
+    },
+    "guidelines": {
+      "title": "Richtlijnen voor berichten",
+      "label": "Richtlijnen voor berichten"
+    },
+    "list": {
+      "label": "Berichten",
+      "loading": "Berichten laden…",
+      "failed": "De berichten konden niet worden geladen.",
+      "more": "Meer tonen",
+      "emptyTitle": "Nog geen berichten",
+      "empty": "Begin het eerste bericht.",
+      "noMatchTitle": "Geen berichten gevonden",
+      "noMatch": "Probeer andere woorden of tags."
+    },
+    "closed": {
+      "title": "Gesloten berichten",
+      "empty": "Geen gesloten berichten."
+    },
+    "post": {
+      "pinned": "Vastgepind",
+      "locked": "Vergrendeld",
+      "closed": "Gesloten",
+      "starterDeleted": "Het oorspronkelijke bericht is verwijderd",
+      "starterEncrypted": "Versleuteld bericht",
+      "replies": "{count} antwoord | {count} antwoorden",
+      "reactLabel": "Reageren met de reactie van het forum, nu {count}",
+      "editTags": "Tags bewerken",
+      "pin": "Bericht vastpinnen",
+      "unpin": "Bericht losmaken",
+      "tagsFailed": "De tags konden niet worden opgeslagen.",
+      "pinFailed": "Het bericht kon niet worden vastgepind."
+    },
+    "errors": {
+      "FORUM_TAG_LIMIT": "Een bericht heeft hoogstens 5 tags.",
+      "FORUM_TAG_UNKNOWN": "Een tag hoort niet meer bij dit forum.",
+      "FORUM_TAG_MODERATED": "Alleen leden die threads mogen beheren kunnen deze tag toekennen of verwijderen.",
+      "FORUM_TAG_REQUIRED": "Dit forum vereist een tag.",
+      "FORUM_TAGS_LIMIT": "Een forum heeft hoogstens 20 tags.",
+      "FORUM_TAG_NAME": "Elke tag heeft een naam van 1 tot 20 tekens nodig.",
+      "FORUM_TAG_DUPLICATE": "Twee tags hebben dezelfde naam.",
+      "FORUM_EMOJI_UNKNOWN": "Kies een emoji van deze server."
+    },
+    "settings": {
+      "tab": "Forum",
+      "tagsTitle": "Tags",
+      "tagsHint": "Leden kiezen tags voor hun berichten en filteren erop. Maximaal {max}.",
+      "tagEmoji": "Emoji van {name}",
+      "tagUnnamed": "nieuwe tag",
+      "tagName": "Naam van de tag",
+      "tagNamePlaceholder": "Naam van de tag",
+      "moveUp": "Omhoog",
+      "moveDown": "Omlaag",
+      "clearEmoji": "Emoji verwijderen",
+      "removeTag": "Tag verwijderen",
+      "addTag": "Tag toevoegen",
+      "requireTag": "Een tag verplichten bij nieuwe berichten",
+      "reactionTitle": "Standaardreactie",
+      "reactionHint": "Staat bij elk bericht: één klik reageert op het eerste bericht.",
+      "reactionPick": "Standaardreactie kiezen",
+      "reactionNone": "Geen standaardreactie",
+      "sortTitle": "Standaardsortering",
+      "layoutTitle": "Standaardweergave",
+      "save": "Foruminstellingen opslaan",
+      "saved": "Foruminstellingen opgeslagen",
+      "failed": "De foruminstellingen konden niet worden opgeslagen."
     }
   }
 }

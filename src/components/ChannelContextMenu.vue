@@ -170,6 +170,7 @@ import { useChannelNotificationMenu } from '@/composables/useChannelNotification
 import { toggleSubmenu } from '@/composables/useMenu'
 import { MUTE_DURATIONS, muteUntil } from '@/services/notificationSettings'
 import { debug } from '@/utils/debug'
+import { isForumChannel } from '@/utils/forumChannel'
 import type { Channel } from '@/types'
 
 interface Props {
@@ -215,7 +216,8 @@ const canEditChannel = computed(() =>
 
 // A copy's invites are the host's.
 const canInvite = computed(() =>
-  isLocalServer.value && hasCurrentUserPermission(Permission.CREATE_INVITE) && props.channel?.type === 0)
+  isLocalServer.value && hasCurrentUserPermission(Permission.CREATE_INVITE)
+  && (props.channel?.type === 0 || isForumChannel(props.channel)))
 
 const {
   serverId: notificationServerId,

@@ -73,7 +73,7 @@ export interface ChannelHostFlags {
 export interface Channel {
   id: string;
   name: string;
-  // type: 0=text, 1=voice, 2=category
+  // type: 0 text, 1 voice, 15 forum (FORUM_CHANNEL_TYPE)
   type: number;
   // References channel_categories.id.
   // NOTE: the database column is `category`, not `category_id`.
@@ -860,6 +860,10 @@ export interface Thread {
   member_count: number;
   last_message_id?: string;
   last_message_at?: string;
+  /** Forum post tags (forum_tags ids), in order; empty outside forums. */
+  applied_tags?: string[];
+  /** The forum's pinned post. */
+  pinned?: boolean;
   ap_id?: string;
   federation_status?: 'pending' | 'synced' | 'failed';
   federation_metadata?: Record<string, any>;

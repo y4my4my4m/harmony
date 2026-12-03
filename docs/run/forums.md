@@ -1,0 +1,60 @@
+---
+title: Forum channels
+description: Creating a forum channel, its tags, guidelines, default reaction, sort order and layout, and the permissions that govern posting and moderation.
+---
+
+# Forum channels
+
+A forum channel holds posts: each has a title, up to five tags and a first message, and its replies stay inside it. This page is for server owners and moderators setting up and running a forum. How members read and post is in [Forums](/use/forums).
+
+## Create a forum
+
+1. Right-click a category in the channel list and choose **Create channel**.
+2. Under **Channel type**, select **Forum**.
+3. Enter a name. Forum names follow the text channel rule: lowercase, with dashes for spaces.
+4. Optionally open **More options** to set **Post guidelines** and **Slowmode**.
+5. Select **Create channel**.
+
+Creating a channel needs **Manage Channels**. A text or voice channel cannot be turned into a forum, nor a forum into another type.
+
+## Forum settings
+
+Right-click the forum and choose **Edit channel**.
+
+| Tab | Setting | What it does |
+|---|---|---|
+| **General** | **Post guidelines** | Shown at the top of the post list under **Post guidelines**. Up to 1,024 characters, with markdown. |
+| **General** | **Slowmode** | Applies to every message of the forum, first messages and replies. Members with **Manage Messages** are exempt. |
+| **Forum** | **Tags** | The forum's tags, in the order members see them. **Add tag** adds a row; each has an emoji (unicode or one of this server's custom emoji), a name of 1 to 20 characters and **Moderated**. Up to 20 tags. Deleting a tag removes it from every post. |
+| **Forum** | **Require a tag on new posts** | New posts need at least one tag. |
+| **Forum** | **Default reaction** | An emoji shown on every post in the list; selecting it reacts to the post's first message. |
+| **Forum** | **Default sort order** | **Recently active** or **Date posted**, for members who have not picked one. |
+| **Forum** | **Default layout** | **List** or **Gallery**, for members who have not picked one. |
+| **Permissions** | | Channel overrides, as for any channel ([Roles and permissions](/run/roles-permissions#channel-overrides)). The forum offers no webhooks. |
+
+Select **Save forum settings** on the **Forum** tab to store the tags and settings. The **Forum** tab needs **Manage Channels** and is shown on a server hosted on this instance.
+
+## Permissions
+
+| Action | Permission in the forum |
+|---|---|
+| See the forum and read its posts | View Channel |
+| Start a post | Send Messages |
+| Reply in a post | Send Messages in Threads |
+| Add a reaction | Add Reactions |
+| Rename, close, reopen or change the tags of one's own unlocked post; delete one's own post | none beyond the above |
+| Apply or remove a moderated tag | Manage Threads |
+| Pin, lock or unlock a post; rename, close, reopen, retag or delete anyone's post | Manage Threads |
+| Edit tags and forum settings | Manage Channels |
+
+Bans, timeouts, AutoMod, slow mode and the server rules apply to posts and replies as to any message. A refused first message creates no post.
+
+## Members of other instances
+
+Members who joined the server from another Harmony instance read, post and reply from their own instance. Their posts and replies are checked against the server's roles, bans, timeouts and AutoMod here, and the server's instance sends each post, with its title and tags, to the other instances whose members read the forum. Pins, locks and moderated tags set here reach them too.
+
+An instance running a Harmony version without forums shows the forum as a text channel, with a "started a thread" notice for each post that opens it as a thread.
+
+## Bridges
+
+The Discord and Matrix bridges pair text and voice channels. A forum is not offered for pairing.

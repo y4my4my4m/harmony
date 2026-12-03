@@ -117,42 +117,66 @@
 
             <div class="options-divider" role="separator"></div>
 
-            <button type="button" role="menuitem" v-if="canManageThread" @click="editThread" class="option-item">
+            <button type="button" role="menuitem" v-if="canRename" @click="editThread" class="option-item">
               <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24">
                 <path fill="currentColor" d="M20.71,7.04C21.1,6.65 21.1,6 20.71,5.63L18.37,3.29C18,2.9 17.35,2.9 16.96,3.29L15.12,5.12L18.87,8.87M3,17.25V21H6.75L17.81,9.93L14.06,6.18L3,17.25Z"/>
               </svg>
               {{ t('chatNav.thread.edit') }}
             </button>
 
-            <button type="button" role="menuitem" v-if="canManageThread && !thread?.archived" @click="closeThread" class="option-item">
+            <button
+              v-if="canEditTags && postTagsRef?.hasTags"
+              type="button"
+              role="menuitem"
+              class="option-item"
+              data-testid="forum-post-edit-tags"
+              @click="startTagEdit"
+            >
+              <Icon name="tag" :size="16" aria-hidden="true" />
+              {{ t('forum.post.editTags') }}
+            </button>
+
+            <button
+              v-if="canPin"
+              type="button"
+              role="menuitem"
+              class="option-item"
+              data-testid="forum-post-pin"
+              @click="togglePinned"
+            >
+              <Icon :name="thread?.pinned ? 'pin-off' : 'pin'" :size="16" aria-hidden="true" />
+              {{ thread?.pinned ? t('forum.post.unpin') : t('forum.post.pin') }}
+            </button>
+
+            <button type="button" role="menuitem" v-if="canClose && !thread?.archived" @click="closeThread" class="option-item">
               <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
                 <path d="M20.54 5.23l-1.39-1.68C18.88 3.21 18.47 3 18 3H6c-.47 0-.88.21-1.16.55L3.46 5.23C3.17 5.57 3 6.02 3 6.5V19c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V6.5c0-.48-.17-.93-.46-1.27zM12 17.5L6.5 12H10v-2h4v2h3.5L12 17.5zM5.12 5l.81-1h12l.94 1H5.12z"/>
               </svg>
               {{ t('chatNav.thread.close') }}
             </button>
 
-            <button type="button" role="menuitem" v-if="canManageThread && thread?.archived" @click="reopenThread" class="option-item">
+            <button type="button" role="menuitem" v-if="canClose && thread?.archived" @click="reopenThread" class="option-item">
               <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
                 <path d="M20.54 5.23l-1.39-1.68C18.88 3.21 18.47 3 18 3H6c-.47 0-.88.21-1.16.55L3.46 5.23C3.17 5.57 3 6.02 3 6.5V19c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V6.5c0-.48-.17-.93-.46-1.27zM12 6.5L17.5 12H14v2h-4v-2H6.5L12 6.5zM5.12 5l.81-1h12l.94 1H5.12z"/>
               </svg>
               {{ t('chatNav.thread.reopen') }}
             </button>
 
-            <button type="button" role="menuitem" v-if="canManageThread && !thread?.locked" @click="lockThread" class="option-item">
+            <button type="button" role="menuitem" v-if="canLock && !thread?.locked" @click="lockThread" class="option-item" data-testid="thread-lock">
               <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
                 <path d="M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zm-6 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zm3.1-9H8.9V6c0-1.71 1.39-3.1 3.1-3.1 1.71 0 3.1 1.39 3.1 3.1v2z"/>
               </svg>
               {{ t('chatNav.thread.lock') }}
             </button>
 
-            <button type="button" role="menuitem" v-if="canManageThread && thread?.locked" @click="unlockThread" class="option-item">
+            <button type="button" role="menuitem" v-if="canLock && thread?.locked" @click="unlockThread" class="option-item" data-testid="thread-unlock">
               <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
                 <path d="M12 17c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm6-9h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6h1.9c0-1.71 1.39-3.1 3.1-3.1 1.71 0 3.1 1.39 3.1 3.1v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zm0 12H6V10h12v10z"/>
               </svg>
               {{ t('chatNav.thread.unlock') }}
             </button>
 
-            <button type="button" role="menuitem" v-if="canManageThread" @click="deleteThread" class="option-item danger">
+            <button type="button" role="menuitem" v-if="canDelete" @click="deleteThread" class="option-item danger">
               <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24">
                 <path fill="currentColor" d="M19,4H15.5L14.5,3H9.5L8.5,4H5V6H19M6,19A2,2 0 0,0 8,21H16A2,2 0 0,0 18,19V7H6V19Z"/>
               </svg>
@@ -190,6 +214,15 @@
               {{ t('chatNav.thread.copyId') }}
             </button>
           </div>
+
+          <!-- Forum post: its tags, and the tag editor -->
+          <ForumPostTags
+            v-if="isForumPost"
+            ref="postTagsRef"
+            :post="thread"
+            :can-moderate="canManageThreads"
+            @updated="onTagsUpdated"
+          />
 
           <!-- Thread Messages - Reuse MessageDisplay component (DRY) -->
           <div class="thread-messages" ref="messagesContainer">
@@ -250,7 +283,7 @@
                 </div>
 
                 <!-- Divider with count (only show when thread exists) -->
-                <div class="thread-divider" v-if="!isDraftMode">
+                <div class="thread-divider" v-if="!isDraftMode && !isForumPost">
                   <div class="divider-line"></div>
                   <span class="reply-count">{{ t('chatNav.thread.replies', { count: thread?.message_count || 0 }, thread?.message_count || 0) }}</span>
                   <div class="divider-line"></div>
@@ -285,6 +318,7 @@
             :emoji-list-open="emojiListOpen"
             :thread-id="effectiveThreadIdForTyping"
             :thread-channel-id="threadChannelId"
+            :thread-locked="!!thread?.locked"
             :media-room="threadMediaRoom"
             :draft-key="threadDraftKey"
             @send-message="handleSendMessage"
@@ -358,12 +392,14 @@ import { useChatStore } from '@/stores/useChat'
 import { useDraftsStore } from '@/stores/drafts'
 import { useThemeStore } from '@/stores/useTheme'
 import { useServerChannelStore } from '@/stores/useServerChannel'
-import { useServerPermissions } from '@/composables/useServerPermissions'
+import { useThreadModeration } from '@/composables/useThreadModeration'
+import Icon from '@/components/common/Icon.vue'
+import ForumPostTags from '@/components/forum/ForumPostTags.vue'
+import { useForumPostPin } from '@/composables/useForumPostPin'
 import { useServerMediaHidden } from '@/composables/useInstanceMediaHidden'
-import { parseContentToMessageParts, resolveMentionsUserData, resolveEmojisData } from '@/utils/unifiedContentProcessing'
 import { getEmojiShortcodeForInsert } from '@/services/emojiShortcodeResolver'
-import { buildChatParseOptions, resolveChatMassMentions } from '@/utils/chatParseOptions'
 import { debug } from '@/utils/debug'
+import { channelComposerParts } from '@/utils/channelComposerParts'
 import { resolveHarmonyBaseUrl } from '@/utils/discordBridgeSetup'
 import { isVideoMessageUrl } from '@/utils/klipyAttribution'
 import { realtimeConnectionManager } from '@/services/RealtimeConnectionManager'
@@ -441,11 +477,9 @@ const { t } = useI18n()
 const themeStore = useThemeStore()
 const serverChannelStore = useServerChannelStore()
 const router = useRouter()
-const { canManageChannels } = useServerPermissions()
 const mediaHidden = useServerMediaHidden(() => serverChannelStore.currentServerId)
 const { runWithEncryptionFallback } = useEncryptionFallbackPrompt()
 
-const canManageThread = computed(() => canManageChannels.value)
 
 // Current user identity for MessageDisplay / reactions. App data keys on
 // profiles.id (not the auth user id), so this must be the profile id.
@@ -506,6 +540,27 @@ const composerElement = computed(() => messageInputRef.value?.composerRef || nul
 
 // State
 const thread = ref<ThreadWithDetails | null>(null)
+const { canManageThreads, isForumPost, canRename, canClose, canLock, canDelete, canPin, canEditTags } =
+  useThreadModeration(() => thread.value)
+
+const postTagsRef = ref<InstanceType<typeof ForumPostTags> | null>(null)
+const pinPost = useForumPostPin()
+
+const startTagEdit = () => {
+  showOptions.value = false
+  postTagsRef.value?.startEdit()
+}
+
+const onTagsUpdated = (applied: string[]) => {
+  if (!thread.value) return
+  thread.value.applied_tags = applied
+  emit('thread-updated', thread.value)
+}
+
+const togglePinned = async () => {
+  showOptions.value = false
+  if (thread.value && await pinPost(thread.value)) emit('thread-updated', thread.value)
+}
 // A deleted thread closes the panel, which leaves its channel in view; one opened from a link or
 // notice after its deletion says so.
 const { checkMissing: checkThreadMissing } = useOpenThreadGone(thread, (how) => {
@@ -960,24 +1015,8 @@ const copyThreadId = async () => {
 }
 
 // Same content parsing path as ChatComponent.
-const parseMessageInput = async (input: string): Promise<MessagePart[]> => {
-  debug.log('ThreadView: Using unified content parsing for:', input)
-  
-  // Batch mention resolution.
-  const userDataMap = await resolveMentionsUserData(input)
-  
-  // Emoji resolution covers server emojis and the unified pack.
-  const emojiDataMap = await resolveEmojisData(input)
-  
-  debug.log('Emoji data map size:', Object.keys(emojiDataMap).length)
-  
-  const massMentions = await resolveChatMassMentions(input, serverChannelStore.currentServerId, threadChannelId.value)
-  const result = await parseContentToMessageParts(input, userDataMap, emojiDataMap, {}, {},
-    { ...buildChatParseOptions(false), massMentions })
-  
-  debug.log('Final parsed message parts:', result)
-  return result
-}
+const parseMessageInput = (input: string): Promise<MessagePart[]> =>
+  channelComposerParts(input, { serverId: serverChannelStore.currentServerId, channelId: threadChannelId.value })
 
 const handleSendMessage = async (content: string, files: FilePreviewData[] = [], replyMessageId?: string) => {
   if (!content.trim() && files.length === 0) return

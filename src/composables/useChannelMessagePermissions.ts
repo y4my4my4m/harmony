@@ -5,8 +5,9 @@ import { useProfileStore } from '@/stores/useProfile'
 type Resolved = Partial<Record<Permission, boolean>>
 
 /**
- * MANAGE_MESSAGES, PIN_MESSAGES and CREATE_PUBLIC_THREADS as get_user_permissions resolves them
- * in one server channel: role grants, then the channel's @everyone, role and member overrides.
+ * MANAGE_MESSAGES, PIN_MESSAGES, CREATE_PUBLIC_THREADS, MANAGE_THREADS and SEND_MESSAGES as
+ * get_user_permissions resolves them in one server channel: role grants, then the channel's
+ * @everyone, role and member overrides.
  * The server owner and ADMINISTRATOR holders hold all in every channel. False until resolved,
  * and without a channel. Mirrors can_current_user_manage_messages_in_channel, pin_message,
  * set_message_embeds_suppressed and create_thread.
@@ -43,5 +44,13 @@ export function useChannelMessagePermissions(
   // handle_role_mention_notifications reads it in the message's channel.
   const canMentionEveryone = computed(() => has(Permission.MENTION_EVERYONE))
 
-  return { canManageMessages, canPinMessages, canCreateThreads, canEmbedLinks, canMentionEveryone }
+  // Locks, pins, closes and deletes others' threads; moderated forum tags.
+  const canManageThreads = computed(() => has(Permission.MANAGE_THREADS))
+  // Opens a forum post (create_forum_post).
+  const canSendMessages = computed(() => has(Permission.SEND_MESSAGES))
+
+  return {
+    canManageMessages, canPinMessages, canCreateThreads, canEmbedLinks, canMentionEveryone,
+    canManageThreads, canSendMessages, resolved: computed(() => resolved.value !== null),
+  }
 }

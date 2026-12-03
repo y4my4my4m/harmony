@@ -38,6 +38,7 @@ The instance's own administrators and moderators are a separate group, set by wh
 |---|---|
 | [Setting up a server](/run/setup) | Templates, channels, categories, invites, custom emoji, soundboard sounds and the server settings |
 | [Roles and permissions](/run/roles-permissions) | Roles, the role hierarchy, channel overrides, and every permission |
+| [Forum channels](/run/forums) | Creating a forum, its tags, guidelines, default reaction, sort and layout, and its permissions |
 | [Moderation](/run/moderation) | AutoMod, reports, timeouts, kicks, bans and the audit log |
 | [Server stickers](/run/stickers) | Adding, describing and removing the server's stickers |
 | [Webhooks](/run/webhooks) | Creating and managing channel webhooks |

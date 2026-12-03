@@ -11,6 +11,12 @@
       @action="leaveServer(closedServer.id)"
     />
   </div>
+  <!-- A forum lists its posts in place of messages -->
+  <ForumView
+    v-else-if="forumChannelId"
+    :channel-id="forumChannelId"
+    :server-id="(route.params.serverId as string) || null"
+  />
   <!-- Chat Messages -->
   <UnifiedContentArea
     v-else
@@ -37,6 +43,8 @@ import { takeJumpTarget } from '@/utils/messageJumpQuery'
 import { useI18n } from 'vue-i18n'
 import UnifiedContentArea from '@/components/common/UnifiedContentArea.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
+import ForumView from '@/components/forum/ForumView.vue'
+import { isForumChannel } from '@/utils/forumChannel'
 import { useLeaveServer } from '@/composables/useLeaveServer'
 import { checkRemoteServer, isRemoteServerClosed } from '@/utils/remoteServerStatus'
 import { syncRemoteServerCopy } from '@/utils/remoteServerSync'
@@ -108,6 +116,15 @@ watch(() => [routeServer.value?.id, routeServer.value?.is_local_server], () => {
   void checkRemoteServer(routeServer.value)
   void syncRemoteServerCopy(routeServer.value)
 }, { immediate: true })
+
+const forumChannelId = computed(() => {
+  if (props.isDM) return null
+  const channelId = route.params.channelId as string | undefined
+  if (!channelId) return null
+  const channel = serverChannelStore.channels.find(c => c.id === channelId)
+    ?? (props.currentChannel?.id === channelId ? props.currentChannel : null)
+  return isForumChannel(channel) ? channelId : null
+})
 
 const callChat = useCallChat()
 const callChatHere = computed(() => props.isDM

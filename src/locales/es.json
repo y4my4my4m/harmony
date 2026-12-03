@@ -1197,6 +1197,10 @@
           "label": "Enviar mensajes en hilos",
           "description": "Responder en hilos"
         },
+        "MANAGE_THREADS": {
+          "label": "Gestionar hilos",
+          "description": "Bloquear, fijar, cerrar y eliminar hilos y publicaciones del foro, y aplicar etiquetas moderadas"
+        },
         "CONNECT": {
           "label": "Conectar",
           "description": "Unirse a canales de voz"
@@ -1310,6 +1314,8 @@
     "voice": "Voz",
     "textDesc": "Envía mensajes, imágenes, GIFs, emojis, opiniones y juegos de palabras",
     "voiceDesc": "Reúnete con voz, video y compartir pantalla",
+    "forum": "Foro",
+    "forumDesc": "Publicaciones con título y etiquetas, cada una con sus respuestas",
     "willBeAddedToCategory": "Se añadirá a la categoría",
     "createButton": "Crear canal",
     "delete": "Eliminar canal",
@@ -1360,6 +1366,7 @@
       },
       "textChannel": "Canal de texto",
       "voiceChannel": "Canal de voz",
+      "forumChannel": "Canal de foro",
       "typeHint": "El tipo de canal no se puede cambiar después de crearlo",
       "noRoles": "Sin roles",
       "loadingRoles": "Cargando roles...",
@@ -1444,6 +1451,10 @@
         "SEND_MESSAGES_IN_THREADS": {
           "label": "Enviar en hilos",
           "description": "Publicar mensajes dentro de los hilos."
+        },
+        "MANAGE_THREADS": {
+          "label": "Gestionar hilos",
+          "description": "Bloquear, fijar, cerrar y eliminar hilos y publicaciones aquí, y aplicar etiquetas moderadas."
         },
         "CONNECT": {
           "label": "Conectar",
@@ -1606,6 +1617,7 @@
       "slowmodeOn": "Modo lento activado: un mensaje cada {seconds} s",
       "checkingPermissions": "Comprobando permisos...",
       "noPermissionThread": "No tienes permiso para enviar mensajes en este hilo.",
+      "threadLocked": "Este hilo está bloqueado. Solo responden los miembros que pueden gestionar hilos.",
       "noPermissionChannel": "No tienes permiso para enviar mensajes en este canal.",
       "tooLongCount": "Mensaje demasiado largo ({count} / {max})",
       "tooLongToast": "Mensaje demasiado largo ({count} / {max}). Acórtalo y vuelve a intentarlo.",
@@ -8762,7 +8774,8 @@
       "thread": "hilo",
       "dropHere": "Suelta los canales aquí",
       "moved": "{name} movido a la posición {position} de {total}",
-      "moveFailed": "No se pudo mover {name}"
+      "moveFailed": "No se pudo mover {name}",
+      "forum": "canal de foro"
     },
     "menu": {
       "editChannel": "Editar canal",
@@ -11500,6 +11513,108 @@
       "apReaction": "Reaccionó a tu publicación",
       "apFavorite": "Marcó tu publicación como favorita",
       "apReblog": "Impulsó tu publicación"
+    }
+  },
+  "forum": {
+    "newPost": {
+      "button": "Nueva publicación",
+      "heading": "Nueva publicación",
+      "titleLabel": "Título de la publicación",
+      "titlePlaceholder": "Título",
+      "messageLabel": "Mensaje",
+      "submit": "Publicar",
+      "posting": "Publicando…",
+      "failed": "No se pudo crear la publicación.",
+      "titleRequired": "Ponle un título a la publicación.",
+      "messageRequired": "Escribe un mensaje o añade un archivo."
+    },
+    "search": {
+      "placeholder": "Busca o empieza una publicación…",
+      "label": "Buscar publicaciones"
+    },
+    "sort": {
+      "label": "Ordenar publicaciones",
+      "activity": "Actividad reciente",
+      "creation": "Fecha de publicación"
+    },
+    "layout": {
+      "label": "Diseño",
+      "list": "Lista",
+      "gallery": "Galería"
+    },
+    "tags": {
+      "pick": "Etiquetas",
+      "required": "Obligatorio",
+      "pickHint": "{count} de {max} seleccionadas",
+      "moderated": "Moderada",
+      "filterLabel": "Filtrar publicaciones por etiqueta",
+      "clear": "Borrar"
+    },
+    "guidelines": {
+      "title": "Normas de publicación",
+      "label": "Normas de publicación"
+    },
+    "list": {
+      "label": "Publicaciones",
+      "loading": "Cargando publicaciones…",
+      "failed": "No se pudieron cargar las publicaciones.",
+      "more": "Mostrar más",
+      "emptyTitle": "Aún no hay publicaciones",
+      "empty": "Empieza la primera publicación.",
+      "noMatchTitle": "Ninguna publicación coincide",
+      "noMatch": "Prueba con otras palabras o etiquetas."
+    },
+    "closed": {
+      "title": "Publicaciones cerradas",
+      "empty": "No hay publicaciones cerradas."
+    },
+    "post": {
+      "pinned": "Fijada",
+      "locked": "Bloqueada",
+      "closed": "Cerrada",
+      "starterDeleted": "El mensaje original se eliminó",
+      "starterEncrypted": "Mensaje cifrado",
+      "replies": "{count} respuesta | {count} respuestas",
+      "reactLabel": "Reaccionar con la reacción del foro, {count} hasta ahora",
+      "editTags": "Editar etiquetas",
+      "pin": "Fijar publicación",
+      "unpin": "Desfijar publicación",
+      "tagsFailed": "No se pudieron guardar las etiquetas.",
+      "pinFailed": "No se pudo fijar la publicación."
+    },
+    "errors": {
+      "FORUM_TAG_LIMIT": "Una publicación tiene como máximo 5 etiquetas.",
+      "FORUM_TAG_UNKNOWN": "Una etiqueta ya no pertenece a este foro.",
+      "FORUM_TAG_MODERATED": "Solo los miembros que pueden gestionar hilos aplican o quitan esta etiqueta.",
+      "FORUM_TAG_REQUIRED": "Este foro requiere una etiqueta.",
+      "FORUM_TAGS_LIMIT": "Un foro tiene como máximo 20 etiquetas.",
+      "FORUM_TAG_NAME": "Cada etiqueta necesita un nombre de 1 a 20 caracteres.",
+      "FORUM_TAG_DUPLICATE": "Dos etiquetas tienen el mismo nombre.",
+      "FORUM_EMOJI_UNKNOWN": "Elige un emoji de este servidor."
+    },
+    "settings": {
+      "tab": "Foro",
+      "tagsTitle": "Etiquetas",
+      "tagsHint": "Los miembros eligen etiquetas para sus publicaciones y filtran por ellas. Hasta {max}.",
+      "tagEmoji": "Emoji de {name}",
+      "tagUnnamed": "nueva etiqueta",
+      "tagName": "Nombre de la etiqueta",
+      "tagNamePlaceholder": "Nombre de la etiqueta",
+      "moveUp": "Subir",
+      "moveDown": "Bajar",
+      "clearEmoji": "Quitar emoji",
+      "removeTag": "Eliminar etiqueta",
+      "addTag": "Añadir etiqueta",
+      "requireTag": "Exigir una etiqueta en las publicaciones nuevas",
+      "reactionTitle": "Reacción predeterminada",
+      "reactionHint": "Aparece en cada publicación: un clic reacciona a su primer mensaje.",
+      "reactionPick": "Elegir la reacción predeterminada",
+      "reactionNone": "Sin reacción predeterminada",
+      "sortTitle": "Orden predeterminado",
+      "layoutTitle": "Diseño predeterminado",
+      "save": "Guardar ajustes del foro",
+      "saved": "Ajustes del foro guardados",
+      "failed": "No se pudieron guardar los ajustes del foro."
     }
   }
 }

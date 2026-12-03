@@ -9,11 +9,30 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- **Forum channels.** **Create channel** offers **Forum**: a channel of posts, each with a title, up
+  to five tags and a first message (images, files, GIFs and stickers included), and its own replies.
+  Posts are listed by latest activity or by date posted, as a list or a gallery of their first
+  images, with a tag filter, a search over titles and first messages, the forum's post guidelines,
+  one pinned post at the top and closed posts below. **Edit channel** → **Forum** sets up to 20 tags
+  with an emoji each, moderated tags that only members who can manage threads apply, a tag every new
+  post needs, a default reaction drawn on every post, and the default order and layout. Posting needs
+  **Send Messages**, replying **Send Messages in Threads**; roles, overrides, bans, timeouts, AutoMod,
+  slow mode and server rules apply as in any channel, and a refused first message leaves no post.
+  Members on other Harmony instances read, post and reply with their titles and tags; an instance
+  without forums shows a text channel whose posts open as threads. See [Forums](https://docs.mony.lol/use/forums)
+  and [Forum channels](https://docs.mony.lol/run/forums).
+- **Manage Threads permission.** Locks, pins, closes, renames and deletes other members' threads and
+  forum posts, and applies moderated tags, as on Discord. Roles and channel overrides that held
+  **Manage Channels** hold it too after the update. A thread's author renames, closes and reopens it
+  while it is unlocked, and deletes it.
 - **Typing a bot's name after `/` lists its commands.** `/ody` offers every command of Ody, after any
   command whose own name holds the text.
 
 ### Fixed
 
+- **A locked thread stays locked.** Only members who can manage threads reply in a locked thread;
+  others see why the message box is closed. Before, the lock hid nothing and refused nothing.
+- **Role mentions in thread replies.** `@role` in a thread reply mentions the role, as in the channel.
 - **A new account's first messages to other instances go out at once.** When two of them were sent
   together, for example a thread and its first message, one failed while the account's keys were
   made and waited for a retry minutes later.

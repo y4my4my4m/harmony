@@ -1197,6 +1197,10 @@
           "label": "Nachrichten in Threads senden",
           "description": "In Threads antworten"
         },
+        "MANAGE_THREADS": {
+          "label": "Threads verwalten",
+          "description": "Threads und Forenbeiträge sperren, anheften, schließen und löschen und moderierte Tags vergeben"
+        },
         "CONNECT": {
           "label": "Verbinden",
           "description": "Sprachkanälen beitreten"
@@ -1310,6 +1314,8 @@
     "voice": "Sprache",
     "textDesc": "Sende Nachrichten, Bilder, GIFs, Emojis, Meinungen und Wortspiele",
     "voiceDesc": "Trefft euch mit Sprache, Video und Bildschirmfreigabe",
+    "forum": "Forum",
+    "forumDesc": "Beiträge mit Titel und Tags, jeder mit eigenen Antworten",
     "willBeAddedToCategory": "Wird zur Kategorie hinzugefügt",
     "createButton": "Kanal erstellen",
     "delete": "Kanal löschen",
@@ -1360,6 +1366,7 @@
       },
       "textChannel": "Textkanal",
       "voiceChannel": "Sprachkanal",
+      "forumChannel": "Forumkanal",
       "typeHint": "Der Kanaltyp kann nach dem Erstellen nicht geändert werden",
       "noRoles": "Keine Rollen",
       "loadingRoles": "Rollen werden geladen …",
@@ -1444,6 +1451,10 @@
         "SEND_MESSAGES_IN_THREADS": {
           "label": "In Threads senden",
           "description": "Nachrichten in Threads posten."
+        },
+        "MANAGE_THREADS": {
+          "label": "Threads verwalten",
+          "description": "Threads und Beiträge hier sperren, anheften, schließen und löschen und moderierte Tags vergeben."
         },
         "CONNECT": {
           "label": "Verbinden",
@@ -1606,6 +1617,7 @@
       "slowmodeOn": "Slowmode ist aktiv: eine Nachricht alle {seconds} s",
       "checkingPermissions": "Berechtigungen werden geprüft...",
       "noPermissionThread": "Du hast keine Berechtigung, in diesem Thread Nachrichten zu senden.",
+      "threadLocked": "Dieser Thread ist gesperrt. Nur Mitglieder, die Threads verwalten dürfen, können antworten.",
       "noPermissionChannel": "Du hast keine Berechtigung, in diesem Kanal Nachrichten zu senden.",
       "tooLongCount": "Nachricht zu lang ({count} / {max})",
       "tooLongToast": "Nachricht zu lang ({count} / {max}). Kürze sie und versuch es erneut.",
@@ -8762,7 +8774,8 @@
       "thread": "Thread",
       "dropHere": "Kanäle hierher ziehen",
       "moved": "{name} an Position {position} von {total} verschoben",
-      "moveFailed": "{name} konnte nicht verschoben werden"
+      "moveFailed": "{name} konnte nicht verschoben werden",
+      "forum": "Forumkanal"
     },
     "menu": {
       "editChannel": "Kanal bearbeiten",
@@ -11500,6 +11513,108 @@
       "apReaction": "Hat auf deinen Beitrag reagiert",
       "apFavorite": "Hat deinen Beitrag favorisiert",
       "apReblog": "Hat deinen Beitrag geboostet"
+    }
+  },
+  "forum": {
+    "newPost": {
+      "button": "Neuer Beitrag",
+      "heading": "Neuer Beitrag",
+      "titleLabel": "Titel des Beitrags",
+      "titlePlaceholder": "Titel",
+      "messageLabel": "Nachricht",
+      "submit": "Veröffentlichen",
+      "posting": "Wird veröffentlicht…",
+      "failed": "Der Beitrag konnte nicht erstellt werden.",
+      "titleRequired": "Gib dem Beitrag einen Titel.",
+      "messageRequired": "Schreib eine Nachricht oder füge eine Datei hinzu."
+    },
+    "search": {
+      "placeholder": "Suchen oder Beitrag beginnen…",
+      "label": "Beiträge durchsuchen"
+    },
+    "sort": {
+      "label": "Beiträge sortieren",
+      "activity": "Zuletzt aktiv",
+      "creation": "Veröffentlichungsdatum"
+    },
+    "layout": {
+      "label": "Ansicht",
+      "list": "Liste",
+      "gallery": "Galerie"
+    },
+    "tags": {
+      "pick": "Tags",
+      "required": "Erforderlich",
+      "pickHint": "{count} von {max} ausgewählt",
+      "moderated": "Moderiert",
+      "filterLabel": "Beiträge nach Tag filtern",
+      "clear": "Zurücksetzen"
+    },
+    "guidelines": {
+      "title": "Richtlinien für Beiträge",
+      "label": "Richtlinien für Beiträge"
+    },
+    "list": {
+      "label": "Beiträge",
+      "loading": "Beiträge werden geladen…",
+      "failed": "Die Beiträge konnten nicht geladen werden.",
+      "more": "Mehr anzeigen",
+      "emptyTitle": "Noch keine Beiträge",
+      "empty": "Beginne den ersten Beitrag.",
+      "noMatchTitle": "Keine passenden Beiträge",
+      "noMatch": "Versuche andere Wörter oder Tags."
+    },
+    "closed": {
+      "title": "Geschlossene Beiträge",
+      "empty": "Keine geschlossenen Beiträge."
+    },
+    "post": {
+      "pinned": "Angeheftet",
+      "locked": "Gesperrt",
+      "closed": "Geschlossen",
+      "starterDeleted": "Die ursprüngliche Nachricht wurde gelöscht",
+      "starterEncrypted": "Verschlüsselte Nachricht",
+      "replies": "{count} Antwort | {count} Antworten",
+      "reactLabel": "Mit der Reaktion des Forums reagieren, bisher {count}",
+      "editTags": "Tags bearbeiten",
+      "pin": "Beitrag anheften",
+      "unpin": "Beitrag lösen",
+      "tagsFailed": "Die Tags konnten nicht gespeichert werden.",
+      "pinFailed": "Der Beitrag konnte nicht angeheftet werden."
+    },
+    "errors": {
+      "FORUM_TAG_LIMIT": "Ein Beitrag hat höchstens 5 Tags.",
+      "FORUM_TAG_UNKNOWN": "Ein Tag gehört nicht mehr zu diesem Forum.",
+      "FORUM_TAG_MODERATED": "Nur Mitglieder, die Threads verwalten dürfen, können diesen Tag vergeben oder entfernen.",
+      "FORUM_TAG_REQUIRED": "Dieses Forum verlangt einen Tag.",
+      "FORUM_TAGS_LIMIT": "Ein Forum hat höchstens 20 Tags.",
+      "FORUM_TAG_NAME": "Jeder Tag braucht einen Namen mit 1 bis 20 Zeichen.",
+      "FORUM_TAG_DUPLICATE": "Zwei Tags haben denselben Namen.",
+      "FORUM_EMOJI_UNKNOWN": "Wähle ein Emoji dieses Servers."
+    },
+    "settings": {
+      "tab": "Forum",
+      "tagsTitle": "Tags",
+      "tagsHint": "Mitglieder wählen Tags für ihre Beiträge und filtern danach. Bis zu {max}.",
+      "tagEmoji": "Emoji von {name}",
+      "tagUnnamed": "neuer Tag",
+      "tagName": "Name des Tags",
+      "tagNamePlaceholder": "Name des Tags",
+      "moveUp": "Nach oben",
+      "moveDown": "Nach unten",
+      "clearEmoji": "Emoji entfernen",
+      "removeTag": "Tag löschen",
+      "addTag": "Tag hinzufügen",
+      "requireTag": "Für neue Beiträge einen Tag verlangen",
+      "reactionTitle": "Standardreaktion",
+      "reactionHint": "Wird bei jedem Beitrag angezeigt: Ein Klick reagiert auf seine erste Nachricht.",
+      "reactionPick": "Standardreaktion wählen",
+      "reactionNone": "Keine Standardreaktion",
+      "sortTitle": "Standardsortierung",
+      "layoutTitle": "Standardansicht",
+      "save": "Foreneinstellungen speichern",
+      "saved": "Foreneinstellungen gespeichert",
+      "failed": "Die Foreneinstellungen konnten nicht gespeichert werden."
     }
   }
 }

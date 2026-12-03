@@ -59,6 +59,7 @@ import {
   type PinsAdvert,
 } from '../activitypub/copyMirror.js';
 import { hostFlagsOf } from '../activitypub/channelFlags.js';
+import { applyForumToCopy, FORUM_CHANNEL_TYPE, HARMONY_FORUM, parseForum } from '../activitypub/forumFederation.js';
 import { CopyMirrorService } from './CopyMirrorService.js';
 import { groupIsPublic } from '../activitypub/serverDirectory.js';
 import { loadInvitePreview } from './invitePreview.js';
@@ -207,6 +208,8 @@ router.get(
             type = 'voice';
           } else if (c.type === 'harmony:Category' || c.type === 2 || c.channelType === 'category') {
             type = 'category';
+          } else if (c && typeof c === 'object' && c[HARMONY_FORUM] && typeof c[HARMONY_FORUM] === 'object') {
+            type = 'forum';
           }
           return {
             id: c.id,
@@ -2031,9 +2034,10 @@ export class ServerDiscoveryService {
       const categoryId = [c.categoryId, uuidOf(c.category)]
         .map(v => (typeof v === 'string' ? v.toLowerCase() : null))
         .find((v): v is string => v !== null && ownCategoryIds.has(v));
+      const forum = parseForum(c, serverApId);
       const fields: Record<string, unknown> = {
         name: c.name,
-        type: isVoice(c) ? 1 : 0,
+        type: forum ? FORUM_CHANNEL_TYPE : isVoice(c) ? 1 : 0,
         order: c.order ?? c.position ?? 0,
         category: categoryId ?? null,
         ap_id: c.id,
@@ -2049,9 +2053,11 @@ export class ServerDiscoveryService {
           continue;
         }
         await supabase.from('channels').update(fields).eq('id', existing.id);
+        if (forum) await applyForumToCopy(supabase, existing.id, serverId, forum);
       } else {
         const { error } = await supabase.from('channels').insert({ id, server_id: serverId, ...fields });
         if (error) logger.warn(`Could not create channel ${c.id}: ${error.message}`);
+        else if (forum) await applyForumToCopy(supabase, id, serverId, forum);
       }
     }
   }

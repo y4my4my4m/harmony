@@ -1197,6 +1197,10 @@
           "label": "在话题中发送消息",
           "description": "在话题中回复"
         },
+        "MANAGE_THREADS": {
+          "label": "管理子区",
+          "description": "锁定、置顶、关闭和删除子区与论坛帖子，并添加受管理的标签"
+        },
         "CONNECT": {
           "label": "连接",
           "description": "加入语音频道"
@@ -1310,6 +1314,8 @@
     "voice": "语音",
     "textDesc": "发送消息、图片、GIF、表情、观点和笑话",
     "voiceDesc": "通过语音、视频和屏幕共享一起聚会",
+    "forum": "论坛",
+    "forumDesc": "带标题和标签的帖子，每个帖子有自己的回复",
     "willBeAddedToCategory": "将添加到分类",
     "createButton": "创建频道",
     "delete": "删除频道",
@@ -1360,6 +1366,7 @@
       },
       "textChannel": "文字频道",
       "voiceChannel": "语音频道",
+      "forumChannel": "论坛频道",
       "typeHint": "频道类型创建后无法更改",
       "noRoles": "没有角色",
       "loadingRoles": "正在加载角色…",
@@ -1444,6 +1451,10 @@
         "SEND_MESSAGES_IN_THREADS": {
           "label": "在话题中发送",
           "description": "在话题内发布消息。"
+        },
+        "MANAGE_THREADS": {
+          "label": "管理子区",
+          "description": "在此锁定、置顶、关闭和删除子区与帖子，并添加受管理的标签。"
         },
         "CONNECT": {
           "label": "连接",
@@ -1606,6 +1617,7 @@
       "slowmodeOn": "慢速模式已开启：每 {seconds} 秒一条消息",
       "checkingPermissions": "正在检查权限...",
       "noPermissionThread": "你没有在此子区发送消息的权限。",
+      "threadLocked": "此帖已锁定。只有可以管理帖子的成员才能回复。",
       "noPermissionChannel": "你没有在此频道发送消息的权限。",
       "tooLongCount": "消息过长（{count} / {max}）",
       "tooLongToast": "消息过长（{count} / {max}）。请删减后重试。",
@@ -8762,7 +8774,8 @@
       "thread": "子区",
       "dropHere": "将频道拖放到此处",
       "moved": "{name} 已移至第 {position} 位（共 {total} 个）",
-      "moveFailed": "无法移动 {name}"
+      "moveFailed": "无法移动 {name}",
+      "forum": "论坛频道"
     },
     "menu": {
       "editChannel": "编辑频道",
@@ -11500,6 +11513,108 @@
       "apReaction": "回应了你的帖子",
       "apFavorite": "收藏了你的帖子",
       "apReblog": "转发了你的帖子"
+    }
+  },
+  "forum": {
+    "newPost": {
+      "button": "新帖子",
+      "heading": "新帖子",
+      "titleLabel": "帖子标题",
+      "titlePlaceholder": "标题",
+      "messageLabel": "消息",
+      "submit": "发布",
+      "posting": "正在发布…",
+      "failed": "无法创建帖子。",
+      "titleRequired": "请为帖子添加标题。",
+      "messageRequired": "请输入消息或添加文件。"
+    },
+    "search": {
+      "placeholder": "搜索或发布帖子…",
+      "label": "搜索帖子"
+    },
+    "sort": {
+      "label": "帖子排序",
+      "activity": "最近活跃",
+      "creation": "发布日期"
+    },
+    "layout": {
+      "label": "布局",
+      "list": "列表",
+      "gallery": "画廊"
+    },
+    "tags": {
+      "pick": "标签",
+      "required": "必填",
+      "pickHint": "已选择 {count}/{max}",
+      "moderated": "受管理",
+      "filterLabel": "按标签筛选帖子",
+      "clear": "清除"
+    },
+    "guidelines": {
+      "title": "发帖指南",
+      "label": "发帖指南"
+    },
+    "list": {
+      "label": "帖子",
+      "loading": "正在加载帖子…",
+      "failed": "无法加载帖子。",
+      "more": "显示更多",
+      "emptyTitle": "还没有帖子",
+      "empty": "发布第一个帖子。",
+      "noMatchTitle": "没有匹配的帖子",
+      "noMatch": "试试其他关键词或标签。"
+    },
+    "closed": {
+      "title": "已关闭的帖子",
+      "empty": "没有已关闭的帖子。"
+    },
+    "post": {
+      "pinned": "已置顶",
+      "locked": "已锁定",
+      "closed": "已关闭",
+      "starterDeleted": "原消息已删除",
+      "starterEncrypted": "加密消息",
+      "replies": "{count} 条回复",
+      "reactLabel": "用论坛回应表态，目前 {count} 个",
+      "editTags": "编辑标签",
+      "pin": "置顶帖子",
+      "unpin": "取消置顶",
+      "tagsFailed": "无法保存标签。",
+      "pinFailed": "无法置顶帖子。"
+    },
+    "errors": {
+      "FORUM_TAG_LIMIT": "每个帖子最多 5 个标签。",
+      "FORUM_TAG_UNKNOWN": "某个标签已不属于此论坛。",
+      "FORUM_TAG_MODERATED": "只有可以管理子区的成员才能添加或移除此标签。",
+      "FORUM_TAG_REQUIRED": "此论坛要求添加标签。",
+      "FORUM_TAGS_LIMIT": "每个论坛最多 20 个标签。",
+      "FORUM_TAG_NAME": "每个标签需要 1 到 20 个字符的名称。",
+      "FORUM_TAG_DUPLICATE": "有两个标签同名。",
+      "FORUM_EMOJI_UNKNOWN": "请选择此服务器的表情。"
+    },
+    "settings": {
+      "tab": "论坛",
+      "tagsTitle": "标签",
+      "tagsHint": "成员可为帖子选择标签并按标签筛选。最多 {max} 个。",
+      "tagEmoji": "{name} 的表情",
+      "tagUnnamed": "新标签",
+      "tagName": "标签名称",
+      "tagNamePlaceholder": "标签名称",
+      "moveUp": "上移",
+      "moveDown": "下移",
+      "clearEmoji": "移除表情",
+      "removeTag": "删除标签",
+      "addTag": "添加标签",
+      "requireTag": "新帖子必须添加标签",
+      "reactionTitle": "默认回应",
+      "reactionHint": "显示在每个帖子上：点击即可回应其第一条消息。",
+      "reactionPick": "选择默认回应",
+      "reactionNone": "不设默认回应",
+      "sortTitle": "默认排序",
+      "layoutTitle": "默认布局",
+      "save": "保存论坛设置",
+      "saved": "论坛设置已保存",
+      "failed": "无法保存论坛设置。"
     }
   }
 }

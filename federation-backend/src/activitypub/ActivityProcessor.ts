@@ -48,6 +48,7 @@ import {
 } from './copyMirror.js';
 import { HARMONY_WELCOME, parseGroupWelcome } from './groupWelcome.js';
 import { hostFlagsOf } from './channelFlags.js';
+import { applyForumToCopy, copyChannelType, FORUM_CHANNEL_TYPE, parseForum } from './forumFederation.js';
 import { audienceOf, authorActorUrl, recipientsOf, visibilityOf } from './audience.js';
 import { hasActivitySession, logNoticeOutcome, receiveActivityNotice } from '../activities/noticeInbound.js';
 import { profileIdsOfActors, storeRemoteSession } from '../activities/remoteSessions.js';
@@ -820,7 +821,9 @@ export class ActivityProcessor {
     if (object.type === 'ChatThread') {
       logger.info(`Routing Create ChatThread to handler: ${object.id}`);
       const { handleThreadActivity } = await import('./ThreadActivityHandler.js');
-      const result = await handleThreadActivity({ ...activity, object });
+      const result = await handleThreadActivity({ ...activity, object }, {
+        ensureRemoteUser: (url) => this.ensureRemoteUser(url),
+      });
       if (!result.success) {
         logger.warn(`Thread Create failed: ${result.error}`);
       }
@@ -3097,15 +3100,20 @@ export class ActivityProcessor {
         logger.info(`Created remote category: ${object.name}`);
       }
     } else {
-      const channelType = object.type === 'harmony:VoiceChannel' ? 1 : 0;
+      const channelType = copyChannelType(object, actorUrl);
+      const forum = parseForum(object, actorUrl);
 
       const { data: existing } = await supabase
         .from('channels')
-        .select('id')
+        .select('id, server_id')
         .eq('ap_id', object.id)
         .maybeSingle();
 
       if (existing) {
+        if (forum && existing.server_id === serverId) {
+          await supabase.from('channels').update({ type: channelType }).eq('id', existing.id);
+          await applyForumToCopy(supabase, existing.id, serverId, forum);
+        }
         logger.info(`Channel already exists: ${object.name}`);
         return;
       }
@@ -3137,10 +3145,11 @@ export class ActivityProcessor {
       };
       if (entityUuid) insertData.id = entityUuid;
 
-      const { error } = await supabase.from('channels').insert(insertData);
+      const { data: created, error } = await supabase.from('channels').insert(insertData).select('id').single();
       if (error) {
         logger.error(`Failed to create channel ${object.name}:`, error);
       } else {
+        if (forum) await applyForumToCopy(supabase, created.id, serverId, forum);
         logger.info(`Created remote channel: ${object.name} (${object.type})`);
       }
     }
@@ -3222,6 +3231,7 @@ export class ActivityProcessor {
         }
       }
 
+      const forum = parseForum(object, actorUrl);
       if (channel) {
         await supabase
           .from('channels')
@@ -3231,11 +3241,13 @@ export class ActivityProcessor {
             order: parseChannelPosition(object),
             category: categoryId,
             host_flags: hostFlagsOf(object),
+            ...(forum ? { type: FORUM_CHANNEL_TYPE } : {}),
           })
           .eq('id', channel.id);
+        if (forum) await applyForumToCopy(supabase, channel.id, server.id, forum);
         logger.info(`Updated remote channel: ${object.name}`);
       } else {
-        const channelType = object.type === 'harmony:VoiceChannel' ? 1 : 0;
+        const channelType = copyChannelType(object, actorUrl);
         const insertData: any = {
           server_id: server.id,
           name: object.name,
@@ -3249,10 +3261,11 @@ export class ActivityProcessor {
         };
         if (entityUuid) insertData.id = entityUuid;
 
-        const { error } = await supabase.from('channels').insert(insertData);
+        const { data: created, error } = await supabase.from('channels').insert(insertData).select('id').single();
         if (error) {
           logger.error(`Failed to auto-create channel ${object.name}:`, error);
         } else {
+          if (forum) await applyForumToCopy(supabase, created.id, server.id, forum);
           logger.info(`Auto-created remote channel on Update: ${object.name}`);
         }
       }
@@ -4279,6 +4292,7 @@ export class ActivityProcessor {
       channelId,
       kind: threadApIdValue ? 'thread_message' : 'message',
       newUploads: federatedUploadUrls(object).length,
+      threadId: resolvedThreadId,
       ...relayedBy,
     });
     if (!authz.ok) {
