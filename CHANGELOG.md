@@ -14,6 +14,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- **A new account's first messages to other instances go out at once.** When two of them were sent
+  together, for example a thread and its first message, one failed while the account's keys were
+  made and waited for a retry minutes later.
 - **Names draw their custom emoji and colour everywhere.** The line above a bot's answer to a slash
   command ("*name* used /leaderboard") printed `:fire:` as text and the profile colour instead of the
   member's role colour. The same raw shortcodes showed for bot, webhook, bridged and remote authors in
