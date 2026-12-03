@@ -4,6 +4,7 @@
  * hidden when this instance hides it (instance_server_blocks.media_hidden).
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+vi.mock('@/components/DisplayName.vue', async () => ({ default: (await import('../../../tests/helpers/displayNameStub')).DisplayNameStub }))
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { defineComponent, h, ref } from 'vue'
 
@@ -34,6 +35,7 @@ vi.mock('@/composables/useChannelMessagePermissions', async () => {
   return { useChannelMessagePermissions: () => ({ canPinMessages: computed(() => s.canPinInChannel) }) }
 })
 vi.mock('@/stores/useServerChannel', () => ({ useServerChannelStore: () => ({ get currentServerId() { return s.currentServerId } }) }))
+vi.mock('@/stores/useServerRoles', () => ({ useServerRolesStore: () => ({ ensureServerLoaded: async () => {}, getUserRoleColor: () => null }) }))
 vi.mock('@/composables/usePinActions', () => ({ usePinActions: () => ({ setPinned: vi.fn() }) }))
 vi.mock('@/stores/usePins', () => ({
   pinScopeKey: (channelId?: string | null, conversationId?: string | null) =>
@@ -70,7 +72,7 @@ async function mountPopup(props: Record<string, unknown>) {
     props: { isVisible: true, ...props },
     global: {
       stubs: {
-        Teleport: true, Transition: false, Avatar: true, LoadingSpinner: true, Icon: true, EmptyState: true, DisplayName: true,
+        Teleport: true, Transition: false, Avatar: true, LoadingSpinner: true, Icon: true, EmptyState: true, 
         UnifiedMessageContent: ContentStub, BridgeSourceBadge: true,
       },
       mocks: { $t: (key: string) => key },
@@ -100,7 +102,8 @@ describe('PinnedMessagesPopup', () => {
     expect(w.findComponent({ name: 'BridgeSourceBadge' }).props('source')).toBe(platform)
     expect(w.get('.message-author').attributes('style')).toContain('var(--text-primary)')
     expect(w.findComponent({ name: 'Avatar' }).props('src')).toBe('https://cdn.test/s.png')
-    expect(w.findComponent({ name: 'DisplayName' }).exists()).toBe(false)
+    // Drawn as a name of no profile: its emoji resolve, no profile is looked up.
+    expect(w.getComponent({ name: 'DisplayName' }).props()).toMatchObject({ userId: null, fallback: 'Sam' })
   })
 
   it('offers Unpin in a conversation after a copy of a remote server was the last server viewed', async () => {
@@ -134,7 +137,7 @@ describe('PinnedMessagesPopup', () => {
     const w = await mountPopup({ channelId: 'c1' })
     expect(w.get('.message-author').text()).toBe('Gus')
     expect(w.find('.message-author').text()).not.toContain('Unknown')
-    expect(w.findComponent({ name: 'DisplayName' }).exists()).toBe(false)
+    expect(w.getComponent({ name: 'DisplayName' }).props()).toMatchObject({ userId: null, fallback: 'Gus' })
     expect(w.get('.message-avatar').attributes('src')).toBe('https://cdn.discordapp.com/avatars/42/a.png')
   })
 
@@ -165,7 +168,7 @@ describe('PinnedMessagesPopup', () => {
     expect(single).toHaveBeenCalledTimes(1)
     expect(w.findAll('.message-author').map(a => a.text())).toEqual(['Deploy Bot', 'Deploy Bot'])
     expect(w.findAll('.message-avatar').map(a => a.attributes('src'))).toEqual(['https://cdn.test/bot.png', 'https://cdn.test/bot.png'])
-    expect(w.findComponent({ name: 'DisplayName' }).exists()).toBe(false)
+    expect(w.findAllComponents({ name: 'DisplayName' }).map(d => d.props('fallback'))).toEqual(['Deploy Bot', 'Deploy Bot'])
   })
 
   it('keeps the member profile for a pin a person wrote', async () => {

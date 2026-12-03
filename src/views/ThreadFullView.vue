@@ -171,11 +171,11 @@
               />
               <div class="message-content">
                 <div class="message-header">
-                  <span v-if="parentForeignAuthor" class="username">
-                    {{ parentForeignAuthor.name }}
+                  <span v-if="parentForeignAuthor" class="username" :style="{ color: parentAuthor.usernameColor.value }">
+                    <DisplayName :fallback="parentForeignAuthor.name" />
                     <BridgeSourceBadge v-if="getBridgeSource(thread.parent_message)" :source="getBridgeSource(thread.parent_message)!" />
                   </span>
-                  <span v-else class="username" :style="{ color: getColor(getHarmonyProfileUserId(thread.parent_message)).value }">
+                  <span v-else class="username" :style="{ color: parentAuthor.usernameColor.value }">
                     <DisplayName :userId="getHarmonyProfileUserId(thread.parent_message)" />
                     <FederatedUserBadge :user-id="getHarmonyProfileUserId(thread.parent_message)" />
                   </span>
@@ -282,6 +282,7 @@ import { useEncryptionFallbackPrompt } from '@/composables/useEncryptionFallback
 import { useProfileStore } from '@/stores/useProfile'
 import Avatar from '@/components/common/Avatar.vue'
 import DisplayName from '@/components/DisplayName.vue'
+import { useMessageAuthorPresentation } from '@/composables/useMessageAuthorPresentation'
 import FederatedUserBadge from '@/components/messages/FederatedUserBadge.vue'
 import { getHarmonyProfileUserId, getForeignAuthor, getBridgeSource } from '@/utils/messageAuthor'
 import BridgeSourceBadge from '@/components/messages/BridgeSourceBadge.vue'
@@ -332,7 +333,6 @@ const router = useRouter()
 
 const { 
   getUserDisplayName: getDisplayName, 
-  getUserColor: getColor,
   getUserAvatarUrl: getAvatarUrl 
 } = useUserData()
 
@@ -385,6 +385,11 @@ const composerElement = computed(() => messageInputRef.value?.composerRef || nul
 // State
 const thread = ref<ThreadWithDetails | null>(null)
 const parentForeignAuthor = computed(() => getForeignAuthor(thread.value?.parent_message))
+// Name colour of the parent's author: role, bot or bridge colour, as in the channel.
+const parentAuthor = useMessageAuthorPresentation(
+  computed(() => (thread.value?.parent_message as Message | null | undefined) ?? null),
+  { serverId: () => thread.value?.server_id ?? null },
+)
 // A deleted thread returns the view to its channel; one opened from a link or notice after its
 // deletion says so.
 const { checkMissing: checkThreadMissing } = useOpenThreadGone(thread, (how) => {

@@ -193,6 +193,23 @@ Text a user sees goes through `t()` with its key in every file of `src/locales/`
 - `npm run lint:i18n` flags literal text in templates; CI runs it. `src/__tests__/locales.test.ts` checks
   that every locale has every key with the same placeholders, and that each message compiles.
 
+### Names
+
+A person's or bot's name in template text is `<DisplayName>` (`src/components/DisplayName.vue`). It
+draws custom emoji (`:fire:`) and unicode emoji in the name and, with `colored`, the name colour: the
+highest coloured role in `serverId`, else the profile colour (`useNameColor`).
+
+- A profile: `<DisplayName :user-id="id" />`, with `:fallback` for the name while the profile loads.
+- No profile (bots, webhooks, bridged and remote authors, link previews): `<DisplayName :fallback="name" />`.
+  Bot names take `:color="BOT_NAME_COLOR"` where names are coloured.
+- A name inside a sentence: `<i18n-t>` with the name in its slot.
+- Name colour comes from `useNameColor` (or `useMessageAuthorPresentation` for message authors), never
+  from a role lookup of the component's own.
+- Attributes (`aria-label`, `title`, `alt`) take plain text; `plainDisplayName()` drops shortcodes.
+- `npm run lint:names` flags names interpolated as text; CI runs it. Text that is not a name (a
+  command, a role, a count) is marked with
+  `<!-- eslint-disable-next-line vue/no-restricted-syntax -- reason -->`.
+
 ### Backend Code
 
 - Use services for business logic

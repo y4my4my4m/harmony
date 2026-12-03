@@ -40,6 +40,10 @@ vi.mock('@/stores/useServerChannel', () => ({
   useServerChannelStore: () => loose({ currentServerId: null, currentServer: null, channels: [], servers: [] }),
 }))
 vi.mock('@/stores/useServerRoles', () => ({ useServerRolesStore: () => loose({ getUserRoleColor: () => null }) }))
+vi.mock('@/stores/useBotInteractions', () => ({
+  useBotInteractionsStore: () => ({ rowsFor: () => [], listen: () => {}, resync: async () => {}, noteMessage: () => {}, dismiss: () => {} }),
+  interactionTime: () => 0,
+}))
 vi.mock('@/stores/useChat', () => ({
   useChatStore: () => loose({ hasNewerMessages: false, allMessagesLoaded: true, loadingOlderMessages: false }),
 }))

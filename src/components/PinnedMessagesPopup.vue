@@ -58,7 +58,7 @@
                   <!-- The author and time are the jump control; the list item stays clickable for the pointer. -->
                   <button type="button" class="message-info jump-btn" @click.stop="jumpToMessage(message.id)">
                     <span class="message-author" :style="{ color: getAuthorColor(message) }">
-                      <template v-if="foreignAuthorOf(message)">{{ foreignAuthorOf(message)!.name }}</template>
+                      <DisplayName v-if="foreignAuthorOf(message)" :fallback="foreignAuthorOf(message)!.name" />
                       <DisplayName v-else :userId="message.user_id" :fallback="getUserDisplayName(message.user_id)" />
                       <BridgeSourceBadge v-if="getBridgeSource(message)" :source="getBridgeSource(message)!" />
                     </span>
@@ -96,7 +96,9 @@
                 </div>
                 <div v-if="message.metadata?.pinner" class="pinned-by">
                   <Icon name="pin" :size="10" aria-hidden="true" />
-                  {{ t('chatNav.pinned.by', { name: message.metadata.pinner.display_name || message.metadata.pinner.username }) }}
+                  <i18n-t keypath="chatNav.pinned.by" scope="global" tag="span">
+                    <template #name><DisplayName :user-id="message.pinned_by" :fallback="message.metadata.pinner.display_name || message.metadata.pinner.username" /></template>
+                  </i18n-t>
                 </div>
               </li>
             </ul>
@@ -131,6 +133,7 @@ import { getBridgedAuthor, getBridgeSource, getForeignAuthor, getWebhookAuthor, 
 import { bridgedAuthorColor } from '@/services/bridgedChannelUsersService'
 import { ensureBot, getCachedBot } from '@/composables/useMessageAuthorPresentation'
 import { BOT_NAME_COLOR } from '@/utils/botUtils'
+import { useNameColor } from '@/composables/useNameColor'
 import BridgeSourceBadge from '@/components/messages/BridgeSourceBadge.vue'
 
 interface Props {
@@ -155,7 +158,6 @@ const { canPinMessages: canPinInChannel } = useChannelMessagePermissions(
 )
 const { 
   getUserDisplayName: getDisplayName, 
-  getUserColor: getColor,
   getUserAvatarUrl: getAvatarUrl
 } = useUserData()
 
@@ -224,11 +226,6 @@ const getUserDisplayName = (userId?: string) => {
   return getDisplayName(userId).value
 }
 
-const getUserColorValue = (userId?: string) => {
-  if (!userId) return undefined
-  return getColor(userId).value
-}
-
 const getUserAvatar = (userId?: string) => {
   if (!userId) return '/default_avatar.webp'
   return getAvatarUrl(userId).value
@@ -259,13 +256,14 @@ const getAuthorAvatar = (message: Message) => {
   return getUserAvatar(message.user_id)
 }
 
+const { nameColor } = useNameColor()
 const getAuthorColor = (message: Message) => {
   if (isBridgedAuthorMessage(message)) {
     const bridged = getBridgedAuthor(message)
     return bridgedAuthorColor(bridged?.platform, bridged?.id)
   }
   if (isBotAuthorMessage(message)) return BOT_NAME_COLOR
-  return getUserColorValue(message.user_id)
+  return message.user_id ? nameColor(message.user_id, props.conversationId ? null : serverChannelStore.currentServerId) : undefined
 }
 
 const formatTimestamp = (date: Date | string) => {

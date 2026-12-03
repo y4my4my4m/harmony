@@ -40,7 +40,7 @@
             />
             <div class="reply-content">
               <div class="reply-author">
-                <span class="author-name">{{ effectiveReplyToPost.author?.display_name }}</span>
+                <span class="author-name"><DisplayName :userId="effectiveReplyToPost.author?.id" :fallback="effectiveReplyToPost.author?.display_name" /></span>
                 <span class="author-handle">{{ effectiveReplyToPost.author?.handle }}</span>
               </div>
               <div class="reply-text">
@@ -64,7 +64,7 @@
             />
             <div class="quote-content">
               <div class="quote-author">
-                <span class="author-name">{{ quoteAuthor?.display_name || quotePost.author?.display_name }}</span>
+                <span class="author-name"><DisplayName :userId="quoteAuthor?.id || quotePost.author_id" :fallback="quoteAuthor?.display_name || quotePost.author?.display_name" /></span>
                 <span class="author-handle">@{{ quoteAuthor?.username || quotePost.author?.username }}</span>
               </div>
               <div class="quote-text">
@@ -161,7 +161,7 @@
                           :userId="suggestion.id"
                           :fallback="suggestion.display_name || suggestion.username"
                         />
-                        <template v-else>{{ suggestion.display_name || suggestion.username }}</template>
+                        <DisplayName v-else :fallback="suggestion.display_name || suggestion.username" />
                       </span>
                       <span v-if="suggestion.username && suggestion.display_name !== suggestion.username" class="suggest-username">@{{ suggestion.username }}</span>
                       <span v-if="suggestion.handle && suggestion.handle.includes('@')" class="suggest-domain">{{ suggestion.handle }}</span>

@@ -153,7 +153,7 @@
                     class="user-name"
                     :style="memberNameStyle(item.nameColor)"
                   >
-                    {{ item.bridgedUser.displayName || item.bridgedUser.username }}
+                    <DisplayName :fallback="item.bridgedUser.displayName || item.bridgedUser.username" />
                   </span>
                   <span class="sr-only">{{ memberStateText(item) }}</span>
                   <span class="member-bridge-badge" aria-hidden="true">
@@ -194,7 +194,7 @@
               />
               <div class="user-info">
                 <div class="user-name-row">
-                  <span class="user-name" :style="botNameStyle">{{ item.bot.displayName }}</span>
+                  <span class="user-name" :style="botNameStyle"><DisplayName :fallback="item.bot.displayName" /></span>
                   <span class="bot-tag">{{ $t('bots.badge.bot') }}</span>
                   <span class="sr-only">{{ memberStateText(item) }}</span>
                 </div>
@@ -398,6 +398,7 @@ import { authContextService } from '@/services/AuthContextService';
 import { memberDirectory as directory } from '@/services/memberDirectory';
 import { UserStatus } from '@/types';
 import { useUserData, DEFAULT_USER_COLOR } from '@/composables/useUserData';
+import { useNameColor } from '@/composables/useNameColor';
 import { useLayoutState } from '@/composables/useLayoutState';
 import { useHapticSettings } from '@/composables/useHapticSettings';
 import { roleService, type ServerRole } from '@/services/RoleService';
@@ -436,14 +437,12 @@ const { t } = useI18n();
 const windowed = computed(() =>
   directory.mode === 'windowed' && directory.serverId === serverChannelStore.currentServerId);
 
-// Same precedence as chat authors (MessageDisplay.resolveChatUserColor):
-// highest colored role in the current server, then profile color. Uncoloured
-// members return undefined and take the .user-name token.
+// The name colour of chat authors (useNameColor). Uncoloured members return undefined and take
+// the .user-name token.
+const { nameColor } = useNameColor();
 const memberNameColor = (userId: string): string | undefined => {
-  const serverId = serverChannelStore.currentServerId;
-  const roleColor = serverId ? serverRolesStore.getUserRoleColor(serverId, userId) : null;
-  const color = roleColor || getUserColor(userId).value;
-  return color && color !== DEFAULT_USER_COLOR ? color : undefined;
+  const color = nameColor(userId, serverChannelStore.currentServerId);
+  return color !== DEFAULT_USER_COLOR ? color : undefined;
 };
 
 // A custom property, not `color`: the offline rule derives its dimmed colour
@@ -462,7 +461,6 @@ let fetchCallCounter = 0;
 const {
   getUserAvatarUrl,
   getUserDisplayName,
-  getUserColor,
   getUsersInContext,
   isUserOnline,
   getUserStatus,

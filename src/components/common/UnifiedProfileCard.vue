@@ -27,11 +27,11 @@
         <h3 class="user-name" :style="{ color: user.color || undefined }">
           <button v-if="isInteractive" type="button" class="card-name-btn" @click.stop="handleClick">
             <DisplayName v-if="user.id" :user-id="user.id" :fallback="displayName" :color="user.color || undefined" />
-            <template v-else>{{ displayName }}</template>
+            <DisplayName v-else :fallback="displayName" />
           </button>
           <template v-else>
             <DisplayName v-if="user.id" :user-id="user.id" :fallback="displayName" :color="user.color || undefined" />
-            <template v-else>{{ displayName }}</template>
+            <DisplayName v-else :fallback="displayName" />
           </template>
         </h3>
         <p class="user-handle">{{ displayHandle }}</p>

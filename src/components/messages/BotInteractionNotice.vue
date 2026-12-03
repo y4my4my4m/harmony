@@ -1,8 +1,6 @@
 <template>
-  <div v-if="rows.length > 0" class="bot-interactions" aria-live="polite">
+  <div class="bot-interactions" aria-live="polite">
     <div
-      v-for="row in rows"
-      :key="row.id"
       class="bot-interaction"
       :class="`phase-${interactionPhase(row)}`"
       data-testid="bot-interaction-notice"
@@ -34,7 +32,7 @@
       <div v-if="row.replies.length > 0" class="bot-interaction-replies">
         <div class="bot-interaction-author">
           <Avatar :src="botAvatar(row)" size="sm" class="bot-interaction-author-avatar" />
-          <span class="bot-interaction-author-name">{{ botName(row) }}</span>
+          <span class="bot-interaction-author-name"><DisplayName :fallback="botName(row)" :color="BOT_NAME_COLOR" /></span>
           <span class="bot-interaction-badge">{{ t('message.badge.bot') }}</span>
         </div>
         <div
@@ -67,34 +65,29 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, watch } from 'vue'
 import Avatar from '@/components/common/Avatar.vue'
+import DisplayName from '@/components/DisplayName.vue'
 import Icon from '@/components/common/Icon.vue'
 import UnifiedMessageContent from '@/components/UnifiedMessageContent.vue'
 import { useT } from '@/composables/useT'
 import { useServerMediaHidden } from '@/composables/useInstanceMediaHidden'
+import { BOT_NAME_COLOR } from '@/utils/botUtils'
 import {
   interactionPhase,
   interactionStatusAttr,
   useBotInteractionsStore,
   type BotInteractionEntry,
 } from '@/stores/useBotInteractions'
-import type { Message } from '@/types'
 
+// One slash command line of the viewer, drawn at its place among the messages (MessageDisplay).
 const props = defineProps<{
-  channelId: string
-  threadId?: string | null
-  /** The list this notice ends; a public reply in it answers its row. */
-  messages: readonly Message[]
+  row: BotInteractionEntry
   serverId?: string | null
 }>()
 
 const { t } = useT()
 const store = useBotInteractionsStore()
 const mediaHidden = useServerMediaHidden(() => props.serverId ?? null)
-
-const scope = computed(() => ({ channelId: props.channelId, threadId: props.threadId ?? null }))
-const rows = computed(() => store.rowsFor(scope.value.channelId, scope.value.threadId))
 
 const botName = (row: BotInteractionEntry) =>
   row.bot?.display_name?.trim() || row.bot?.username || t('bots.commands.notice.someBot')
@@ -113,24 +106,6 @@ function statusText(row: BotInteractionEntry): string {
     default: return ''
   }
 }
-
-onMounted(() => store.listen())
-
-// Opening a channel or thread re-reads its rows: a push missed while elsewhere.
-watch(scope, (next) => { void store.resync(next) }, { immediate: true })
-
-// Rows the list answers: the newest messages, as they arrive.
-const RECENT = 30
-watch(
-  () => [props.messages.length, props.messages[props.messages.length - 1]?.id],
-  () => {
-    if (rows.value.length === 0) return
-    for (const message of props.messages.slice(-RECENT)) {
-      if (message.metadata?.interaction) store.noteMessage(message)
-    }
-  },
-  { immediate: true },
-)
 </script>
 
 <style scoped>

@@ -16,7 +16,7 @@
         <BotAvatar :bot="detailBot" :size="64" :show-status="true" :online="isOnline(detailBot.id)" />
         <div class="bot-hero-text">
           <div class="bot-title">
-            <h3>{{ botName(detailBot) }}</h3>
+            <h3><DisplayName :fallback="botName(detailBot)" /></h3>
             <span class="bot-badge">{{ t('bots.badge.bot') }}</span>
             <span v-if="detailBot.bot_type === 'bridge'" class="bot-badge bridge">{{ t('bots.badge.bridge') }}</span>
             <span v-if="detailBot.is_public === false" class="bot-badge muted">{{ t('bots.badge.private') }}</span>
@@ -300,7 +300,7 @@
             <BotAvatar :bot="bot" :size="44" :show-status="true" :online="isOnline(bot.id)" />
             <span class="bot-row-main">
               <span class="bot-title">
-                <span class="bot-name">{{ botName(bot) }}</span>
+                <span class="bot-name"><DisplayName :fallback="botName(bot)" /></span>
                 <span v-if="bot.is_verified" class="verified" :title="t('bots.badge.verified')">
                   <Icon name="check-circle" :size="14" />
                 </span>
@@ -463,6 +463,7 @@ import {
 } from '@/utils/botUtils'
 import BaseModal from '@/components/common/BaseModal.vue'
 import BotAvatar from '@/components/common/BotAvatar.vue'
+import DisplayName from '@/components/DisplayName.vue'
 import Icon from '@/components/common/Icon.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'

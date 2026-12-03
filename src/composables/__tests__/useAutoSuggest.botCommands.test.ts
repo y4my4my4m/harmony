@@ -144,6 +144,17 @@ describe('useAutoSuggest bot commands', () => {
     expect(auto.suggestions.value.map((s) => s.name)).toEqual(['bridge clone-server'])
   })
 
+  it('lists every command of a bot whose name starts with what was typed, after commands named so', async () => {
+    const { auto, type } = setup({ channelId: CHANNEL, threadId: null })
+    await type('/weatherb')
+    expect(auto.suggestions.value.map((s) => s.name)).toEqual(['weather', '天気', 'bridge clone-server'])
+    await type('/weather')
+    expect(auto.suggestions.value.filter((s) => s.isBotCommand).map((s) => s.name))
+      .toEqual(['weather', '天気', 'bridge clone-server'])
+    await type('/giph')
+    expect(auto.suggestions.value.map((s) => s.name)).toEqual(['gif'])
+  })
+
   it('asks for the thread in a thread', async () => {
     const { type } = setup({ channelId: CHANNEL, threadId: THREAD })
     await type('/')

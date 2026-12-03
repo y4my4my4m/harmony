@@ -201,7 +201,7 @@
                       <!-- Direct Chat Name -->
                       <template v-else>
                         <DisplayName v-if="entry.conversation.other_user?.id" :user-id="entry.conversation.other_user.id" :truncate="true" />
-                        <template v-else>{{ getConversationDisplayName(entry.conversation) }}</template>
+                        <DisplayName v-else :fallback="getConversationDisplayName(entry.conversation)" />
                       </template>
                     </span>
                     <span class="sr-only">{{ conversationStateText(entry.conversation) }}</span>

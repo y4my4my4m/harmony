@@ -33,7 +33,7 @@
         <div class="ban-user">
           <img :src="ban.avatar_url || '/default_avatar.webp'" alt="" class="ban-avatar" />
           <div class="ban-info">
-            <span class="ban-display-name">{{ displayName(ban) }}</span>
+            <span class="ban-display-name"><DisplayName :user-id="ban.user_id" :fallback="displayName(ban)" /></span>
             <span class="ban-username">@{{ ban.username }}</span>
           </div>
         </div>
@@ -65,6 +65,7 @@
 
 <script setup lang="ts">
 import { ref, onMounted, nextTick } from 'vue'
+import DisplayName from '@/components/DisplayName.vue'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import { useToast } from 'vue-toastification'

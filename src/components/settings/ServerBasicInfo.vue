@@ -89,7 +89,7 @@
               <path fill="#faa61a" d="M5 16L3 5l5.5 5L12 4l3.5 6L21 5l-2 11H5zM12 13l-3-3l-2 2l5 5l5-5l-2-2l-3 3z"/>
             </svg>
             <template v-if="copyOwner">
-              <span class="owner-name">{{ copyOwner.displayName }}</span>
+              <span class="owner-name"><DisplayName :fallback="copyOwner.displayName" /></span>
               <span v-if="copyOwner.handle" class="owner-handle">{{ copyOwner.handle }}</span>
             </template>
             <span v-else class="owner-name">{{ $t('serverCopy.owner.unknown') }}</span>
@@ -254,6 +254,7 @@ import { withRenderFallback } from '@/utils/renderFallback'
 import { imageSourceError } from '@/utils/uploadValidation'
 import { useImageCrop } from '@/composables/useImageCrop'
 import ServerIcon from '@/components/common/ServerIcon.vue'
+import DisplayName from '@/components/DisplayName.vue'
 import ToggleSwitch from '@/components/common/ToggleSwitch.vue'
 
 const { t } = useI18n()

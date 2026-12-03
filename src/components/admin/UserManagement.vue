@@ -177,7 +177,7 @@
         <h3>
           <Icon name="server" :size="20" />
           <i18n-t keypath="admin.users.serversFor" tag="span">
-            <template #name><DisplayName v-if="selectedUserForServers?.id" :user-id="selectedUserForServers.id" :fallback="selectedUserForServers?.display_name || selectedUserForServers?.username" /><template v-else>{{ selectedUserForServers?.display_name || selectedUserForServers?.username }}</template></template>
+            <template #name><DisplayName :user-id="selectedUserForServers?.id" :fallback="selectedUserForServers?.display_name || selectedUserForServers?.username" /></template>
           </i18n-t>
         </h3>
         <button @click="closeServersModal" class="close-btn" :aria-label="t('common.close')">

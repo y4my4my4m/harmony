@@ -44,11 +44,11 @@
             @click.stop="handleClick"
           >
             <DisplayName v-if="user.id" :userId="user.id" :fallback="displayName" :truncate="true" />
-            <template v-else>{{ displayName }}</template>
+            <DisplayName v-else :fallback="displayName" />
           </button>
           <template v-else>
             <DisplayName v-if="user.id" :userId="user.id" :fallback="displayName" :truncate="true" />
-            <template v-else>{{ displayName }}</template>
+            <DisplayName v-else :fallback="displayName" />
           </template>
           <Icon v-if="isVerified" name="verified" class="verified-badge" />
           <SupporterBadge v-if="user.id" :user-id="user.id" />

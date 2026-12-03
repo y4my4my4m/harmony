@@ -93,7 +93,7 @@
           <div class="profile-info">
             <div class="name-section">
               <h1 class="display-name" :style="{ color: userColor }">
-                <template v-if="isBridged">{{ displayName }}</template>
+                <DisplayName v-if="isBridged" :fallback="displayName" />
                 <DisplayName v-else :userId="user!.id" :fallback="displayName" :color="userColor" />
                 <span v-if="getUserVerified(user)" class="verified-badge">
                   <Icon name="check-circle" class="verified-icon" />

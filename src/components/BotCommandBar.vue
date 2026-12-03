@@ -14,7 +14,7 @@
         <Avatar :src="botAvatar" size="mini" class="bot-command-avatar" />
         <span class="bot-command-name">/{{ command.fullName }}</span>
       </span>
-      <span class="bot-command-bot">{{ botName }}</span>
+      <span class="bot-command-bot"><DisplayName :fallback="botName" /></span>
       <span v-if="leafDescription" class="bot-command-description">{{ leafDescription }}</span>
       <button
         type="button"
@@ -30,7 +30,7 @@
       </button>
     </div>
 
-    <div class="bot-command-fields">
+    <div class="bot-command-fields" :class="{ 'has-fields': command.options?.length }">
       <div
         v-for="option in command.options"
         :key="option.name"
@@ -164,7 +164,7 @@
               @mousemove="memberIndex = index"
             >
               <Avatar :src="member.avatarUrl" size="xs" />
-              <span class="bot-command-member-name">{{ member.displayName || member.username }}</span>
+              <span class="bot-command-member-name"><DisplayName :user-id="member.id" :fallback="member.displayName || member.username" /></span>
               <span class="bot-command-member-handle">{{ member.username }}</span>
             </li>
           </ul>
@@ -222,6 +222,7 @@
 import { computed, nextTick, onMounted, reactive, ref, useId, watch } from 'vue'
 import { memberDirectory } from '@/services/memberDirectory'
 import Avatar from '@/components/common/Avatar.vue'
+import DisplayName from '@/components/DisplayName.vue'
 import { useT } from '@/composables/useT'
 import type { ActiveBotCommand } from '@/composables/useAutoSuggest'
 import {
@@ -647,9 +648,12 @@ defineExpose({ submit, focusFirst })
 }
 
 .bot-command-fields {
+  /* Label row and control height of every field; the send button sits on the control row. */
+  --bot-command-label-h: 16px;
+  --bot-command-control-h: 36px;
   display: flex;
   flex-wrap: wrap;
-  align-items: flex-end;
+  align-items: flex-start;
   gap: 8px 12px;
 }
 
@@ -666,6 +670,8 @@ defineExpose({ submit, focusFirst })
   display: inline-flex;
   align-items: baseline;
   gap: 2px;
+  height: var(--bot-command-label-h);
+  line-height: var(--bot-command-label-h);
   font-size: 12px;
   font-weight: 600;
   color: var(--text-primary);
@@ -677,7 +683,8 @@ defineExpose({ submit, focusFirst })
 
 .bot-command-input {
   width: 100%;
-  min-height: 32px;
+  box-sizing: border-box;
+  height: var(--bot-command-control-h);
   padding: 6px 8px;
   border-radius: 6px;
   border: 1px solid var(--border-color);
@@ -713,7 +720,7 @@ defineExpose({ submit, focusFirst })
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  min-height: 32px;
+  min-height: var(--bot-command-control-h);
   padding: 0;
   border: none;
   background: none;
@@ -812,8 +819,8 @@ defineExpose({ submit, focusFirst })
 .bot-command-send {
   flex-shrink: 0;
   margin-left: auto;
-  width: 36px;
-  height: 36px;
+  width: var(--bot-command-control-h);
+  height: var(--bot-command-control-h);
   border-radius: 50%;
   border: none;
   display: flex;
@@ -822,6 +829,10 @@ defineExpose({ submit, focusFirst })
   background-color: var(--harmony-primary-fill, var(--harmony-primary));
   color: var(--text-on-primary);
   cursor: pointer;
+}
+
+.bot-command-fields.has-fields .bot-command-send {
+  margin-top: calc(var(--bot-command-label-h) + 4px);
 }
 
 .bot-command-send:hover {
@@ -848,9 +859,8 @@ defineExpose({ submit, focusFirst })
     flex-basis: 100%;
   }
 
-  .bot-command-send {
-    width: 40px;
-    height: 40px;
+  .bot-command-fields {
+    --bot-command-control-h: 40px;
   }
 }
 

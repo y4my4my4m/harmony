@@ -48,6 +48,16 @@ vi.mock('@/components/common/Icon.vue', () => stub('Icon'))
 vi.mock('@/components/common/LoadingSpinner.vue', () => stub('LoadingSpinner'))
 vi.mock('@/components/common/ServerIcon.vue', () => stub('ServerIcon'))
 vi.mock('@/components/settings/BridgeBotGuide.vue', () => stub('BridgeBotGuide'))
+vi.mock('@/components/DisplayName.vue', async () => {
+  const { defineComponent, h } = await import('vue')
+  return {
+    default: defineComponent({
+      name: 'DisplayName',
+      props: { userId: String, fallback: String },
+      setup: (props) => () => h('span', props.fallback),
+    }),
+  }
+})
 
 const BOT = {
   id: 'bot-1',

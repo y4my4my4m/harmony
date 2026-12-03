@@ -7,6 +7,25 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Added
+
+- **Typing a bot's name after `/` lists its commands.** `/ody` offers every command of Ody, after any
+  command whose own name holds the text.
+
+### Fixed
+
+- **Names draw their custom emoji and colour everywhere.** The line above a bot's answer to a slash
+  command ("*name* used /leaderboard") printed `:fire:` as text and the profile colour instead of the
+  member's role colour. The same raw shortcodes showed for bot, webhook, bridged and remote authors in
+  message headers, threads and pinned messages, the second and third names in "… are typing", the
+  member list's bots and bridged people, autocomplete, the command bar, notifications, system lines,
+  reactions, profile cards, link previews, Drive, moderation, settings and admin lists. Pinned
+  messages and thread headers now colour a member by role, as the channel does.
+- **An answer only you can see stays where it arrived.** A private reply to a slash command was
+  drawn after the newest message, so an earlier command's answer sat below a later public one. It now
+  sits among the messages at its time, as on Discord, and scrolls up with them.
+- The command bar's send button lines up with the option field instead of the hint below it.
+
 ## [1.9.9] - 2026-12-02
 
 ### Added

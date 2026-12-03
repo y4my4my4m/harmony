@@ -25,7 +25,7 @@ vi.mock('@/services/botCommandService', () => ({ getMyBotInteractions: getMine }
 const chat = vi.hoisted(() => ({ currentChannelId: '', revalidateRecentMessages: vi.fn() }))
 vi.mock('@/stores/useChat', () => ({ useChatStore: () => chat }))
 
-import { interactionPhase, interactionStatusAttr, useBotInteractionsStore } from '@/stores/useBotInteractions'
+import { interactionPhase, interactionStatusAttr, interactionTime, useBotInteractionsStore } from '@/stores/useBotInteractions'
 
 const push = (payload: Record<string, any>) => {
   for (const handler of handlers.get('bot_interaction:update') ?? []) handler({ type: 'bot_interaction:update', ...payload })
@@ -245,6 +245,28 @@ describe('useBotInteractions', () => {
     getMine.mockResolvedValueOnce([])
     push({ id: ID, status: 'responded', ephemeral: true, reply: reply('r2', 'Second'), reply_count: 2 })
     expect(getMine).toHaveBeenCalledWith([ID])
+  })
+
+  it('orders a channel\'s lines by their place among the messages: first reply, else invocation', async () => {
+    const store = useBotInteractionsStore()
+    vi.setSystemTime(Date.parse('2026-11-10T00:10:00Z'))
+    const early = invoke(store, 'a0000000-0000-4000-8000-0000000000e1')
+    vi.setSystemTime(Date.parse('2026-11-10T00:20:00Z'))
+    const late = invoke(store, 'a0000000-0000-4000-8000-0000000000e2')
+    expect(interactionTime(early)).toBe(Date.parse('2026-11-10T00:10:00Z'))
+    expect(store.rowsFor(CHANNEL, null).map((row) => row.id)).toEqual([early.id, late.id])
+    // A reply moves the first line after the second's invocation.
+    early.replies = [reply('r1', 'Sunny') as any]
+    early.replies[0].created_at = '2026-11-10T00:30:00Z'
+    expect(interactionTime(early)).toBe(Date.parse('2026-11-10T00:30:00Z'))
+    expect(store.rowsFor(CHANNEL, null).map((row) => row.id)).toEqual([late.id, early.id])
+  })
+
+  it('a pushed row of another tab dates its invocation from the remaining expiry', async () => {
+    const store = useBotInteractionsStore()
+    vi.setSystemTime(Date.parse('2026-11-10T01:00:00Z'))
+    push({ id: ID, bot_id: bot.id, channel_id: CHANNEL, thread_id: null, command_name: 'weather', status: 'delivered', expires_in_ms: 840_000 })
+    expect(store.rows[ID].at).toBe(Date.parse('2026-11-10T00:59:00Z'))
   })
 
   it('an offline refusal is a local line; dismiss removes rows', async () => {

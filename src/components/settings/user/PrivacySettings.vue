@@ -168,7 +168,7 @@
           <div class="user-info">
             <Avatar :src="user.avatar_url" size="sm" class="user-avatar" />
             <div class="user-details">
-              <span class="user-name">{{ user.display_name }}</span>
+              <span class="user-name"><DisplayName :user-id="user.id" :fallback="user.display_name" /></span>
               <span class="user-username">{{ user.username }}</span>
             </div>
           </div>
@@ -201,7 +201,7 @@
           <div class="user-info">
             <Avatar :src="user.avatar_url" size="sm" class="user-avatar" />
             <div class="user-details">
-              <span class="user-name">{{ user.display_name }}</span>
+              <span class="user-name"><DisplayName :user-id="user.id" :fallback="user.display_name" /></span>
               <span class="user-username">{{ user.username }}</span>
             </div>
           </div>
@@ -234,6 +234,7 @@ import { usePhotoDetailsSettingsStore } from '@/stores/photoDetailsSettings'
 // Components
 import ToggleSwitch from '@/components/common/ToggleSwitch.vue'
 import Avatar from '@/components/common/Avatar.vue'
+import DisplayName from '@/components/DisplayName.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import ShieldIcon from '@/components/icons/Shield.vue'
 import EncryptionSettings from '@/components/encryption/EncryptionSettings.vue'

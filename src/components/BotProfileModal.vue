@@ -27,7 +27,7 @@
           <div class="profile-info">
             <div class="name-section">
               <h1 class="display-name" :style="{ color: BOT_NAME_COLOR }">
-                <span class="display-name-text">{{ view.displayName }}</span>
+                <span class="display-name-text"><DisplayName :fallback="view.displayName" /></span>
                 <span class="bot-tag">{{ t('bots.badge.bot') }}</span>
                 <span v-if="profile?.isVerified" class="verified-badge" :title="t('bots.badge.verified')">
                   <Icon name="check-circle" class="verified-icon" />
@@ -176,6 +176,7 @@ import { useRouter } from 'vue-router'
 import { useToast } from 'vue-toastification'
 import BaseModal from '@/components/common/BaseModal.vue'
 import Avatar from '@/components/common/Avatar.vue'
+import DisplayName from '@/components/DisplayName.vue'
 import Icon from '@/components/common/Icon.vue'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import ServerIcon from '@/components/common/ServerIcon.vue'

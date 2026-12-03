@@ -25,7 +25,7 @@
           />
 
           <div class="bot-info">
-            <h4>{{ botName(installation.bot) }}</h4>
+            <h4><DisplayName :fallback="botName(installation.bot)" /></h4>
             <p>{{ installation.bot.bio || t('bots.noDescription') }}</p>
             <span class="install-date">{{ t('bots.server.addedOn', { time: relativeTime(installation.installed_at) }) }}</span>
           </div>
@@ -91,7 +91,7 @@
             </div>
 
             <div class="bot-info">
-              <h4>{{ botName(bot) }}</h4>
+              <h4><DisplayName :fallback="botName(bot)" /></h4>
               <p class="bot-bio">{{ bot.bio || t('bots.noDescription') }}</p>
             </div>
 
@@ -129,7 +129,7 @@
         <div class="bot-preview">
           <BotAvatar :bot="selectedBot" :size="48" />
           <div class="bot-preview-text">
-            <h4>{{ botName(selectedBot) }}</h4>
+            <h4><DisplayName :fallback="botName(selectedBot)" /></h4>
             <p>{{ selectedBot.bio || t('bots.noDescription') }}</p>
           </div>
         </div>
@@ -298,6 +298,7 @@ import {
 } from '@/utils/botUtils'
 import BaseModal from '@/components/common/BaseModal.vue'
 import BotAvatar from '@/components/common/BotAvatar.vue'
+import DisplayName from '@/components/DisplayName.vue'
 import Icon from '@/components/common/Icon.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'

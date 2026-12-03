@@ -7,7 +7,7 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, shallowMount, type VueWrapper } from '@vue/test-utils'
-import { computed, ref } from 'vue'
+import { computed, defineComponent, h, ref } from 'vue'
 import type { Message } from '@/types'
 
 const users = vi.hoisted(() => ({
@@ -67,6 +67,14 @@ vi.mock('@/stores/useServerChannel', () => ({
   useServerChannelStore: () => loose({ currentServerId: null, currentServer: null, channels: [], servers: [] }),
 }))
 vi.mock('@/stores/useServerRoles', () => ({ useServerRolesStore: () => loose({ getUserRoleColor: () => null }) }))
+// The viewer's slash command lines: rows as given, placed by first reply or invocation time.
+const interactionRows = vi.hoisted(() => ({ value: [] as Array<{ id: string; at: number; replies: Array<{ created_at: string }> }> }))
+const interactionStore = vi.hoisted(() => ({ listen: vi.fn(), resync: vi.fn(async () => {}), noteMessage: vi.fn(), dismiss: vi.fn() }))
+vi.mock('@/stores/useBotInteractions', () => ({
+  useBotInteractionsStore: () => ({ ...interactionStore, rowsFor: () => interactionRows.value }),
+  interactionTime: (row: { at: number; replies: Array<{ created_at: string }> }) =>
+    row.replies[0] ? Date.parse(row.replies[0].created_at) : row.at,
+}))
 vi.mock('@/stores/useChat', () => ({
   useChatStore: () => loose({ hasNewerMessages: false, allMessagesLoaded: true, loadingOlderMessages: false }),
 }))
@@ -182,12 +190,25 @@ afterEach(() => {
   vi.useRealTimers()
   fetchBotProfile.mockReset()
   fetchBotProfile.mockResolvedValue(null)
+  interactionRows.value = []
+  interactionStore.resync.mockClear()
+  interactionStore.noteMessage.mockClear()
+})
+
+// DisplayName as its props: the name the user cache gives, the server and colour it was asked for.
+const DisplayNameStub = defineComponent({
+  props: { userId: String, fallback: String, serverId: { type: String, default: null }, colored: Boolean },
+  setup: (p) => () => h('span', {
+    class: 'display-name-stub',
+    'data-server-id': String(p.serverId),
+    'data-colored': String(p.colored),
+  }, users[p.userId ?? '']?.displayName ?? p.fallback ?? p.userId),
 })
 
 async function mountList(messages: Message[]) {
   wrapper = shallowMount(MessageDisplay, {
     props: { messages, currentUserId: 'me', channelId: 'chan-1' },
-    global: { mocks: { $t: (key: string) => key } },
+    global: { mocks: { $t: (key: string) => key }, stubs: { DisplayName: DisplayNameStub } },
     attachTo: document.body,
   })
   await flushPromises()
@@ -238,11 +259,49 @@ describe('MessageDisplay interaction header', () => {
     expect(wrapper!.find('#message-m3 .message-header').exists()).toBe(false)
   })
 
-  it('ends a channel list with the slash command lines', async () => {
-    await mountList([message('m1', 0)])
-    const end = wrapper!.find('[data-testid="message-list-end"]')
-    expect(end.exists()).toBe(true)
-    expect(end.findComponent({ name: 'BotInteractionNotice' }).props()).toMatchObject({ channelId: 'chan-1', threadId: null })
+  it('draws the invoker through DisplayName, in the colour of their role', async () => {
+    await mountList([
+      message('m1', 0, { metadata: { interaction: { id: 'i1', name: 'weather', user_id: 'a1111111-1111-4111-8111-111111111111' } } }),
+    ])
+    const name = headerOf('m1').get('.display-name-stub')
+    expect(name.attributes('data-colored')).toBe('true')
+    expect(headerOf('m1').get('button.interaction-user').attributes('style')).toBeUndefined()
+  })
+})
+
+describe('MessageDisplay slash command lines', () => {
+  const line = (id: string, minutes: number, replyMinutes?: number) => ({
+    id,
+    at: at(minutes).getTime(),
+    replies: replyMinutes === undefined ? [] : [{ created_at: at(replyMinutes).toISOString() }],
+  })
+  const rowKeys = () => wrapper!.findAll('[data-row-key]').map((row) => row.attributes('data-row-key'))
+
+  it('places a line among the messages at its reply\'s time, as Discord places an ephemeral reply', async () => {
+    interactionRows.value = [line('r1', 1, 5)]
+    await mountList([message('m1', 0), message('m2', 10)])
+    expect(rowKeys()).toEqual(['msg-m1', 'interaction-r1', 'msg-m2'])
+  })
+
+  it('places a line still waiting for its reply at its invocation, after the newest message', async () => {
+    interactionRows.value = [line('r1', 20)]
+    await mountList([message('m1', 0), message('m2', 10)])
+    expect(rowKeys()).toEqual(['msg-m1', 'msg-m2', 'interaction-r1'])
+  })
+
+  it('heads the message after a line, which stands between it and the one before', async () => {
+    interactionRows.value = [line('r1', 1, 1)]
+    await mountList([message('m1', 0), message('m2', 2)])
+    expect(wrapper!.find('#message-m2 .message-header').exists()).toBe(true)
+  })
+
+  it('re-reads the lines of the list it opens, and notes the public replies in it', async () => {
+    interactionRows.value = [line('i1', 0)]
+    await mountList([
+      message('m1', 1, { metadata: { interaction: { id: 'i1', name: 'weather', user_id: 'a1111111-1111-4111-8111-111111111111' } } }),
+    ])
+    expect(interactionStore.resync).toHaveBeenCalledWith({ channelId: 'chan-1', threadId: null })
+    expect(interactionStore.noteMessage).toHaveBeenCalledWith(expect.objectContaining({ id: 'm1' }))
   })
 })
 

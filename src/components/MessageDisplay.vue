@@ -152,6 +152,17 @@
         </div>
       </div>
 
+      <!-- The viewer's slash command line, at its time among the messages -->
+      <div
+        v-else-if="item.type === 'interaction'"
+        class="interaction-row"
+        data-message-row
+        :data-row-key="item.key"
+        :tabindex="rowTabindex(item.key)"
+      >
+        <BotInteractionNotice :row="item.row" :server-id="serverChannelStore.currentServerId" />
+      </div>
+
       <!-- Regular Message or Revealed Blocked Message -->
       <template v-else-if="item.type === 'message'">
         <!-- Beginning of conversation indicator (only show when all messages loaded) -->
@@ -212,7 +223,7 @@
             :id="`msg-head-${item.message.id}`"
             class="sr-only"
             :aria-hidden="shouldShowHeader(item.message, item.index) ? 'true' : undefined"
-          >{{ getAuthorDisplayName(item.message).value }}</span>
+          >{{ spokenAuthorName(item.message) }}</span>
           <span v-if="mentionsMe(item.message)" class="sr-only">{{ t('messageA11y.row.mentionsYou') }}</span>
           <span
             v-if="rowReactions(item.message)"
@@ -300,9 +311,8 @@
                 <button
                   type="button"
                   class="interaction-user"
-                  :style="{ color: getUserColor(item.message.metadata.interaction.user_id).value }"
                   @click="showUserProfile(item.message.metadata.interaction.user_id, $event)"
-                >{{ getUserDisplayName(item.message.metadata.interaction.user_id).value }}</button>
+                ><DisplayName :user-id="item.message.metadata.interaction.user_id" :server-id="effectiveColoringServerId" colored /></button>
                 <!-- The leading space separates the name in the text; the flex gap spaces it on screen. -->
                 <span class="interaction-text">{{ ' ' + t('bots.interactions.used', { command: `/${item.message.metadata.interaction.name}` }) }}</span>
               </template>
@@ -324,7 +334,7 @@
           <div class="message-main">
             <div class="message-meta">
               <button type="button" class="username" :style="{color: getAuthorColor(item.message).value}" @click="handleAuthorClick(item.message, $event)">
-                <span class="username-text"><DisplayName v-if="getHarmonyProfileUserId(item.message)" :user-id="item.message.user_id" /><template v-else>{{ getAuthorDisplayName(item.message).value }}</template></span>
+                <span class="username-text"><DisplayName v-if="getHarmonyProfileUserId(item.message)" :user-id="item.message.user_id" /><DisplayName v-else :fallback="getAuthorDisplayName(item.message).value" /></span>
                 <FederatedUserBadge v-if="getHarmonyProfileUserId(item.message)" :user-id="getHarmonyProfileUserId(item.message)" />
                 <BridgeSourceBadge v-if="getBridgeSource(item.message)" :source="getBridgeSource(item.message)!" />
                 <span v-else-if="getWebhookAuthor(item.message)" class="bot-badge webhook-badge">{{ $t('webhooks.badge') }}</span>
@@ -499,16 +509,6 @@
       </template>
     </div>
   </div>
-
-    <!-- The viewer's slash command lines, after the newest row. -->
-    <div v-if="props.channelId && !props.conversationId" ref="listEndRef" data-testid="message-list-end">
-      <BotInteractionNotice
-        :channel-id="props.channelId"
-        :thread-id="props.threadId ?? null"
-        :messages="props.messages"
-        :server-id="serverChannelStore.currentServerId"
-      />
-    </div>
 
     <!-- A jump detached the list from the present: Discord's "viewing older messages" bar.
          It replaces the floating control below. -->
@@ -707,7 +707,7 @@ import { useChannelMessagePermissions } from '@/composables/useChannelMessagePer
 import { usePinActions } from '@/composables/usePinActions';
 import { canPinMessage } from '@/utils/pinPermission';
 import { useServerMediaHidden } from '@/composables/useInstanceMediaHidden';
-import { useUserData, DEFAULT_USER_COLOR } from '@/composables/useUserData';
+import { useUserData } from '@/composables/useUserData';
 import { useHapticSettings } from '@/composables/useHapticSettings';
 import { useQuickReactSettings } from '@/composables/useQuickReactSettings';
 import { useLayoutState } from '@/composables/useLayoutState';
@@ -730,6 +730,7 @@ import DeleteIcon from '@/components/icons/Delete.vue';
 import MoreIcon from '@/components/icons/More.vue';
 import Avatar from '@/components/common/Avatar.vue';
 import DisplayName from '@/components/DisplayName.vue';
+import { useNameColor } from '@/composables/useNameColor';
 import ConversationBeginning from '@/components/ConversationBeginning.vue';
 import ReactionsModal from '@/components/messages/ReactionsModal.vue';
 import {
@@ -776,6 +777,9 @@ import ConfirmationModal from '@/components/ConfirmationModal.vue';
 import MessageFloatingActions from '@/components/messages/MessageFloatingActions.vue';
 import MessageReplyReference from '@/components/messages/MessageReplyReference.vue';
 import BotInteractionNotice from '@/components/messages/BotInteractionNotice.vue';
+import { interactionTime, useBotInteractionsStore, type BotInteractionEntry } from '@/stores/useBotInteractions';
+import { placeByTime } from '@/utils/placeByTime';
+import { plainDisplayName } from '@/utils/plainDisplayName';
 import { fetchBotProfile } from '@/services/botProfileService';
 import AppTimestamp from '@/components/a11y/AppTimestamp.vue';
 import AppToolbar from '@/components/a11y/AppToolbar.vue';
@@ -867,8 +871,7 @@ const serverRolesStore = useServerRolesStore();
 const coloringServerId = ref<string | null>(serverChannelStore.currentServerId);
 
 // Role data is loaded for the current server so author colors reflect the
-// highest colored role. DMs and contexts without a server fall back to
-// user.color via `getUserColor` below.
+// highest colored role. DMs and contexts without a server take the profile colour.
 watch(
   () => serverChannelStore.currentServerId,
   (serverId) => {
@@ -885,17 +888,10 @@ const effectiveColoringServerId = computed(() =>
   props.conversationId ? null : coloringServerId.value
 );
 
-/**
- * Resolve a chat-author's display color, preferring their highest-position
- * colored role within the server the rendered messages belong to. Falls back
- * to the user's profile color (and ultimately the default in `getUserColor`).
- */
-const resolveChatUserColor = (userId: string | null | undefined): string => {
-  if (!userId) return DEFAULT_USER_COLOR;
-  const serverId = effectiveColoringServerId.value;
-  const roleColor = serverId ? serverRolesStore.getUserRoleColor(serverId, userId) : null;
-  return roleColor || getUserColor(userId).value;
-};
+/** A chat author's name colour in the server the rendered messages belong to (useNameColor). */
+const { nameColor } = useNameColor();
+const resolveChatUserColor = (userId: string | null | undefined): string =>
+  nameColor(userId, effectiveColoringServerId.value);
 
 // "New messages" divider state. The boundary is snapshotted at open (before the
 // context is marked read) and resolved once messages render; see useReadDivider.
@@ -1127,7 +1123,61 @@ type DisplayItem =
       key: string;
       message: Message;
       index: number;
+    }
+  | {
+      type: 'interaction';
+      key: string;
+      row: BotInteractionEntry;
     };
+
+// The viewer's slash command lines of this channel or thread; DMs have none.
+const botInteractions = useBotInteractionsStore();
+const interactionScope = computed(() =>
+  props.channelId && !props.conversationId ? { channelId: props.channelId, threadId: props.threadId ?? null } : null
+);
+const interactionRows = computed(() =>
+  interactionScope.value ? botInteractions.rowsFor(interactionScope.value.channelId, interactionScope.value.threadId) : []
+);
+onMounted(() => botInteractions.listen());
+// Opening a channel or thread re-reads its rows: a push missed while elsewhere.
+watch(interactionScope, (next) => { if (next) void botInteractions.resync(next) }, { immediate: true });
+// Lines the list answers: a public reply among the newest messages, as they arrive.
+const INTERACTION_REPLIES_SCANNED = 30;
+watch(
+  () => [props.messages.length, props.messages[props.messages.length - 1]?.id],
+  () => {
+    if (interactionRows.value.length === 0) return;
+    for (const message of props.messages.slice(-INTERACTION_REPLIES_SCANNED)) {
+      if (message.metadata?.interaction) botInteractions.noteMessage(message);
+    }
+  },
+  { immediate: true },
+);
+
+/**
+ * The display items with the slash command lines among them, each before the first item newer
+ * than its time (interactionTime). Lines newer than the newest shown message follow it only when
+ * the list reaches the present: a list detached by a jump ends in the past.
+ */
+function withInteractions(items: DisplayItem[]): DisplayItem[] {
+  const rows = interactionRows.value;
+  if (rows.length === 0) return items;
+  const createdAt = new Map(props.messages.map((m) => [m.id, new Date(m.created_at).getTime()]));
+  const itemTime = (item: DisplayItem): number => {
+    if (item.type === 'blocked-group') return createdAt.get(item.messageIds[0]) ?? 0;
+    if (item.type === 'interaction') return interactionTime(item.row);
+    return createdAt.get(item.message.id) ?? 0;
+  };
+  const detached = !props.listState && !props.threadId && chatStore.hasNewerMessages;
+  return placeByTime(
+    items,
+    rows,
+    itemTime,
+    interactionTime,
+    (row): DisplayItem => ({ type: 'interaction', key: `interaction-${row.id}`, row }),
+    !detached,
+  );
+}
 
 const displayItems = computed((): DisplayItem[] => {
   // Force reactivity
@@ -1196,7 +1246,19 @@ const displayItems = computed((): DisplayItem[] => {
     }
   }
   
-  return result;
+  return withInteractions(result);
+});
+
+// Messages right after a slash command line open a new group: the line stands between them and
+// the message before.
+const afterInteractionIds = computed(() => {
+  const ids = new Set<string>();
+  const items = displayItems.value;
+  for (let i = 1; i < items.length; i++) {
+    const item = items[i];
+    if (items[i - 1].type === 'interaction' && (item.type === 'message' || item.type === 'reported')) ids.add(item.message.id);
+  }
+  return ids;
 });
 
 const hoveredMessageItem = computed(() => {
@@ -1245,7 +1307,6 @@ const { isMobile } = useLayoutState();
 const { 
   getUser,
   getUserDisplayName, 
-  getUserColor, 
   getUserAvatarUrl, 
   ensureProfilesAvailable,
   fetchUserProfile,
@@ -1521,6 +1582,10 @@ const getAuthorAvatarUrl = (message: Message): ComputedRef<string> => {
     return '/default_avatar.webp';
   });
 };
+
+/** The author's name for screen readers: shortcodes dropped (plainDisplayName). */
+const spokenAuthorName = (message: Message): string =>
+  plainDisplayName(getAuthorDisplayName(message).value);
 
 const getAuthorColor = (message: Message): ComputedRef<string> => {
   return computed(() => {
@@ -2065,7 +2130,7 @@ const { floatingMessageId } = useFloatingVideo();
 const floatingRowIndex = computed(() => {
   const id = floatingMessageId.value;
   if (!id) return -1;
-  return displayItems.value.findIndex(item => item.type !== 'blocked-group' && item.message.id === id);
+  return displayItems.value.findIndex(item => (item.type === 'message' || item.type === 'reported') && item.message.id === id);
 });
 
 const rowVirtualizer = useVirtualizer<HTMLDivElement, Element>(
@@ -2296,6 +2361,7 @@ const activateRow = (item: DisplayItem, row: HTMLElement) => {
     nextTick(() => focusRowKey(`msg-${item.message.id}`));
     return;
   }
+  if (item.type === 'interaction') return;
   if (isOptimisticId(item.message.id)) return;
   const box = styleRect(row);
   showContextMenu(item.message, box.left + 56, box.top + Math.min(box.height, 24), row);
@@ -3227,18 +3293,9 @@ const setupResizeObserver = () => {
   });
   resizeObserver.observe(messageDisplayContainer.value);
   if (virtualListRef.value) resizeObserver.observe(virtualListRef.value);
-  if (listEndRef.value) resizeObserver.observe(listEndRef.value);
 };
 
 watch(virtualListRef, (el, prev) => {
-  if (!resizeObserver) return;
-  if (prev) resizeObserver.unobserve(prev);
-  if (el) resizeObserver.observe(el);
-});
-
-// Content after the rows (slash command lines) grows under a pinned view as the rows do.
-const listEndRef = ref<HTMLElement | null>(null);
-watch(listEndRef, (el, prev) => {
   if (!resizeObserver) return;
   if (prev) resizeObserver.unobserve(prev);
   if (el) resizeObserver.observe(el);
@@ -3296,7 +3353,8 @@ watch(isLoadingNewerMessages, (loading, wasLoading) => {
 // The row a message is shown in: its own, or the blocked or reported placeholder
 // standing for it, where a jump to it lands.
 const rowIndexOf = (messageId: string) => displayItems.value.findIndex(item =>
-  item.type === 'blocked-group' ? item.messageIds.includes(messageId) : item.message.id === messageId
+  item.type === 'blocked-group' ? item.messageIds.includes(messageId)
+    : item.type !== 'interaction' && item.message.id === messageId
 );
 const isRowLoaded = (messageId: string) => rowIndexOf(messageId) >= 0;
 
@@ -3486,6 +3544,7 @@ const handleScroll = () => {
 // Message Display Logic
 const shouldShowHeader = (message: Message, index: number): boolean => {
   if (index === 0) return true;
+  if (afterInteractionIds.value.has(message.id)) return true;
   const prevMessage = props.messages[index - 1];
   if (!prevMessage) return true;
 
@@ -3766,7 +3825,7 @@ const editLastOwnMessage = () => {
 /** The row after the message, else the one before: focus lands there once it is deleted. */
 const neighborRowKey = (messageId: string): string | null => {
   const items = displayItems.value;
-  const index = items.findIndex(item => item.type !== 'blocked-group' && item.message.id === messageId);
+  const index = items.findIndex(item => (item.type === 'message' || item.type === 'reported') && item.message.id === messageId);
   if (index < 0) return null;
   return items[index + 1]?.key ?? items[index - 1]?.key ?? null;
 };

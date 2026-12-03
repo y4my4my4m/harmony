@@ -226,8 +226,8 @@
                   </div>
                   <div class="message-main">
                     <div class="message-meta">
-                      <span v-if="parentForeignAuthor" class="username">{{ parentForeignAuthor.name }}<BridgeSourceBadge v-if="getBridgeSource(displayParentMessage)" :source="getBridgeSource(displayParentMessage)!" /></span>
-                      <span v-else class="username" :style="{ color: getAuthorColor(displayParentMessage.user_id) }">
+                      <span v-if="parentForeignAuthor" class="username" :style="{ color: parentAuthor.usernameColor.value }"><DisplayName :fallback="parentForeignAuthor.name" /><BridgeSourceBadge v-if="getBridgeSource(displayParentMessage)" :source="getBridgeSource(displayParentMessage)!" /></span>
+                      <span v-else class="username" :style="{ color: parentAuthor.usernameColor.value }">
                         <DisplayName :userId="displayParentMessage.user_id" />
                         <FederatedUserBadge :user-id="displayParentMessage.user_id" />
                       </span>
@@ -344,6 +344,7 @@ import { useEncryptionFallbackPrompt } from '@/composables/useEncryptionFallback
 import { useProfileStore } from '@/stores/useProfile'
 import { format } from 'date-fns'
 import Avatar from '@/components/common/Avatar.vue'
+import { useMessageAuthorPresentation } from '@/composables/useMessageAuthorPresentation'
 import DisplayName from '@/components/DisplayName.vue'
 import FederatedUserBadge from '@/components/messages/FederatedUserBadge.vue'
 import UnifiedMessageContent from '@/components/UnifiedMessageContent.vue'
@@ -417,7 +418,6 @@ const emit = defineEmits<{
 
 const { 
   getUserDisplayName: getDisplayName, 
-  getUserColor: getColor,
   getUserAvatarUrl: getAvatarUrl 
 } = useUserData()
 
@@ -567,6 +567,11 @@ const displayParentMessage = computed(() => {
 
 // A starter written by a bridged person, a webhook or a bot has no profile to show.
 const parentForeignAuthor = computed(() => getForeignAuthor(displayParentMessage.value as Message | null | undefined))
+// Name colour of the parent's author: role, bot or bridge colour, as in the channel.
+const parentAuthor = useMessageAuthorPresentation(
+  computed(() => (displayParentMessage.value as Message | null | undefined) ?? null),
+  { serverId: () => serverChannelStore.currentServerId },
+)
 
 // Thread name (or generate from parent message in draft mode)
 const displayThreadName = computed(() => {
@@ -1100,11 +1105,6 @@ const scrollToBottom = () => {
 const getAuthorName = (userId?: string) => {
   if (!userId) return t('activitypub.unknown')
   return getDisplayName(userId).value
-}
-
-const getAuthorColor = (userId?: string) => {
-  if (!userId) return undefined
-  return getColor(userId).value
 }
 
 const getAuthorAvatar = (userId?: string) => {

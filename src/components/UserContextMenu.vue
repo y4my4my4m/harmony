@@ -132,7 +132,9 @@
           role="menuitem"
           @click="emitAction('kick')"
         >
-          <span class="menu-item-label">{{ t('chatNav.user.kick', { name: displayName }) }}</span>
+          <i18n-t keypath="chatNav.user.kick" scope="global" tag="span" class="menu-item-label">
+            <template #name><DisplayName :user-id="user?.id" :fallback="displayName" /></template>
+          </i18n-t>
         </button>
 
         <button
@@ -142,7 +144,9 @@
           role="menuitem"
           @click="emitAction('ban')"
         >
-          <span class="menu-item-label">{{ t('chatNav.user.ban', { name: displayName }) }}</span>
+          <i18n-t keypath="chatNav.user.ban" scope="global" tag="span" class="menu-item-label">
+            <template #name><DisplayName :user-id="user?.id" :fallback="displayName" /></template>
+          </i18n-t>
         </button>
       </template>
 
@@ -202,6 +206,7 @@ import { debug } from '@/utils/debug';
 import { styleRect, styleViewport } from '@/utils/appZoom';
 import type { User } from '@/types';
 import Icon from '@/components/common/Icon.vue';
+import DisplayName from '@/components/DisplayName.vue';
 import { usePortalTarget } from '@/composables/usePortalTarget';
 import { useProfileStore } from '@/stores/useProfile';
 import { getInstanceDomain } from '@/services/instanceConfig';

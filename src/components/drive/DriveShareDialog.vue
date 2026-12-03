@@ -89,7 +89,7 @@
           <li v-for="person in people" :key="person.id">
             <button type="button" class="drive-share__result" role="option" :aria-selected="false" :disabled="busy" data-testid="drive-share-person" @click="addShare('user', person.id)">
               <Avatar :src="person.avatar_url" size="sm" class="drive-share__avatar" data-testid="drive-share-person-avatar" />
-              <span class="drive-share__person">{{ person.display_name || person.username }}</span>
+              <span class="drive-share__person"><DisplayName :user-id="person.id" :fallback="person.display_name || person.username" /></span>
               <span class="drive-share__handle">@{{ person.username }}</span>
             </button>
           </li>
@@ -141,6 +141,7 @@ import UnifiedModal from '@/components/shared/UnifiedModal.vue'
 import ToggleSwitch from '@/components/common/ToggleSwitch.vue'
 import Icon from '@/components/common/Icon.vue'
 import Avatar from '@/components/common/Avatar.vue'
+import DisplayName from '@/components/DisplayName.vue'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import DriveConfirmDialog from './DriveConfirmDialog.vue'
 import { supabase } from '@/supabase'

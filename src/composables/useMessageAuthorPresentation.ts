@@ -1,6 +1,6 @@
 import { computed, reactive, toValue, watch, type MaybeRefOrGetter, type Ref } from 'vue'
 import { useUserData, DEFAULT_USER_COLOR } from '@/composables/useUserData'
-import { useServerRolesStore } from '@/stores/useServerRoles'
+import { useNameColor } from '@/composables/useNameColor'
 import { supabase } from '@/supabase'
 import { BOT_NAME_COLOR } from '@/utils/botUtils'
 import type { Message } from '@/types'
@@ -45,8 +45,8 @@ export function useMessageAuthorPresentation(
   message: Ref<Message | null | undefined>,
   options?: { serverId?: MaybeRefOrGetter<string | null | undefined> },
 ) {
-  const { getUserDisplayName, getUserAvatarUrl, getUserColor } = useUserData()
-  const serverRolesStore = useServerRolesStore()
+  const { getUserDisplayName, getUserAvatarUrl } = useUserData()
+  const { nameColor } = useNameColor()
 
   watch(
     () => message.value?.bot_id,
@@ -101,11 +101,7 @@ export function useMessageAuthorPresentation(
       return bridgedAuthorColor(bridged?.platform, bridged?.id)
     }
     if (isBotAuthorMessage(msg)) return BOT_NAME_COLOR
-    if (msg.user_id) {
-      const serverId = toValue(options?.serverId)
-      const roleColor = serverId ? serverRolesStore.getUserRoleColor(serverId, msg.user_id) : null
-      return roleColor || getUserColor(msg.user_id).value
-    }
+    if (msg.user_id) return nameColor(msg.user_id, toValue(options?.serverId))
     return DEFAULT_USER_COLOR
   })
 
