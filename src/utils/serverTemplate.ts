@@ -1,5 +1,6 @@
 /**
- * Server template documents (db_schema/migrations/20261011000001_server_templates.sql).
+ * Server template documents (db_schema/migrations/20261011000001_server_templates.sql; forums,
+ * 20261203100003_forum_templates.sql).
  *
  * parseServerTemplate mirrors server_template_canonical's structural checks so a bad file is
  * refused before upload; create_server_from_template validates again and also checks what only
@@ -57,16 +58,27 @@ export interface ServerTemplateOverride {
   deny?: string | number
 }
 
+/** A forum's settings and tags (channel type 15). Emoji are unicode; a template holds no custom emoji. */
+export interface ServerTemplateForum {
+  sort?: 'activity' | 'creation'
+  layout?: 'list' | 'gallery'
+  require_tag?: boolean
+  default_reaction?: string | null
+  tags?: Array<{ name: string; emoji?: string | null; moderated?: boolean }>
+}
+
 export interface ServerTemplateChannel {
   ref: string
   name: string
   description?: string | null
+  /** 0 text, 1 voice, 15 forum. */
   type?: number
   order?: number
   slowmode_seconds?: number
   category?: string | null
   private?: boolean
   overrides?: ServerTemplateOverride[]
+  forum?: ServerTemplateForum | null
 }
 
 export interface ServerTemplate {
@@ -153,6 +165,38 @@ function bool(value: unknown, path: string): void {
   if (value !== undefined && value !== null && typeof value !== 'boolean') throw invalid(`${path} is true or false`)
 }
 
+function oneOf(value: unknown, path: string, allowed: readonly string[]): void {
+  if (value !== undefined && value !== null && !allowed.includes(value as string)) {
+    throw invalid(`${path} is ${allowed.join(' or ')}`)
+  }
+}
+
+/** One unicode emoji as forum_tags and forum_settings store it: 1 to 64 characters, no whitespace. */
+function emoji(value: unknown, path: string): void {
+  text(value, path, 64, false)
+  if (typeof value === 'string' && (value === '' || /\s/.test(value))) throw invalid(`${path} is one emoji`)
+}
+
+function forum(value: unknown, path: string): void {
+  if (value === undefined || value === null) return
+  if (!isObject(value)) throw invalid(`${path} is an object`)
+  oneOf(value.sort, `${path}.sort`, ['activity', 'creation'])
+  oneOf(value.layout, `${path}.layout`, ['list', 'gallery'])
+  bool(value.require_tag, `${path}.require_tag`)
+  emoji(value.default_reaction, `${path}.default_reaction`)
+  const names = new Set<string>()
+  list(value.tags, `${path}.tags`, 20).forEach((tag, i) => {
+    const tpath = `${path}.tags[${i}]`
+    if (!isObject(tag)) throw invalid(`${tpath} is an object`)
+    text(tag.name, `${tpath}.name`, 20, true)
+    const name = String(tag.name).trim().toLowerCase()
+    if (names.has(name)) throw invalid(`${path}.tags has two tags named "${String(tag.name).trim()}"`)
+    names.add(name)
+    emoji(tag.emoji, `${tpath}.emoji`)
+    bool(tag.moderated, `${tpath}.moderated`)
+  })
+}
+
 /** A permission mask as server_template_bits reads it; NaN when malformed. */
 export function readPermissionMask(value: unknown): number {
   if (value === undefined || value === null) return 0
@@ -234,7 +278,11 @@ export function validateServerTemplate(doc: unknown): asserts doc is ServerTempl
     claim(ref(ch.ref, `${path}.ref`), 'channel')
     text(ch.name, `${path}.name`, 100, true)
     text(ch.description, `${path}.description`, 1024, false)
-    integer(ch.type, `${path}.type`, 0, 1)
+    integer(ch.type, `${path}.type`, 0, 15)
+    if (ch.type !== undefined && ch.type !== null && ![0, 1, 15].includes(ch.type as number)) {
+      throw invalid(`${path}.type is 0, 1 or 15`)
+    }
+    if (ch.type === 15) forum(ch.forum, `${path}.forum`)
     integer(ch.order, `${path}.order`, -2147483647, 2147483647)
     integer(ch.slowmode_seconds, `${path}.slowmode_seconds`, 0, 21600)
     bool(ch.private, `${path}.private`)

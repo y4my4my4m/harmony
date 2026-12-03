@@ -33,6 +33,8 @@ Right-click the forum and choose **Edit channel**.
 | **Permissions** | | Channel overrides, as for any channel ([Roles and permissions](/run/roles-permissions#channel-overrides)). |
 | **Webhooks** | | Webhooks that open posts and post in them ([Webhooks](/run/webhooks#webhooks-in-a-forum)). |
 
+A [server template](/run/setup#export-a-template) carries the forum with its guidelines, tags and settings; a custom emoji on a tag or as the default reaction is left out.
+
 Select **Save forum settings** on the **Forum** tab to store the tags and settings. The **Forum** tab needs **Manage Channels** and is shown on a server hosted on this instance.
 
 ## Permissions

@@ -30,6 +30,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   a thread of a text channel. A bot opens a post with `applied_tags` on `POST /channels/{id}/threads`.
   The forum's **Edit channel** offers the **Webhooks** tab, and **Forum** copies a tag's ID. See
   [Webhooks API](https://docs.mony.lol/build/webhooks#threads-and-forum-posts).
+- **Server templates carry forums.** An exported template keeps each forum with its guidelines, tags
+  and settings, and a server created from it has them. Custom emoji on tags are left out, as
+  templates carry no emoji.
 - **Typing a bot's name after `/` lists its commands.** `/ody` offers every command of Ody, after any
   command whose own name holds the text.
 
