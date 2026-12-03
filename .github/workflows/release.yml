@@ -385,7 +385,9 @@ jobs:
         with:
           ref: ${{ github.workflow_sha }}
           path: .ci
-          sparse-checkout: scripts
+          sparse-checkout: |
+            scripts
+            src-tauri/linux
       # Tags cut before the CEF runtime have no Linux packaging.
       - name: Check for Linux packaging
         id: tree
@@ -475,7 +477,13 @@ jobs:
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ needs.release.outputs.updater-args != '' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ needs.release.outputs.updater-args != '' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
-        run: sh src-tauri/linux/package.sh src-tauri/target/release/bundle/deb/Harmony_*_amd64.deb
+        # The workflow's own package.sh and smoke-test.sh where it has them: a dispatch then
+        # packages and tests an earlier tag with the tooling fixes made since, as .ci/scripts
+        # does for the other helpers.
+        run: |
+          pkg=.ci/src-tauri/linux/package.sh
+          [ -f "$pkg" ] || pkg=src-tauri/linux/package.sh
+          sh "$pkg" src-tauri/target/release/bundle/deb/Harmony_*_amd64.deb
       # A clean ubuntu:24.04 installs the deb with only its declared Depends;
       # every library the payload links must then resolve.
       - name: Check deb dependencies
@@ -491,9 +499,11 @@ jobs:
       - name: Smoke test
         if: steps.tree.outputs.built == 'true'
         run: |
-          SMOKE_CLASS=harmony sh src-tauri/linux/smoke-test.sh src-tauri/target/release/bundle/appimage/Harmony_*_amd64.AppImage
+          smoke=.ci/src-tauri/linux/smoke-test.sh
+          [ -f "$smoke" ] || smoke=src-tauri/linux/smoke-test.sh
+          SMOKE_CLASS=harmony sh "$smoke" src-tauri/target/release/bundle/appimage/Harmony_*_amd64.AppImage
           sudo apt-get install -y --no-install-recommends ./src-tauri/target/release/bundle/deb/Harmony_*_amd64.deb
-          SMOKE_SANDBOX=on SMOKE_CLASS=harmony sh src-tauri/linux/smoke-test.sh /usr/bin/harmony
+          SMOKE_SANDBOX=on SMOKE_CLASS=harmony sh "$smoke" /usr/bin/harmony
       # Release names: the stem plus the full suffix, as the desktop legs'
       # assetNamePattern gives them. A .sig covers the bytes, not the file name.
       # The deb's .sig is not uploaded: deb installs do not self-update.

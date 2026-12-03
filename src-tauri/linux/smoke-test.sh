@@ -26,10 +26,17 @@ mkdir -p "$HOME"
 
 # uruntime falls back to extracting itself when FUSE is unavailable; forcing it
 # keeps CI runners and containers on one path. It extracts under TMPDIR.
+#
+# Where unprivileged user namespaces are restricted (GitHub's ubuntu-24.04), the AppImage's
+# fix-namespaces.hook asks through quick-sharun's notify whether to add an AppArmor profile.
+# xmessage (x11-utils, for xwininfo) would hold that question open; the stub answers No, as a
+# host without a dialog program does, and Chromium runs unsandboxed.
 case "$app" in
   *.AppImage)
-    mkdir -p "$work/tmp"
-    TMPDIR="$work/tmp" APPIMAGE_EXTRACT_AND_RUN=1 "$(realpath "$app")" >"$work/app.log" 2>&1 & ;;
+    mkdir -p "$work/tmp" "$work/bin"
+    printf '#!/bin/sh\nexit 1\n' >"$work/bin/xmessage"
+    chmod +x "$work/bin/xmessage"
+    PATH="$work/bin:$PATH" TMPDIR="$work/tmp" APPIMAGE_EXTRACT_AND_RUN=1 "$(realpath "$app")" >"$work/app.log" 2>&1 & ;;
   *) "$app" >"$work/app.log" 2>&1 & ;;
 esac
 launcher=$!
