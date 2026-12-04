@@ -1308,6 +1308,7 @@
   "channel": {
     "create": "Kanaal aanmaken",
     "createNew": "Voeg een nieuwe plek toe waar je community kan samenkomen",
+    "createIn": "In {category}",
     "channelName": "Kanaalnaam",
     "channelType": "Kanaaltype",
     "text": "Tekst",
@@ -1316,7 +1317,6 @@
     "voiceDesc": "Breng samen tijd door met spraak, video en schermdeling",
     "forum": "Forum",
     "forumDesc": "Berichten met een titel en tags, elk met eigen antwoorden",
-    "willBeAddedToCategory": "Wordt toegevoegd aan categorie",
     "createButton": "Kanaal aanmaken",
     "delete": "Kanaal verwijderen",
     "settings": "Kanaalinstellingen",

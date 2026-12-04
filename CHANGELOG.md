@@ -55,6 +55,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   drawn after the newest message, so an earlier command's answer sat below a later public one. It now
   sits among the messages at its time, as on Discord, and scrolls up with them.
 - The command bar's send button lines up with the option field instead of the hint below it.
+- **Create channel** names the category it creates in under its title ("In Text Channels"), as on
+  Discord, instead of a "Will be added to category" badge with neither the name nor a readable icon.
+  A private category's note sits with the **Private channel** switch.
 
 ## [1.9.9] - 2026-12-02
 

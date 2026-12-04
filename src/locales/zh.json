@@ -1308,6 +1308,7 @@
   "channel": {
     "create": "创建频道",
     "createNew": "为您的社区添加一个新的聚会场所",
+    "createIn": "位于 {category}",
     "channelName": "频道名称",
     "channelType": "频道类型",
     "text": "文本",
@@ -1316,7 +1317,6 @@
     "voiceDesc": "通过语音、视频和屏幕共享一起聚会",
     "forum": "论坛",
     "forumDesc": "带标题和标签的帖子，每个帖子有自己的回复",
-    "willBeAddedToCategory": "将添加到分类",
     "createButton": "创建频道",
     "delete": "删除频道",
     "settings": "频道设置",

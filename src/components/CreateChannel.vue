@@ -2,7 +2,7 @@
   <BaseModal 
     :show="show"
     :title="$t('channel.create')"
-    :subtitle="$t('channel.createNew')"
+    :subtitle="subtitle"
     icon="hash"
     @close="closeForm"
   >
@@ -108,6 +108,9 @@
         <div class="encryption-option-text">
           <span class="section-label">{{ $t('channel.private.label') }}</span>
           <span class="encryption-option-hint">{{ $t('channel.private.hint') }}</span>
+          <span v-if="privateCategoryName" class="encryption-option-hint" data-testid="create-channel-private-category">
+            {{ $t('category.private.channelFollows', { category: privateCategoryName }) }}
+          </span>
         </div>
         <ToggleSwitch
           :model-value="isPrivate"
@@ -225,15 +228,6 @@
         </div>
       </div>
 
-      <div v-if="categoryId" class="category-info">
-        <div class="info-badge">
-          <svg class="info-icon" viewBox="0 0 24 24" fill="currentColor">
-            <path d="M3 4C3 3.44772 3.44772 3 4 3H20C20.5523 3 21 3.44772 21 4V6C21 6.55228 20.5523 7 20 7H4C3.44772 7 3 6.55228 3 6V4Z"/>
-          </svg>
-          <span>{{ privateCategoryName ? $t('category.private.channelFollows', { category: privateCategoryName }) : $t('channel.willBeAddedToCategory') }}</span>
-        </div>
-      </div>
-
       <p v-if="formError" class="form-error" role="alert" data-testid="create-channel-error">
         {{ formError }}
       </p>
@@ -328,10 +322,13 @@ const serverRoles = ref<ServerRole[]>([])
 const assignableRoles = computed(() => serverRoles.value.filter(r => !r.is_default))
 
 // A channel in a private category starts with the category's permissions (create_channel).
-const privateCategoryName = computed(() => {
-  if (!props.categoryId || !serverChannelStore.isPrivateCategory(props.categoryId)) return null
-  return serverChannelStore.categories.find(c => c.id === props.categoryId)?.name ?? null
-})
+const categoryName = computed(() =>
+  props.categoryId ? serverChannelStore.categories.find(c => c.id === props.categoryId)?.name ?? null : null)
+const privateCategoryName = computed(() =>
+  props.categoryId && serverChannelStore.isPrivateCategory(props.categoryId) ? categoryName.value : null)
+// Discord's "Create Channel / in <category>".
+const subtitle = computed(() =>
+  categoryName.value ? t('channel.createIn', { category: categoryName.value }) : t('channel.createNew'))
 const loadRoles = async () => {
   if (!props.serverId) return
   const roles = await roleService.getRolesForServer(props.serverId)
@@ -877,31 +874,6 @@ const closeForm = () => {
   font-size: var(--font-size-sm);
   color: var(--text-danger);
   line-height: 1.45;
-}
-
-.category-info {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.info-badge {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 12px;
-  background: color-mix(in srgb, var(--harmony-primary) 10%, transparent);
-  border: 1px solid color-mix(in srgb, var(--harmony-primary) 30%, transparent);
-  border-radius: 16px;
-  font-size: 12px;
-  /* --text-link is checked against plain surfaces, not this tint. */
-  color: var(--text-primary);
-  font-weight: 500;
-}
-
-.info-icon {
-  width: 16px;
-  height: 16px;
 }
 
 .modal-actions {

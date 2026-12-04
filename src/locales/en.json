@@ -1308,6 +1308,7 @@
   "channel": {
     "create": "Create channel",
     "createNew": "Add a new place for your community to gather",
+    "createIn": "In {category}",
     "channelName": "Channel name",
     "channelType": "Channel type",
     "text": "Text",
@@ -1316,7 +1317,6 @@
     "voiceDesc": "Hang out together with voice, video, and screen share",
     "forum": "Forum",
     "forumDesc": "Posts with a title and tags, each with its own replies",
-    "willBeAddedToCategory": "Will be added to category",
     "createButton": "Create channel",
     "delete": "Delete channel",
     "settings": "Channel settings",

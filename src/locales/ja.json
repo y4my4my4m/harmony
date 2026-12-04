@@ -1308,6 +1308,7 @@
   "channel": {
     "create": "チャンネルを作成",
     "createNew": "コミュニティが集まる新しい場所を追加",
+    "createIn": "{category} 内",
     "channelName": "チャンネル名",
     "channelType": "チャンネルタイプ",
     "text": "テキスト",
@@ -1316,7 +1317,6 @@
     "voiceDesc": "音声、ビデオ、画面共有で一緒に集まる",
     "forum": "フォーラム",
     "forumDesc": "タイトルとタグ付きの投稿。投稿ごとに返信できます",
-    "willBeAddedToCategory": "カテゴリに追加されます",
     "createButton": "チャンネルを作成",
     "delete": "チャンネルを削除",
     "settings": "チャンネル設定",

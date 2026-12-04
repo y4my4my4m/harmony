@@ -1308,6 +1308,7 @@
   "channel": {
     "create": "Créer un canal",
     "createNew": "Ajoutez un nouvel endroit où votre communauté peut se rassembler",
+    "createIn": "Dans {category}",
     "channelName": "Nom du canal",
     "channelType": "Type de canal",
     "text": "Texte",
@@ -1316,7 +1317,6 @@
     "voiceDesc": "Retrouvez-vous avec la voix, la vidéo et le partage d'écran",
     "forum": "Forum",
     "forumDesc": "Des publications avec un titre et des tags, chacune avec ses réponses",
-    "willBeAddedToCategory": "Sera ajouté à la catégorie",
     "createButton": "Créer le canal",
     "delete": "Supprimer le canal",
     "settings": "Paramètres du canal",
