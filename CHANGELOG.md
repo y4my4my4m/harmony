@@ -33,6 +33,23 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - **Server templates carry forums.** An exported template keeps each forum with its guidelines, tags
   and settings, and a server created from it has them. Custom emoji on tags are left out, as
   templates carry no emoji.
+- **Discord forums cross the bridge.** With bridge 2.9.0, the Discord bridge page pairs a Discord
+  forum with a Harmony forum: posts, replies, edits and reactions cross both ways, tags pair by name,
+  and locking, closing and pinning a post cross too. A Discord forum paired with a text channel
+  carries its posts as threads. `/bridge clone-server` creates a Harmony forum for each Discord forum
+  with its tags, guidelines and settings, and `/bridge sync-order` orders it. The bot's invite asks
+  for **Manage Threads**; a bot invited earlier still carries posts, and their lock, close, pin and
+  tags made on Harmony wait for a new invite. See [Forums](https://docs.mony.lol/run/discord-bridge#forums).
+- **Forum history import.** **Import history** brings in a paired Discord forum's posts, open and
+  closed, with their titles, first messages, replies, tags, lock and pin, under the same instance
+  setting, modes and second consent for a private forum as a channel. A forum paired with a text
+  channel imports its posts as threads. Instead of pinning a notice, the bridge opens a post titled
+  *Bridged to Harmony*, without a push notification.
+- **Bridges keep forums in step.** `GET` and `PATCH /channels/{id}/forum`, the forum tag routes and
+  `PATCH /threads/{id}` change a forum and the threads a bridge paired, and `THREAD_UPDATE` and
+  `FORUM_UPDATE` report Harmony's changes (capability `bridge_forums`). A thread carries
+  `auto_archive_duration`, and `auto_archived` when Harmony closed it for inactivity. See
+  [Bridges](https://docs.mony.lol/build/bridges#forums).
 - **Typing a bot's name after `/` lists its commands.** `/ody` offers every command of Ody, after any
   command whose own name holds the text.
 
@@ -62,6 +79,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   it loads, kept for five minutes. A bot removed from a server keeps its name on what it wrote. A
   bridged Discord or Matrix person and a webhook still show as themselves; their relay bot is never
   looked up.
+- **Bridged threads close when Discord closes them.** A thread from Discord, relayed or imported,
+  keeps its Discord auto-archive time, from an hour to a week, instead of a day. An imported thread
+  open on Discord stays open until it has gone that long without activity; before, one idle for more
+  than a day closed the first time anyone opened the channel list. Harmony closing an idle thread
+  leaves it open on Discord, as Discord closing one leaves it open on Harmony.
 - **Create channel** names the category it creates in under its title ("In Text Channels"), as on
   Discord, instead of a "Will be added to category" badge with neither the name nor a readable icon.
   A private category's note sits with the **Private channel** switch.
