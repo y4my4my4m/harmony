@@ -50,6 +50,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   `FORUM_UPDATE` report Harmony's changes (capability `bridge_forums`). A thread carries
   `auto_archive_duration`, and `auto_archived` when Harmony closed it for inactivity. See
   [Bridges](https://docs.mony.lol/build/bridges#forums).
+- **Bots read attachments from message history.** `GET /channels/{id}/messages`, `GET /messages/{id}`
+  and the Discord ID lookup return `content_raw`, the message's parts with its attachments signed as
+  on `MESSAGE_CREATE`, and `GET /channels/{id}/messages` takes `thread_id` to read one thread
+  (capability `message_parts`). An image bot finds the last image of a channel, also one posted
+  before it started. See [REST API](https://docs.mony.lol/build/rest#message-object).
 - **Typing a bot's name after `/` lists its commands.** `/ody` offers every command of Ody, after any
   command whose own name holds the text.
 

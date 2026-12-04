@@ -153,6 +153,7 @@ REST routes return this object. It is a subset of the gateway's [message event o
 | `thread_id` | UUID or `null` | Thread the message is in. |
 | `author` | object or `null` | `id`, `username`, `display_name`, `avatar` (absolute URL, omitted when unset), `bot`. |
 | `content` | string | The `text` parts joined with single spaces. |
+| `content_raw` | array | The stored [message parts](#message-parts), as in the [event object](/build/gateway#message-create): attachments stored on the instance carry a `url` signed for seven days, and still images a `render_url`. Empty for soft-deleted and end-to-end encrypted messages. See below for where it appears. |
 | `reply_to` | UUID or `null` | |
 | `timestamp` | ISO 8601 | Creation time. |
 | `edited_timestamp` | ISO 8601 | Time of the last content edit; equal to `timestamp` until the content is edited. |
@@ -160,7 +161,7 @@ REST routes return this object. It is a subset of the gateway's [message event o
 | `is_system` | boolean | `true` for a notice the server generates; see [System messages](/build/gateway#system-messages). |
 | `metadata` | object | |
 
-REST message objects have no `content_raw` or `mention_everyone`. `author` is the account that wrote the row: for a relayed Discord message it is the bridge bot, and for a webhook message the webhook's hidden bot.
+`content_raw` is on the objects of [Get channel messages](#get-channel-messages), [Get message](#get-message) and [Look up a bridged message](#look-up-a-bridged-message), from gateways listing `message_parts` in their [capabilities](/build/gateway#ready) (Harmony 1.9.10). The objects that answer a send or an edit have none. REST message objects have no `mention_everyone`. `author` is the account that wrote the row: for a relayed Discord message it is the bridge bot, and for a webhook message the webhook's hidden bot.
 
 ### Message parts
 
@@ -339,6 +340,7 @@ The bot needs `send_messages` and `attach_files` in the channel; see [Channel ac
 | `limit` | 50 | Number of messages, at most 100. A larger value returns 100; a value that is not a whole number uses the default. |
 | `before` | | ISO 8601 timestamp. Only messages created before it. |
 | `after` | | ISO 8601 timestamp. Only messages created after it. |
+| `thread_id` | | UUID of a thread of the channel. Only that thread's messages. A malformed value answers `400` `Invalid thread_id`. Gateways listing `message_parts` (Harmony 1.9.10); an older one ignores it. |
 
 Returns an array of [message objects](#message-object), newest first, with or without `after`. The result includes the messages of the channel's threads, soft-deleted messages and end-to-end encrypted messages; the message object has no field that marks the last two. Authors are resolved for members and bots.
 

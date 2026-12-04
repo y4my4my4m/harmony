@@ -13,4 +13,6 @@ export const GATEWAY_CAPABILITIES = [
   'cards',
   // Forum reads and tag writes, PATCH /threads/:id, THREAD_UPDATE and FORUM_UPDATE (Harmony 1.9.10).
   'bridge_forums',
+  // content_raw on the REST message reads, thread_id on GET /channels/:id/messages (Harmony 1.9.10).
+  'message_parts',
 ] as const

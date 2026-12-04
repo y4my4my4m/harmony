@@ -199,6 +199,7 @@ describe('route table', () => {
       'matrix_bridge_check',
       'cards',
       'bridge_forums',
+      'message_parts',
     ])
   })
 

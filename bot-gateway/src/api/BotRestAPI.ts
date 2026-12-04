@@ -44,6 +44,7 @@ import { GATEWAY_CAPABILITIES } from '../capabilities.js'
 import { EmptyFileError, OverQuotaError, QuotaBusyError, TooLargeError, storeBotUpload } from '../utils/mirrorFile.js'
 import { fileTypeOf, getUploadCeilingBytes } from '../utils/mirrorExternalMedia.js'
 import { BridgeFileError, decodedFileName, downloadBridgeFile, isDriveFilePath } from '../utils/bridgeFiles.js'
+import { withSignedMessageMediaAll } from '../utils/messageMedia.js'
 import { type MatrixAuthor, bridgedMessageAuthor, matrixAuthor } from '../bridge/bridgeAuthors.js'
 import { isBridgeMappingEntry } from '../bridge/bridgeMapping.js'
 import {
@@ -120,6 +121,12 @@ const FORUM_TAG_FIELDS = ['name', 'emoji', 'moderated'] as const
 
 // Further history reads that fill a page whose rows a bridge reader may not receive.
 const HISTORY_REFILL_ROUNDS = 4
+
+/** An end-to-end encrypted row: its content is ciphertext a bot cannot read. */
+function isEncryptedRow(message: any): boolean {
+  return (message.encrypted != null && message.encrypted !== false) || message.encryption_metadata != null
+    || (Array.isArray(message.media_paths) && message.media_paths.length > 0)
+}
 
 /** At most `limit` tasks at once; the rest wait their turn. */
 function concurrencyLimit(limit: number) {
@@ -1403,8 +1410,7 @@ export class BotRestAPI {
     if (error) throw new BridgeFileError(503, 'Attachment visibility unavailable')
     if (!message || !(await this.withinHistory(botId, channelId, message.created_at))
       || (await this.relayableRows(botId, channelId, [message])).length === 0) throw new BridgeFileError(404, 'Message not found')
-    if ((message.encrypted != null && message.encrypted !== false) || message.encryption_metadata != null || message.media_paths?.length
-      || !Array.isArray(message.content)) throw new BridgeFileError(422, 'Encrypted message attachments are not supported')
+    if (isEncryptedRow(message) || !Array.isArray(message.content)) throw new BridgeFileError(422, 'Encrypted message attachments are not supported')
     if (!message.content[index] || message.content[index].type !== 'file') throw new BridgeFileError(422, 'No supported file at this content index')
     const part = message.content[index]
     // Bots receive room media only (withSignedMessageMedia); a Drive file is not relayed.
@@ -1624,7 +1630,7 @@ export class BotRestAPI {
         return res.status(404).json({ error: 'Message not found' })
       }
 
-      res.json(this.formatMessage(readable))
+      res.json((await this.formatReadMessages([readable]))[0])
     } catch (error: any) {
       res.status(500).json({ error: error.message })
     }
@@ -1715,8 +1721,12 @@ export class BotRestAPI {
     try {
       const { channelId } = req.params
       const { before, after } = req.query
+      const threadId = req.query.thread_id
       const limit = queryLimit(req.query.limit, 50, MAX_MESSAGES_PER_READ)
       const botId = req.bot!.id
+      if (threadId !== undefined && (typeof threadId !== 'string' || !UUID_PATTERN.test(threadId))) {
+        return res.status(400).json({ error: 'Invalid thread_id' })
+      }
 
       const canRead = await this.canReadChannel(botId, channelId)
       if (!canRead) {
@@ -1738,6 +1748,7 @@ export class BotRestAPI {
           .eq('channel_id', channelId)
           .order('created_at', { ascending: false })
           .limit(limit)
+        if (threadId) query = query.eq('thread_id', threadId)
         if (olderThan) query = query.lt('created_at', olderThan)
         if (after) query = query.gt('created_at', after as string)
         if (since !== null) query = query.gte('created_at', since)
@@ -1756,7 +1767,7 @@ export class BotRestAPI {
         if (rows.length < limit) break
         cursor = rows[rows.length - 1].created_at
       }
-      res.json(kept.map(m => this.formatMessage(m)))
+      res.json(await this.formatReadMessages(kept))
     } catch (error: any) {
       res.status(500).json({ error: error.message })
     }
@@ -1800,7 +1811,7 @@ export class BotRestAPI {
         return res.status(404).json({ error: 'Message not found' })
       }
       
-      res.json(this.formatMessage(readable))
+      res.json((await this.formatReadMessages([readable]))[0])
     } catch (error: any) {
       res.status(500).json({ error: error.message })
     }
@@ -3580,7 +3591,7 @@ export class BotRestAPI {
     return absoluteAvatarUrl(avatarPath)
   }
   
-  private formatMessage(message: any) {
+  private formatMessage(message: any, contentRaw?: unknown[]) {
     const author = message.bot || message.user
     
     return {
@@ -3595,6 +3606,7 @@ export class BotRestAPI {
         bot: !!message.bot
       } : null),
       content: this.contentToText(message.content),
+      ...(contentRaw ? { content_raw: contentRaw } : {}),
       // A system notice has no author; metadata names the people it is about.
       is_system: message.is_system === true,
       reply_to: message.reply_to ?? null,
@@ -3605,6 +3617,22 @@ export class BotRestAPI {
     }
   }
   
+  /**
+   * Message objects of the read routes, with `content_raw` as MESSAGE_CREATE carries it: room
+   * attachments signed in one pass for the page. Soft-deleted and encrypted rows carry none.
+   */
+  private async formatReadMessages(messages: any[]) {
+    const parts = (message: any): unknown[] => {
+      if (message.is_deleted === true || isEncryptedRow(message)) return []
+      if (Array.isArray(message.content)) return message.content
+      return typeof message.content === 'string' && message.content ? [{ type: 'text', text: message.content }] : []
+    }
+    const raw = await withSignedMessageMediaAll(messages.map((message) => ({
+      content: parts(message), channel_id: message.channel_id, conversation_id: message.conversation_id,
+    })))
+    return messages.map((message, i) => this.formatMessage(message, raw[i] as unknown[]))
+  }
+
   private formatGuild(guild: any) {
     return {
       id: guild.id,

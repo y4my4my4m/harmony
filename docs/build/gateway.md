@@ -57,7 +57,7 @@ On success the gateway answers with a `READY` event:
     "bot": { "id": "3f6c1d2e-…", "username": "ping-bot" },
     "session_id": "b1a7e0c4-…",
     "heartbeat_interval": 30000,
-    "capabilities": ["bridge_sound_sync", "bridge_emoji_sync", "bridge_sticker_sync", "bridge_history_import", "bridge_privacy", "matrix_bridge_v2", "matrix_bridge_check", "cards", "bridge_forums"]
+    "capabilities": ["bridge_sound_sync", "bridge_emoji_sync", "bridge_sticker_sync", "bridge_history_import", "bridge_privacy", "matrix_bridge_v2", "matrix_bridge_check", "cards", "bridge_forums", "message_parts"]
   }
 }
 ```
@@ -68,7 +68,7 @@ On success the gateway answers with a `READY` event:
 | `bot.username` | string | The bot's username. |
 | `session_id` | UUID | Identifies this connection. A new connection gets a new one. |
 | `heartbeat_interval` | integer | Milliseconds between heartbeats. 30000 unless the instance sets `WS_HEARTBEAT_INTERVAL`. |
-| `capabilities` | string[] | Features this gateway has, such as `bridge_emoji_sync` for the [emoji sync endpoints](/build/rest#list-discord-linked-emojis), `matrix_bridge_v2` for the [Matrix bridge setup](/build/bridges#matrix-bridge-setup) and `matrix_bridge_check` for the [Matrix send check](/build/rest#matrix-send-check) and `bridge_forums` for the [forum routes](/build/rest#forums), `PATCH /threads/{id}`, `THREAD_UPDATE` and `FORUM_UPDATE`. Absent on a gateway before 1.9.7, whose newer routes answer `404`. [`GET /users/@me`](/build/rest#get-current-bot) carries the same list. |
+| `capabilities` | string[] | Features this gateway has, such as `bridge_emoji_sync` for the [emoji sync endpoints](/build/rest#list-discord-linked-emojis), `matrix_bridge_v2` for the [Matrix bridge setup](/build/bridges#matrix-bridge-setup) and `matrix_bridge_check` for the [Matrix send check](/build/rest#matrix-send-check) `bridge_forums` for the [forum routes](/build/rest#forums), `PATCH /threads/{id}`, `THREAD_UPDATE` and `FORUM_UPDATE`, and `message_parts` for `content_raw` on read [message objects](/build/rest#message-object) and `thread_id` on [Get channel messages](/build/rest#get-channel-messages). Absent on a gateway before 1.9.7, whose newer routes answer `404`. [`GET /users/@me`](/build/rest#get-current-bot) carries the same list. |
 
 The connection starts receiving events before the gateway writes `READY`, so an event can arrive ahead of it. Handle `READY` in the same loop as other events rather than reading it as the first frame.
 
