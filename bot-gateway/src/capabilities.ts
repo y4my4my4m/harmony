@@ -11,4 +11,6 @@ export const GATEWAY_CAPABILITIES = [
   'matrix_bridge_v2',
   'matrix_bridge_check',
   'cards',
+  // Forum reads and tag writes, PATCH /threads/:id, THREAD_UPDATE and FORUM_UPDATE (Harmony 1.9.10).
+  'bridge_forums',
 ] as const

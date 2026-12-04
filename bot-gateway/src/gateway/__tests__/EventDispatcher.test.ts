@@ -917,7 +917,8 @@ describe('install changes reach the permission cache within the refresh bound', 
     vi.useFakeTimers()
     try {
       const d = dispatcher as any
-      const polls = ['pollMessages', 'pollMessageChanges', 'pollReactions', 'pollMemberChanges', 'pollModerationEvents']
+      const polls = ['pollMessages', 'pollMessageChanges', 'pollReactions', 'pollMemberChanges', 'pollModerationEvents',
+        'pollThreadChanges', 'pollForumChanges']
         .map((name) => vi.spyOn(d, name).mockResolvedValue(undefined))
       // Third failure in a row: a 4 s pause, past the 1 s and 2 s periods.
       upstream.failed('HTTP 503')
@@ -928,10 +929,10 @@ describe('install changes reach the permission cache within the refresh bound', 
       expect(upstream.remainingMs()).toBe(4_000)
       await dispatcher.start()
       await vi.advanceTimersByTimeAsync(3_900)
-      expect(polls.map((p) => p.mock.calls.length)).toEqual([0, 0, 0, 0, 0])
+      expect(polls.map((p) => p.mock.calls.length)).toEqual([0, 0, 0, 0, 0, 0, 0])
 
       await vi.advanceTimersByTimeAsync(200)
-      expect(polls.map((p) => p.mock.calls.length)).toEqual([1, 1, 1, 1, 1])
+      expect(polls.map((p) => p.mock.calls.length)).toEqual([1, 1, 1, 1, 1, 1, 1])
       await dispatcher.shutdown()
     } finally {
       upstream.succeeded()
@@ -1494,5 +1495,130 @@ describe('message poll cursor', () => {
 
     expect(sent.filter((s) => s.event.t === 'MESSAGE_CREATE').map((s) => s.event.d.id)).toEqual(['live'])
     expect((dispatcher as any).lastProcessedTimestamp.toISOString()).toBe(now)
+  })
+})
+
+describe('THREAD_UPDATE and FORUM_UPDATE (20261203200001_forum_bridge_feed.sql)', () => {
+  // OPEN_BOT reads every channel; SCOPED_BOT reads BRIDGED only and runs the Discord bridge that
+  // paired thread PAIRED.
+  const BRIDGE = '00000000-0000-0000-0000-0000000000f0'
+  const stamp = (ms: number) => new Date(ms).toISOString()
+  const PAIRED = '00000000-0000-0000-0000-0000000000f1'
+
+  function thread(id: string, channelId: string, ms: number, extra: Row = {}): Row {
+    return {
+      id, channel_id: channelId, parent_message_id: null, name: `Thread ${id}`, archived: false, locked: false,
+      created_at: '2026-10-01T00:00:00.000Z', created_by: OWNER_ID, applied_tags: [], pinned: false,
+      state_changed_at: stamp(ms), ...extra,
+    }
+  }
+
+  beforeEach(async () => {
+    db.rows('bots').push(
+      { id: OPEN_BOT, bot_type: null, bridge_platform: null },
+      { id: SCOPED_BOT, bot_type: 'bridge', bridge_platform: null },
+    )
+    db.rows('discord_bridges').push({ id: BRIDGE, server_id: SERVER_ID, bot_id: SCOPED_BOT })
+    db.rows('discord_bridge_threads').push({ thread_id: PAIRED, bridge_id: BRIDGE, discord_thread_id: '123456789012345678' })
+    db.rows('messages').length = 0
+    const original = mocks.rpc.getMockImplementation()!
+    mocks.rpc.mockImplementation(async (fn: string, args: any) => {
+      if (fn === 'bridge_channel_platform') return { data: args.p_bot_id === SCOPED_BOT ? 'discord' : null, error: null }
+      if (fn === 'bridge_member_optout_ids') return { data: { user_ids: [] }, error: null }
+      return original(fn, args)
+    })
+    expect(await (dispatcher as any).initializeChangeFeed()).toBe(true)
+  })
+
+  it('sends a thread state change once to the readers of its channel; only the pairing bridge gets the Discord id', async () => {
+    // The starter notice names the member the title speaks for; nobody opted out.
+    db.rows('messages').push({
+      ...message(BRIDGED, 'notice'), id: 'n-paired', user_id: null, is_system: true,
+      metadata: { type: 'thread_created', actor_id: OWNER_ID, thread_id: PAIRED, thread_name: `Thread ${PAIRED}` },
+    })
+    db.rows('threads').push(
+      thread(PAIRED, BRIDGED, dbClock + 1_000, { locked: true, pinned: true, applied_tags: ['tag-1'], parent_message_id: 'n-paired' }),
+      thread('t-hidden', MODS_ONLY, dbClock + 2_000),
+      thread('t-old', GENERAL, dbClock - 1_000),
+    )
+    const d = dispatcher as any
+    await d.pollThreadChanges()
+    await d.pollThreadChanges()
+
+    const updates = sent.filter((s) => s.event.t === 'THREAD_UPDATE')
+    expect(updates.map((u) => [u.event.d.id, u.botIds])).toEqual([
+      [PAIRED, [OPEN_BOT]],
+      [PAIRED, [SCOPED_BOT]],
+    ])
+    expect(updates[0].event.d).toMatchObject({ locked: true, pinned: true, applied_tags: ['tag-1'], auto_archive_duration: 1440, discord_thread_id: null })
+    expect(updates[1].event.d).toMatchObject({ name: `Thread ${PAIRED}`, discord_thread_id: '123456789012345678' })
+  })
+
+  it('a bridge reader gets the withheld name of a thread whose title cannot be checked', async () => {
+    // No starter message: whom the title speaks for is unknown.
+    const UNNAMED = '00000000-0000-0000-0000-0000000000f2'
+    db.rows('threads').push(thread(UNNAMED, BRIDGED, dbClock + 1_000, { name: 'Secret plans' }))
+    await (dispatcher as any).pollThreadChanges()
+
+    const updates = sent.filter((s) => s.event.t === 'THREAD_UPDATE')
+    expect(updates.map((u) => [u.botIds, u.event.d.name])).toEqual([[[OPEN_BOT], 'Secret plans'], [[SCOPED_BOT], 'Thread']])
+  })
+
+  it('sends a thread again when it changes again', async () => {
+    db.rows('threads').push(thread('t-twice', GENERAL, dbClock + 1_000))
+    const d = dispatcher as any
+    await d.pollThreadChanges()
+    db.rows('threads')[0].state_changed_at = stamp(dbClock + 3_000)
+    db.rows('threads')[0].archived = true
+    await d.pollThreadChanges()
+
+    expect(sent.filter((s) => s.event.t === 'THREAD_UPDATE').map((u) => u.event.d.archived)).toEqual([false, true])
+  })
+
+  it('marks a close by auto_archive_threads() as auto_archived', async () => {
+    const idle = { archived: true, last_message_at: '2026-10-01T00:00:00.000Z', auto_archive_duration: 1440 }
+    db.rows('threads').push(
+      thread('t-idle', GENERAL, dbClock + 1_000, { ...idle, archived_at: '2026-10-02T00:00:00.000Z' }),
+      thread('t-closed', GENERAL, dbClock + 2_000, { ...idle, archived_at: '2026-10-01T23:59:00.000Z' }),
+    )
+    await (dispatcher as any).pollThreadChanges()
+
+    expect(sent.filter((s) => s.event.t === 'THREAD_UPDATE').map((u) => [u.event.d.id, u.event.d.auto_archived]))
+      .toEqual([['t-idle', true], ['t-closed', false]])
+  })
+
+  it("sends a forum's settings and tags when they change, to the forum's readers", async () => {
+    db.rows('channels').push({ id: 'forum-1', server_id: SERVER_ID, type: 15 })
+    db.rows('channels').find((c) => c.id === GENERAL)!.type = 0
+    db.rows('forum_settings').push(
+      { channel_id: 'forum-1', require_tag: true, default_sort: 'activity', default_layout: 'list',
+        default_reaction_emoji: null, default_reaction_emoji_id: null, updated_at: stamp(dbClock + 1_000) },
+      { channel_id: GENERAL, require_tag: false, updated_at: stamp(dbClock + 1_000) },
+    )
+    db.rows('forum_tags').push(
+      { id: 'tag-1', channel_id: 'forum-1', name: 'Bug', emoji: '🐛', emoji_id: null, moderated: false, position: 0, created_at: stamp(T0) },
+      { id: 'tag-2', channel_id: 'forum-1', name: 'Solved', emoji: null, emoji_id: null, moderated: true, position: 1, created_at: stamp(T0) },
+    )
+    await (dispatcher as any).pollForumChanges()
+
+    const updates = sent.filter((s) => s.event.t === 'FORUM_UPDATE')
+    expect(updates).toHaveLength(1)
+    expect(updates[0].botIds).toEqual([OPEN_BOT])
+    expect(updates[0].event.d).toEqual({
+      channel_id: 'forum-1', require_tag: true, default_sort: 'activity', default_layout: 'list',
+      default_reaction_emoji: null, default_reaction_emoji_id: null,
+      tags: [
+        { id: 'tag-1', name: 'Bug', emoji: '🐛', emoji_id: null, moderated: false, position: 0 },
+        { id: 'tag-2', name: 'Solved', emoji: null, emoji_id: null, moderated: true, position: 1 },
+      ],
+    })
+  })
+
+  it('waits for the database clock before following threads', async () => {
+    const fresh = new EventDispatcher({ sendToMultipleBots: (botIds: string[], event: any) => sent.push({ botIds, event }) } as any)
+    db.rows('threads').push(thread('t-early', GENERAL, dbClock + 1_000))
+    await (fresh as any).pollThreadChanges()
+    expect(sent.filter((s) => s.event.t === 'THREAD_UPDATE')).toEqual([])
+    await fresh.shutdown()
   })
 })

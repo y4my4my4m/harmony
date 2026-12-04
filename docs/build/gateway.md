@@ -57,7 +57,7 @@ On success the gateway answers with a `READY` event:
     "bot": { "id": "3f6c1d2e-…", "username": "ping-bot" },
     "session_id": "b1a7e0c4-…",
     "heartbeat_interval": 30000,
-    "capabilities": ["bridge_sound_sync", "bridge_emoji_sync", "bridge_sticker_sync", "bridge_history_import", "bridge_privacy", "matrix_bridge_v2", "matrix_bridge_check", "cards"]
+    "capabilities": ["bridge_sound_sync", "bridge_emoji_sync", "bridge_sticker_sync", "bridge_history_import", "bridge_privacy", "matrix_bridge_v2", "matrix_bridge_check", "cards", "bridge_forums"]
   }
 }
 ```
@@ -68,7 +68,7 @@ On success the gateway answers with a `READY` event:
 | `bot.username` | string | The bot's username. |
 | `session_id` | UUID | Identifies this connection. A new connection gets a new one. |
 | `heartbeat_interval` | integer | Milliseconds between heartbeats. 30000 unless the instance sets `WS_HEARTBEAT_INTERVAL`. |
-| `capabilities` | string[] | Features this gateway has, such as `bridge_emoji_sync` for the [emoji sync endpoints](/build/rest#list-discord-linked-emojis), `matrix_bridge_v2` for the [Matrix bridge setup](/build/bridges#matrix-bridge-setup) and `matrix_bridge_check` for the [Matrix send check](/build/rest#matrix-send-check). Absent on a gateway before 1.9.7, whose newer routes answer `404`. [`GET /users/@me`](/build/rest#get-current-bot) carries the same list. |
+| `capabilities` | string[] | Features this gateway has, such as `bridge_emoji_sync` for the [emoji sync endpoints](/build/rest#list-discord-linked-emojis), `matrix_bridge_v2` for the [Matrix bridge setup](/build/bridges#matrix-bridge-setup) and `matrix_bridge_check` for the [Matrix send check](/build/rest#matrix-send-check) and `bridge_forums` for the [forum routes](/build/rest#forums), `PATCH /threads/{id}`, `THREAD_UPDATE` and `FORUM_UPDATE`. Absent on a gateway before 1.9.7, whose newer routes answer `404`. [`GET /users/@me`](/build/rest#get-current-bot) carries the same list. |
 
 The connection starts receiving events before the gateway writes `READY`, so an event can arrive ahead of it. Handle `READY` in the same loop as other events rather than reading it as the first frame.
 
@@ -134,6 +134,8 @@ Bridge bots additionally respect each native member's **Bridge privacy** setting
 | [`MESSAGE_DELETE`](#message-delete) | A message is deleted. | Readers of the channel |
 | [`MESSAGE_REACTION_ADD`](#message-reaction-add) | A reaction is added to a message. | Readers of the channel |
 | [`MESSAGE_REACTION_REMOVE`](#message-reaction-remove) | A reaction is removed. | Readers of the channel |
+| [`THREAD_UPDATE`](#thread-update) | A thread is renamed, closed or reopened, locked or unlocked, pinned or unpinned, or retagged. | Readers of the channel |
+| [`FORUM_UPDATE`](#forum-update) | A forum's settings or tags change. | Readers of the forum |
 | [`SERVER_MEMBER_ADD`](#member-events) | Someone becomes a member of the server. | Bots installed with `read_messages` |
 | [`SERVER_MEMBER_REMOVE`](#member-events) | A member leaves, is kicked or banned. | Bots installed with `read_messages` |
 | [`SERVER_MEMBER_KICK`](#member-events) | A member is kicked. | Bots installed with `read_messages` |
@@ -282,6 +284,14 @@ A message removed from the database by other means, such as deleting its channel
 Same shape and values as the `MESSAGE_REACTION_ADD` of the removed reaction, as the gateway saw it when it was added. Match on `reaction_id`.
 
 The gateway detects removals by checking a window of the 200 reactions it saw most recently, across the instance, every 2 seconds. Removing a reaction outside that window sends no event.
+
+### THREAD_UPDATE
+
+The [thread object](/build/rest#thread-object) after the change. `discord_thread_id` is set only for the bot whose Discord bridge paired the thread, and a bridge reads `Thread` as the `name` where [Get thread](/build/rest#get-thread) does. The gateway checks for changes every 2 seconds and sends each thread's latest state once; a change made through [`PATCH /threads/{id}`](/build/rest#update-a-bridged-thread) comes back to the bridge that made it.
+
+### FORUM_UPDATE
+
+The [forum object](/build/rest#forum-object) after the change, with its tags. Sent once per change, at most every 2 seconds per forum.
 
 ### Member events
 

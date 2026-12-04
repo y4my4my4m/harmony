@@ -63,6 +63,7 @@ import { BridgeAvatarBusyError, BridgeAvatarQuotaError, bridgeAvatarBytes, nativ
 import { MATRIX_ROOM_ID, MatrixRoomRefused, matrixRoomBinding, matrixRoomOf, matrixBridgeMember, matrixBridgeMembers, matrixSendCheck, NO_MATRIX_BINDING, publicMatrixBridgeMembers } from '../bridge/matrixRooms.js'
 import { isMatrixRoomAlias } from '../bridge/matrixBridgeConfig.js'
 import { TTLCache } from '../utils/TTLCache.js'
+import { type ForumTagRow, THREAD_IDLE_COLUMNS, archivedForInactivity, formatForumTag, loadForums } from '../utils/forums.js'
 import { MAX_COMMANDS, validateCommand, validateCommands } from '../commands/validate.js'
 
 const AUTOMOD_BLOCKED_BODY = {
@@ -108,6 +109,15 @@ const REPLY_OUT_OF_SCOPE = /^REPLY_OUT_OF_SCOPE/
 const FORUM_TOP_LEVEL = /^a forum takes messages in its posts/
 // forum_post_tags_checked (20261203100001); the hint is the sentence.
 const FORUM_TAG_REFUSED = /^FORUM_TAG_[A-Z]+$/
+/** An RPC error whose message is a code (20261203200001_forum_bridge_feed.sql), e.g. BRIDGE_THREAD_NOT_PAIRED. */
+const CODED_ERROR = /^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$/
+/** The fields PATCH /threads/:id takes. */
+const THREAD_PATCH_FIELDS = ['name', 'archived', 'locked', 'pinned', 'applied_tags', 'auto_archive_duration'] as const
+/** threads.auto_archive_duration values, in minutes: Discord's four. */
+const AUTO_ARCHIVE_DURATIONS = [60, 1440, 4320, 10080]
+/** The fields a forum tag write takes. */
+const FORUM_TAG_FIELDS = ['name', 'emoji', 'moderated'] as const
+
 // Further history reads that fill a page whose rows a bridge reader may not receive.
 const HISTORY_REFILL_ROUNDS = 4
 
@@ -261,6 +271,22 @@ interface ThreadRow {
   created_at: string
   created_by: string | null
   applied_tags?: string[] | null
+  pinned?: boolean | null
+  archived_at?: string | null
+  last_message_at?: string | null
+  auto_archive_duration?: number | null
+}
+
+/** HTTP status and body of a refused RPC: coded messages carry `code`, their hint the text. */
+function rpcRefusal(error: { code?: string; message?: string; hint?: string }): { status: number; body: Record<string, unknown> } {
+  const message = error.message ?? 'Request refused'
+  const coded = CODED_ERROR.test(message)
+  const status = message === 'FORUM_TAG_DUPLICATE' ? 409
+    : error.code === 'P0002' ? 404
+    : error.code === '42501' ? 403
+    : error.code === '22023' || error.code === '22P02' ? 400
+    : 500
+  return { status, body: coded ? { error: error.hint || message, code: message } : { error: message } }
 }
 
 export { botContentParts, claimsBridgeAuthor, embedPart, typedMassMentionParts } from './messageContent.js'
@@ -269,7 +295,9 @@ export { botContentParts, claimsBridgeAuthor, embedPart, typedMassMentionParts }
 const SNOWFLAKE_RE = /^[0-9]{1,20}$/
 
 // channels.type (0 text, 1 voice, 2 category) as Discord's GUILD_TEXT, GUILD_VOICE, GUILD_CATEGORY.
-const DISCORD_CHANNEL_TYPE: Record<number, number> = { 0: 0, 1: 2, 2: 4 }
+const DISCORD_CHANNEL_TYPE: Record<number, number> = { 0: 0, 1: 2, 2: 4, 15: 15 }
+/** Fields of PATCH /channels/:id/forum. */
+const FORUM_SETTING_FIELDS = ['require_tag', 'default_sort', 'default_layout', 'default_reaction_emoji'] as const
 
 export interface BotRequest extends Request {
   bot?: {
@@ -456,6 +484,17 @@ export class BotRestAPI {
     // Pairs a Harmony thread with the Discord thread a bridge created for it.
     this.route('put', '/threads/:threadId/discord', this.pairThread)
 
+    // Name, archive, lock, pin and tags of a thread the bot's Discord bridge paired.
+    this.route('patch', '/threads/:threadId', this.updateThread)
+
+    // FORUM ENDPOINTS (channels.type 15): settings and tags; tag writes by a Discord bridge pairing it.
+
+    this.route('get', '/channels/:channelId/forum', this.getForum)
+    this.route('patch', '/channels/:channelId/forum', this.updateForum)
+    this.route('post', '/channels/:channelId/forum/tags', this.createForumTag)
+    this.route('patch', '/channels/:channelId/forum/tags/:tagId', this.updateForumTag)
+    this.route('delete', '/channels/:channelId/forum/tags/:tagId', this.deleteForumTag)
+
     // SERVER ENDPOINTS (Harmony terminology)
 
     this.route('get', '/servers/:serverId', this.getGuild)
@@ -621,7 +660,7 @@ export class BotRestAPI {
     if (!UUID_PATTERN.test(threadId)) return null
     const { data, error } = await supabase
       .from('threads')
-      .select('id, channel_id, parent_message_id, name, archived, locked, created_at, created_by, applied_tags')
+      .select(`id, channel_id, parent_message_id, name, archived, locked, created_at, created_by, applied_tags, pinned, ${THREAD_IDLE_COLUMNS}`)
       .eq('id', threadId)
       .maybeSingle()
     return error || !data ? null : (data as ThreadRow)
@@ -671,9 +710,12 @@ export class BotRestAPI {
       parent_message_id: thread.parent_message_id,
       name: await this.threadNameFor(thread, botId),
       archived: !!thread.archived,
+      auto_archived: archivedForInactivity(thread),
       locked: !!thread.locked,
       created_at: thread.created_at,
       applied_tags: thread.applied_tags ?? [],
+      pinned: !!thread.pinned,
+      auto_archive_duration: thread.auto_archive_duration ?? 1440,
       discord_thread_id: discordThreadId,
     }
   }
@@ -693,7 +735,7 @@ export class BotRestAPI {
   private async createThread(req: BotRequest, res: Response) {
     try {
       const { channelId } = req.params
-      const { name, message_id, discord_thread_id, discord_user, created_at, starter_discord_user_id, applied_tags } = req.body ?? {}
+      const { name, message_id, discord_thread_id, discord_user, created_at, starter_discord_user_id, applied_tags, auto_archive_duration } = req.body ?? {}
       const botId = req.bot!.id
       if (typeof name !== 'string' || !name.trim()) {
         return res.status(400).json({ error: 'name is required' })
@@ -715,6 +757,9 @@ export class BotRestAPI {
         || !applied_tags.every((tag: unknown) => typeof tag === 'string' && UUID_PATTERN.test(tag)))) {
         return res.status(400).json({ error: 'applied_tags must be at most 5 forum tag ids' })
       }
+      if (auto_archive_duration != null && !AUTO_ARCHIVE_DURATIONS.includes(auto_archive_duration)) {
+        return res.status(400).json({ error: 'auto_archive_duration must be 60, 1440, 4320 or 10080' })
+      }
       const access = await this.channelWriteAccess(botId, channelId, 'send_messages')
       if (!access.ok) return res.status(403).json({ error: access.error })
       if (discord_thread_id != null && !(await this.bridgePairsChannel(botId, channelId))) {
@@ -731,6 +776,7 @@ export class BotRestAPI {
         p_created_at: discord_thread_id != null && created_at != null ? new Date(created_at).toISOString() : null,
         p_starter_discord_user_id: discord_thread_id != null ? (starter_discord_user_id ?? null) : null,
         p_applied_tags: Array.isArray(applied_tags) && applied_tags.length > 0 ? applied_tags : null,
+        p_auto_archive_duration: auto_archive_duration ?? null,
       })
       if (error) {
         const status = error.code === 'P0002' ? 404 : error.code === '42501' ? 403 : error.code === '22023' ? 400 : 500
@@ -831,6 +877,168 @@ export class BotRestAPI {
       res.json(await this.formatThread(thread, botId))
     } catch (error: any) {
       console.error('Pair thread error:', error)
+      res.status(500).json({ error: error.message || 'Internal server error' })
+    }
+  }
+
+  /**
+   * Body: any of { name, archived, locked, pinned, applied_tags }; pinned and applied_tags in a
+   * forum only. Only the Discord bridge that paired the thread (bot_update_thread). Answers the
+   * thread object.
+   */
+  private async updateThread(req: BotRequest, res: Response) {
+    try {
+      const botId = req.bot!.id
+      const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {}
+      const patch: Record<string, unknown> = {}
+      for (const field of THREAD_PATCH_FIELDS) if (body[field] !== undefined) patch[field] = body[field]
+      if (Object.keys(patch).length === 0) {
+        return res.status(400).json({ error: `Send at least one of ${THREAD_PATCH_FIELDS.join(', ')}` })
+      }
+      const thread = await this.loadThread(req.params.threadId)
+      if (!thread || !(await this.canReadChannel(botId, thread.channel_id))) {
+        return res.status(404).json({ error: 'Thread not found' })
+      }
+      if (!(await this.bridgePairsChannel(botId, thread.channel_id))) {
+        return res.status(403).json({ error: 'The channel is not bridged by this bot' })
+      }
+      const { error } = await supabase.rpc('bot_update_thread', { p_bot_id: botId, p_thread_id: thread.id, p_patch: patch })
+      if (error) {
+        const refused = rpcRefusal(error)
+        return res.status(refused.status).json(refused.body)
+      }
+      const updated = await this.loadThread(thread.id)
+      if (!updated) return res.status(404).json({ error: 'Thread not found' })
+      await this.logBotAction(botId, 'thread_updated', { channel_id: thread.channel_id, thread_id: thread.id, fields: Object.keys(patch) }, { channelId: thread.channel_id })
+      res.json(await this.formatThread(updated, botId))
+    } catch (error: any) {
+      console.error('Update thread error:', error)
+      res.status(500).json({ error: error.message || 'Internal server error' })
+    }
+  }
+
+  // FORUM ENDPOINTS
+
+  /** The forum's settings and tags. 404 for a channel that is no forum or that the bot cannot read. */
+  private async getForum(req: BotRequest, res: Response) {
+    try {
+      const { channelId } = req.params
+      if (!UUID_PATTERN.test(channelId) || !(await this.canReadChannel(req.bot!.id, channelId))) {
+        return res.status(404).json({ error: 'Forum not found' })
+      }
+      const forum = (await loadForums([channelId])).get(channelId)
+      if (!forum) return res.status(404).json({ error: 'Forum not found' })
+      res.json(forum)
+    } catch (error: any) {
+      console.error('Get forum error:', error)
+      res.status(500).json({ error: error.message || 'Internal server error' })
+    }
+  }
+
+  /**
+   * Body: any of { require_tag, default_sort, default_layout, default_reaction_emoji }. Only a
+   * Discord bridge pairing the forum (bot_update_forum_settings). Answers the forum object.
+   */
+  private async updateForum(req: BotRequest, res: Response) {
+    try {
+      const botId = await this.forumTagWriter(req, res)
+      if (!botId) return
+      const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {}
+      const settings: Record<string, unknown> = {}
+      for (const field of FORUM_SETTING_FIELDS) if (body[field] !== undefined) settings[field] = body[field]
+      if (Object.keys(settings).length === 0) {
+        return res.status(400).json({ error: `Send at least one of ${FORUM_SETTING_FIELDS.join(', ')}` })
+      }
+      const { channelId } = req.params
+      const { error } = await supabase.rpc('bot_update_forum_settings', { p_bot_id: botId, p_channel_id: channelId, p_settings: settings })
+      if (error) {
+        const refused = rpcRefusal(error)
+        return res.status(refused.status).json(refused.body)
+      }
+      const forum = (await loadForums([channelId])).get(channelId)
+      if (!forum) return res.status(404).json({ error: 'Forum not found' })
+      res.json(forum)
+    } catch (error: any) {
+      console.error('Update forum error:', error)
+      res.status(500).json({ error: error.message || 'Internal server error' })
+    }
+  }
+
+  /** A forum tag write by the Discord bridge pairing the forum: 404 hidden, 403 not paired. */
+  private async forumTagWriter(req: BotRequest, res: Response): Promise<string | null> {
+    const { channelId } = req.params
+    const botId = req.bot!.id
+    if (!UUID_PATTERN.test(channelId) || !(await this.canReadChannel(botId, channelId))) {
+      res.status(404).json({ error: 'Forum not found' })
+      return null
+    }
+    if (!(await this.bridgePairsChannel(botId, channelId))) {
+      res.status(403).json({ error: 'The channel is not bridged by this bot' })
+      return null
+    }
+    return botId
+  }
+
+  private forumTagBody(req: BotRequest): Record<string, unknown> {
+    const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {}
+    const tag: Record<string, unknown> = {}
+    for (const field of FORUM_TAG_FIELDS) if (body[field] !== undefined) tag[field] = body[field]
+    return tag
+  }
+
+  private async saveForumTag(req: BotRequest, res: Response, tagId: string | null) {
+    try {
+      const botId = await this.forumTagWriter(req, res)
+      if (!botId) return
+      if (tagId !== null && !UUID_PATTERN.test(tagId)) return res.status(404).json({ error: 'Tag not found' })
+      const tag = this.forumTagBody(req)
+      if (Object.keys(tag).length === 0) {
+        return res.status(400).json({ error: `Send at least one of ${FORUM_TAG_FIELDS.join(', ')}` })
+      }
+      const { data, error } = await supabase.rpc('bot_save_forum_tag', {
+        p_bot_id: botId,
+        p_channel_id: req.params.channelId,
+        p_tag_id: tagId,
+        p_tag: tag,
+      })
+      if (error) {
+        const refused = rpcRefusal(error)
+        return res.status(refused.status).json(refused.body)
+      }
+      const row = (Array.isArray(data) ? data[0] : data) as ForumTagRow | null
+      if (!row?.id) return res.status(500).json({ error: 'Tag not returned' })
+      res.status(tagId === null ? 201 : 200).json(formatForumTag(row))
+    } catch (error: any) {
+      console.error('Save forum tag error:', error)
+      res.status(500).json({ error: error.message || 'Internal server error' })
+    }
+  }
+
+  /** Body { name, emoji?, moderated? }. 409 FORUM_TAG_DUPLICATE, 400 FORUM_TAGS_LIMIT past 20 tags. */
+  private createForumTag(req: BotRequest, res: Response) {
+    return this.saveForumTag(req, res, null)
+  }
+
+  /** Body: any of { name, emoji, moderated }. A unicode emoji replaces a server emoji. */
+  private updateForumTag(req: BotRequest, res: Response) {
+    return this.saveForumTag(req, res, req.params.tagId)
+  }
+
+  /** 204, also for a tag already gone. Posts carrying the tag lose it. */
+  private async deleteForumTag(req: BotRequest, res: Response) {
+    try {
+      const botId = await this.forumTagWriter(req, res)
+      if (!botId) return
+      const { tagId, channelId } = req.params
+      if (!UUID_PATTERN.test(tagId)) return res.status(204).end()
+      const { error } = await supabase.rpc('bot_delete_forum_tag', { p_bot_id: botId, p_channel_id: channelId, p_tag_id: tagId })
+      if (error) {
+        const refused = rpcRefusal(error)
+        return res.status(refused.status).json(refused.body)
+      }
+      res.status(204).end()
+    } catch (error: any) {
+      console.error('Delete forum tag error:', error)
       res.status(500).json({ error: error.message || 'Internal server error' })
     }
   }
@@ -2365,9 +2573,9 @@ export class BotRestAPI {
       if (!name || typeof name !== 'string' || !name.trim()) {
         return res.status(400).json({ error: 'name is required' })
       }
-      // Harmony channel types: 0=text, 1=voice, 2=category.
+      // Harmony channel types: 0=text, 1=voice, 2=category, 15=forum.
       // Category is rejected here; use the /categories endpoint.
-      const channelType = type === 1 ? 1 : 0
+      const channelType = type === 1 ? 1 : type === 15 ? 15 : 0
 
       const allowed = await checkServerPermission(botId, serverId, 'manage_channels')
       if (!allowed) {

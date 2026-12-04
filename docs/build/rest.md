@@ -90,6 +90,11 @@ Access levels: **Token** needs any valid bot token. **Installed** needs an activ
 | `GET` | [`/channels/{channel.id}/threads/lookup`](#look-up-a-bridged-thread) | `read_messages`, Discord bridge | Find the thread paired with a Discord thread |
 | `GET` | [`/threads/{thread.id}`](#get-thread) | `read_messages` | Read a thread |
 | `PUT` | [`/threads/{thread.id}/discord`](#pair-a-thread-with-a-discord-thread) | `read_messages`, Discord bridge | Record the Discord thread a bridge created for a thread |
+| `PATCH` | [`/threads/{thread.id}`](#update-a-bridged-thread) | `read_messages`, Discord bridge | Rename, close, lock, pin or tag a thread the bot's bridge paired |
+| `GET` | [`/channels/{channel.id}/forum`](#get-forum) | `read_messages` | Read a forum's settings and tags |
+| `POST` | [`/channels/{channel.id}/forum/tags`](#create-forum-tag) | `read_messages`, Discord bridge | Add a tag to a forum the bot's bridge pairs |
+| `PATCH` | [`/channels/{channel.id}/forum/tags/{tag.id}`](#update-forum-tag) | `read_messages`, Discord bridge | Change a forum tag |
+| `DELETE` | [`/channels/{channel.id}/forum/tags/{tag.id}`](#delete-forum-tag) | `read_messages`, Discord bridge | Delete a forum tag |
 | `GET` | [`/servers/{server.id}`](#get-server) | Installed | Read a server |
 | `GET` | [`/servers/{server.id}/members`](#list-members) | Installed | List a server's members |
 | `GET` | [`/servers/{server.id}/channels`](#list-channels) | Installed | List a server's channels |
@@ -461,9 +466,12 @@ A thread's messages carry the parent channel's `channel_id` and the thread's `th
 | `parent_message_id` | UUID | The message the thread hangs off; for a standalone thread, its "started a thread" notice. |
 | `name` | string | |
 | `archived` | boolean | |
+| `auto_archived` | boolean | Closed by Harmony's inactivity timer, the thread's auto-archive duration after its last message. A person's close is `false`. |
 | `locked` | boolean | A locked thread refuses new messages from bots. |
 | `created_at` | ISO 8601 | |
 | `applied_tags` | UUID[] | A forum post's tags, as IDs of the forum's tags; empty outside a forum. |
+| `pinned` | boolean | The forum's pinned post. A forum pins at most one. |
+| `auto_archive_duration` | integer | Minutes without a message after which Harmony closes the thread: `60`, `1440`, `4320` or `10080`. |
 | `discord_thread_id` | string or `null` | The Discord thread the calling bot's bridge on that server paired with this thread. |
 
 ### Create thread
@@ -479,6 +487,7 @@ A thread's messages carry the parent channel's `channel_id` and the thread's `th
 | `created_at` | string | With `discord_thread_id`: when the Discord thread was created, ISO 8601. |
 | `starter_discord_user_id` | string | With `discord_thread_id`: the Discord ID of the author of the message the thread starts on, when Harmony has no copy of it. |
 | `applied_tags` | UUID[] | In a forum: up to 5 of its tag IDs. |
+| `auto_archive_duration` | integer | `60`, `1440`, `4320` or `10080` minutes; `1440` by default. A bridge sends its thread's, so the thread idles out on both platforms together. |
 
 In a [forum](/use/forums) the thread is a post. It takes no `message_id`, and its first message is the bot's next message sent with its `thread_id`. `applied_tags` may not name a moderated tag, and a forum that requires a tag requires one; a bridge's thread (`discord_thread_id`) takes the forum's tags it names, moderated ones included, as its platform applied them.
 
@@ -492,7 +501,7 @@ Returns `201` with the [thread object](#thread-object), also when an existing th
 
 | Status | `error` | Cause |
 |---|---|---|
-| `400` | `name is required`, `message_id must be a message id`, `discord_thread_id must be a Discord snowflake`, `applied_tags must be at most 5 forum tag ids`, `A forum post opens without a parent message` | |
+| `400` | `name is required`, `message_id must be a message id`, `discord_thread_id must be a Discord snowflake`, `applied_tags must be at most 5 forum tag ids`, `auto_archive_duration must be 60, 1440, 4320 or 10080`, `A forum post opens without a parent message` | |
 | `400` | a sentence; `code` `FORUM_TAG_UNKNOWN`, `FORUM_TAG_LIMIT` or `FORUM_TAG_REQUIRED` | A tag is not the forum's, more than five, or none where the forum requires one. |
 | `403` | a sentence; `code` `FORUM_TAG_MODERATED` | A moderated tag. |
 | `403` | `The channel is not bridged by this bot` | `discord_thread_id` from a bot whose bridge does not relay the channel. |
@@ -526,6 +535,95 @@ Only the bridge bot of a channel its bridge relays. The first pair stands: the s
 | `403` | `The channel is not bridged by this bot` |
 | `404` | `Thread not found` |
 | `409` | `Thread is already paired` |
+
+### Update a bridged thread
+
+`PATCH /threads/{thread.id}`
+
+| Field | Type | Description |
+|---|---|---|
+| `name` | string | Trimmed and cut to 100 characters. |
+| `archived` | boolean | Close or reopen the thread. |
+| `locked` | boolean | A locked thread refuses replies except from members who manage threads. |
+| `pinned` | boolean | Forum posts only. Pinning a post unpins the forum's other one. |
+| `applied_tags` | UUID[] | Forum posts only. Up to 5 of the forum's tag IDs; replaces the post's tags. Moderated tags are allowed, and a forum's `require_tag` does not apply: the other platform decided. |
+| `auto_archive_duration` | integer | `60`, `1440`, `4320` or `10080` minutes. Not reported as `THREAD_UPDATE`. |
+
+Send any of the fields. Only the Discord bridge that paired the thread changes it, and only on a server hosted by this instance: a copy's thread follows its host. Returns the [thread object](#thread-object). The change reaches the channel's readers as [`THREAD_UPDATE`](/build/gateway#thread-update), the calling bridge included.
+
+| Status | `error` | Cause |
+|---|---|---|
+| `400` | `Send at least one of name, archived, locked, pinned, applied_tags, auto_archive_duration`, `Thread name must be 1 to 100 characters`, `… must be a boolean`, `auto_archive_duration must be 60, 1440, 4320 or 10080` | |
+| `400` | a sentence; `code` `THREAD_NOT_FORUM_POST`, `FORUM_TAG_LIMIT` or `FORUM_TAG_UNKNOWN` | `pinned` or `applied_tags` outside a forum; more than five tags; a tag of another forum. |
+| `403` | `The channel is not bridged by this bot` | The bot's bridge does not relay the channel. |
+| `403` | a sentence; `code` `BRIDGE_THREAD_NOT_PAIRED` or `FORUM_REMOTE` | Another bridge paired the thread, or none did; the thread belongs to a copy. |
+| `404` | `Thread not found` | No such thread, or the bot cannot read its channel. |
+
+## Forums
+
+A forum is a channel of type `15` whose messages are all in its posts, which are [threads](#threads). Forums exist on Harmony 1.9.10 and later; a gateway listing the [capability](/build/gateway#identify) `bridge_forums` answers the routes below and sends [`THREAD_UPDATE`](/build/gateway#thread-update) and [`FORUM_UPDATE`](/build/gateway#forum-update).
+
+### Forum object
+
+| Field | Type | Description |
+|---|---|---|
+| `channel_id` | UUID | |
+| `require_tag` | boolean | A member's new post needs a tag. |
+| `default_sort` | string | `activity` or `creation`. |
+| `default_layout` | string | `list` or `gallery`. |
+| `default_reaction_emoji` | string or `null` | A unicode emoji offered on each post. |
+| `default_reaction_emoji_id` | UUID or `null` | A server emoji offered on each post. |
+| `tags` | [tag object](#forum-tag-object)[] | In position order; at most 20. |
+
+### Forum tag object
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | UUID | |
+| `name` | string | 1 to 20 characters, unique in the forum regardless of case. |
+| `emoji` | string or `null` | A unicode emoji. |
+| `emoji_id` | UUID or `null` | A server emoji; never set together with `emoji`. |
+| `moderated` | boolean | Only members who manage threads apply or remove it. |
+| `position` | integer | |
+
+### Get forum
+
+`GET /channels/{channel.id}/forum`
+
+Returns the [forum object](#forum-object). `404` `Forum not found` for a channel that is not a forum or that the bot cannot read.
+
+### Create forum tag
+
+`POST /channels/{channel.id}/forum/tags`
+
+| Field | Type | Description |
+|---|---|---|
+| `name` | string | Required. |
+| `emoji` | string or `null` | A unicode emoji. |
+| `moderated` | boolean | Default `false`. |
+
+Only a Discord bridge that pairs the forum, on a server hosted by this instance. The tag goes after the others. Returns `201` with the [tag object](#forum-tag-object); the forum's readers get [`FORUM_UPDATE`](/build/gateway#forum-update).
+
+### Update forum tag
+
+`PATCH /channels/{channel.id}/forum/tags/{tag.id}`
+
+Any of `name`, `emoji` and `moderated`, as above. A unicode `emoji` replaces a server emoji. Returns `200` with the [tag object](#forum-tag-object).
+
+### Delete forum tag
+
+`DELETE /channels/{channel.id}/forum/tags/{tag.id}`
+
+Returns `204`, also for a tag already gone. Posts that carried the tag lose it.
+
+| Status | `error` | Cause |
+|---|---|---|
+| `400` | `Send at least one of name, emoji, moderated`, `Channel is not a forum` | |
+| `400` | a sentence; `code` `FORUM_TAG_NAME`, `FORUM_TAG_EMOJI` or `FORUM_TAGS_LIMIT` | A name not 1 to 20 characters; an emoji that is not one; a 21st tag. |
+| `403` | `The channel is not bridged by this bot` | The bot's bridge does not relay the forum. |
+| `403` | a sentence; `code` `BRIDGE_CHANNEL_NOT_PAIRED` or `FORUM_REMOTE` | No bridge of the bot pairs the forum; the forum belongs to a copy. |
+| `404` | `Forum not found`, `Tag not found` | The bot cannot read the channel; no such tag in the forum. |
+| `409` | a sentence; `code` `FORUM_TAG_DUPLICATE` | Another tag of the forum has the name. |
 
 ## Servers
 

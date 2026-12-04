@@ -139,7 +139,7 @@ describe('POST /channels/:id/threads', () => {
       expect(args).toEqual({
         p_bot_id: BOT_ID, p_channel_id: PAIRED, p_name: 'From Discord',
         p_parent_message_id: STARTER, p_discord_thread_id: '1234567890123', p_discord_user: null,
-        p_created_at: null, p_starter_discord_user_id: null, p_applied_tags: null,
+        p_created_at: null, p_starter_discord_user_id: null, p_applied_tags: null, p_auto_archive_duration: null,
       })
       db.rows('discord_bridge_threads').push({ thread_id: THREAD, bridge_id: BRIDGE_ID, discord_thread_id: '1234567890123' })
       return { data: THREAD, error: null }
@@ -149,6 +149,21 @@ describe('POST /channels/:id/threads', () => {
       .send({ name: 'From Discord', message_id: STARTER, discord_thread_id: '1234567890123' })
     expect(res.status).toBe(201)
     expect(res.body).toMatchObject({ id: THREAD, channel_id: PAIRED, parent_message_id: STARTER, discord_thread_id: '1234567890123' })
+  })
+
+  it("passes the Discord thread's auto-archive duration and refuses one Discord does not use", async () => {
+    seed()
+    const calls: Record<string, unknown>[] = []
+    rpcs(async (_fn, args) => {
+      calls.push(args)
+      return { data: THREAD, error: null }
+    })
+    const create = (auto_archive_duration: unknown) => supertest(app()).post(`/api/v1/channels/${PAIRED}/threads`)
+      .send({ name: 'x', discord_thread_id: '1234567890123', auto_archive_duration })
+    expect((await create(10080)).status).toBe(201)
+    expect((await create(30)).status).toBe(400)
+    expect((await create('1440')).status).toBe(400)
+    expect(calls.map(c => c.p_auto_archive_duration)).toEqual([10080])
   })
 
   it('names the notice after the Discord member who started the thread, only for a paired thread', async () => {
