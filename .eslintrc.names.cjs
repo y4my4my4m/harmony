@@ -5,6 +5,9 @@
 //title, alt) take plain text and are out of scope.
 const mustache = 'VElement > VExpressionContainer'
 const message = 'A name in template text goes through <DisplayName> (custom emoji, name colour). See CONTRIBUTING.md, "Names".'
+//A bot drawn as an author is a user cache entry (userDataService.ensureBotsLoaded, getUser): one
+//cache, batched with profiles. Only bot management reads the bots table.
+const botsMessage = 'Bot names and avatars come from the user cache (userDataService.ensureBotsLoaded, getUser), not the bots table. See CONTRIBUTING.md, "Names".'
 
 module.exports = {
   root: true,
@@ -42,6 +45,15 @@ module.exports = {
             selector: `${mustache} Identifier[name=/^(displayName|actorName|authorName|senderName|userName)$|DisplayName$/]`,
             message
           }
+        ]
+      }
+    },
+    {
+      files: ['src/**/*.ts', 'src/**/*.vue'],
+      excludedFiles: ['src/components/settings/**', '**/__tests__/**', 'src/**/*.test.ts'],
+      rules: {
+        'no-restricted-syntax': ['error',
+          { selector: "CallExpression[callee.property.name='from'][arguments.0.value='bots']", message: botsMessage }
         ]
       }
     }

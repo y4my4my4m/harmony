@@ -55,6 +55,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   drawn after the newest message, so an earlier command's answer sat below a later public one. It now
   sits among the messages at its time, as on Discord, and scrolls up with them.
 - The command bar's send button lines up with the option field instead of the hint below it.
+- **Bot names and avatars load once, like people's.** A bot's name and avatar were fetched again by
+  each message list, thread and slash command line, one or two requests per bot each time, and read
+  `Bot-1a2b3c4d` until they arrived. Thread headers and pins never named a private bot to members.
+  Bots now share the profile cache: one request for every bot a view shows, alongside the profiles
+  it loads, kept for five minutes. A bot removed from a server keeps its name on what it wrote. A
+  bridged Discord or Matrix person and a webhook still show as themselves; their relay bot is never
+  looked up.
 - **Create channel** names the category it creates in under its title ("In Text Channels"), as on
   Discord, instead of a "Will be added to category" badge with neither the name nor a readable icon.
   A private category's note sits with the **Private channel** switch.

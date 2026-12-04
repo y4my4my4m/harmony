@@ -46,8 +46,13 @@ vi.mock('@/stores/usePins', () => ({
     isListStale: () => false,
   }),
 }))
+// The user cache: bots ensureBotsLoaded was asked for, read back through getUser.
+const cache = vi.hoisted(() => ({ users: {} as Record<string, { displayName: string; avatarUrl?: string; isBot: true }> }))
+const ensureBotsLoaded = vi.hoisted(() => vi.fn(async (_ids: string[]) => {}))
+vi.mock('@/services/userDataService', () => ({ userDataService: { ensureBotsLoaded } }))
 vi.mock('@/composables/useUserData', () => ({
   useUserData: () => ({
+    getUser: (id: string) => ref(cache.users[id] ?? null),
     getUserDisplayName: () => ref('U1'),
     getUserColor: () => ref(undefined),
     getUserAvatarUrl: () => ref(null),
@@ -63,7 +68,6 @@ const ContentStub = defineComponent({
 
 import PinnedMessagesPopup from '../PinnedMessagesPopup.vue'
 import { resetInstanceMediaHidden } from '@/composables/useInstanceMediaHidden'
-import { supabase } from '@/supabase'
 
 enableAutoUnmount(afterEach)
 
@@ -83,6 +87,8 @@ async function mountPopup(props: Record<string, unknown>) {
 }
 
 beforeEach(() => {
+  ensureBotsLoaded.mockClear()
+  cache.users = {}
   resetInstanceMediaHidden()
   s.local = true
   s.canPinInChannel = true
@@ -135,6 +141,8 @@ describe('PinnedMessagesPopup', () => {
       metadata: { history_import: true, discord_user: { id: '42', username: 'gus', display_name: 'Gus', avatar_url: 'https://cdn.discordapp.com/avatars/42/a.png' } },
     }]
     const w = await mountPopup({ channelId: 'c1' })
+    // The relay bot speaks for Gus: it is never looked up as the author.
+    expect(ensureBotsLoaded).not.toHaveBeenCalled()
     expect(w.get('.message-author').text()).toBe('Gus')
     expect(w.find('.message-author').text()).not.toContain('Unknown')
     expect(w.getComponent({ name: 'DisplayName' }).props()).toMatchObject({ userId: null, fallback: 'Gus' })
@@ -147,25 +155,19 @@ describe('PinnedMessagesPopup', () => {
       metadata: { webhook: { id: 'w1', name: 'Deploys', avatar_url: null } },
     }]
     const w = await mountPopup({ channelId: 'c1' })
+    expect(ensureBotsLoaded).not.toHaveBeenCalled()
     expect(w.get('.message-author').text()).toBe('Deploys')
     expect(w.get('.message-avatar').attributes('src')).toBe('/default_avatar.webp')
   })
 
-  it('shows a bot pin under the bot\'s name and avatar, as chat does', async () => {
-    const single = vi.fn(async () => ({
-      data: { id: 'plain-bot', username: 'deploybot', display_name: 'Deploy Bot', avatar_url: 'https://cdn.test/bot.png' },
-      error: null,
-    }))
-    const eq = vi.fn(() => ({ single }))
-    vi.mocked(supabase.from).mockReturnValue({ select: () => ({ eq }) } as never)
+  it('shows a bot pin under the bot\'s name and avatar from the user cache, as chat does', async () => {
+    cache.users['plain-bot'] = { displayName: 'Deploy Bot', avatarUrl: 'https://cdn.test/bot.png', isBot: true }
     s.pins = [
       { id: 'm4', user_id: null, bot_id: 'plain-bot', created_at: '2026-10-20T00:00:00Z', content: [{ type: 'text', text: 'hi' }], metadata: {} },
       { id: 'm5', user_id: null, bot_id: 'plain-bot', created_at: '2026-10-21T00:00:00Z', content: [{ type: 'text', text: 'again' }], metadata: {} },
     ]
     const w = await mountPopup({ channelId: 'c1' })
-    expect(supabase.from).toHaveBeenCalledWith('bots')
-    expect(eq).toHaveBeenCalledWith('id', 'plain-bot')
-    expect(single).toHaveBeenCalledTimes(1)
+    expect(ensureBotsLoaded.mock.calls).toEqual([[['plain-bot']]])
     expect(w.findAll('.message-author').map(a => a.text())).toEqual(['Deploy Bot', 'Deploy Bot'])
     expect(w.findAll('.message-avatar').map(a => a.attributes('src'))).toEqual(['https://cdn.test/bot.png', 'https://cdn.test/bot.png'])
     expect(w.findAllComponents({ name: 'DisplayName' }).map(d => d.props('fallback'))).toEqual(['Deploy Bot', 'Deploy Bot'])

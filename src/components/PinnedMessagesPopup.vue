@@ -129,9 +129,9 @@ import DisplayName from '@/components/DisplayName.vue'
 import UnifiedMessageContent from '@/components/UnifiedMessageContent.vue'
 import type { Message } from '@/types'
 import { isUndecrypted } from '@/utils/channelEncryption'
-import { getBridgedAuthor, getBridgeSource, getForeignAuthor, getWebhookAuthor, isBotAuthorMessage, isBridgedAuthorMessage, messageDrawsCards } from '@/utils/messageAuthor'
+import { botAuthorId, getBridgedAuthor, getBridgeSource, getForeignAuthor, isBotAuthorMessage, isBridgedAuthorMessage, messageDrawsCards } from '@/utils/messageAuthor'
 import { bridgedAuthorColor } from '@/services/bridgedChannelUsersService'
-import { ensureBot, getCachedBot } from '@/composables/useMessageAuthorPresentation'
+import { userDataService } from '@/services/userDataService'
 import { BOT_NAME_COLOR } from '@/utils/botUtils'
 import { useNameColor } from '@/composables/useNameColor'
 import BridgeSourceBadge from '@/components/messages/BridgeSourceBadge.vue'
@@ -157,6 +157,7 @@ const { canPinMessages: canPinInChannel } = useChannelMessagePermissions(
   () => (props.conversationId ? null : props.channelId),
 )
 const { 
+  getUser,
   getUserDisplayName: getDisplayName, 
   getUserAvatarUrl: getAvatarUrl
 } = useUserData()
@@ -233,21 +234,18 @@ const getUserAvatar = (userId?: string) => {
 
 // Bridged people and webhooks have no profile: their message carries the name shown in chat
 // (metadata.discord_user, metadata.matrix_user, metadata.webhook), as useMessageAuthorPresentation reads it. A bot's
-// row carries neither, and the pins query joins no bot: its name comes from the bot cache.
-const isPlainBotPin = (message: Message) =>
-  !!message.bot_id && !isBridgedAuthorMessage(message) && !getWebhookAuthor(message)
-
+// row carries neither, and the pins query joins no bot: its name comes from the user cache (isBot).
 watch(pinnedMessages, (messages) => {
-  for (const message of messages) {
-    if (isPlainBotPin(message)) void ensureBot(message.bot_id!)
-  }
+  const botIds = [...new Set(messages.map(botAuthorId).filter((id): id is string => !!id))]
+  if (botIds.length > 0) void userDataService.ensureBotsLoaded(botIds)
 }, { immediate: true })
 
 const foreignAuthorOf = (message: Message) => {
   const foreign = getForeignAuthor(message)
-  const bot = foreign && isPlainBotPin(message) ? getCachedBot(message.bot_id!) : undefined
+  const botId = foreign ? botAuthorId(message) : null
+  const bot = botId ? getUser(botId).value : null
   if (!bot) return foreign
-  return { name: bot.display_name || bot.username || foreign!.name, avatar_url: bot.avatar_url || null }
+  return { name: bot.displayName || foreign!.name, avatar_url: bot.avatarUrl || null }
 }
 
 const getAuthorAvatar = (message: Message) => {

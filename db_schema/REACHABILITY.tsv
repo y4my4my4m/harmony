@@ -618,9 +618,10 @@ get_automod_block_notice	definer	jsonb	authenticated+service_role	client	rpc in 
 get_batch_message_reactions	invoker	TABLE(message_id uuid, emoji_id uuid, emoji_name character varying, emoji_url character varying, custom_emoji_content text, reaction_count bigint, current_user_reacted boolean, users jsonb)	anon+authenticated+service_role	client	rpc in src/services/core/CoreMessageService.ts
 get_batch_post_emoji_reactions	invoker	TABLE(post_id uuid, emoji_id uuid, emoji_name text, emoji_url text, custom_emoji_content text, reaction_count bigint, user_reactions jsonb, current_user_reacted boolean)	anon+authenticated+service_role	client	rpc in src/stores/postReactions.ts
 get_batch_post_reactions	invoker	TABLE(post_id uuid, emoji_id uuid, emoji_name character varying, emoji_url character varying, reaction_count bigint, users jsonb)	anon+authenticated+service_role	http anon	nothing references it
+get_bot_authors	definer	TABLE(id uuid, username text, display_name text, avatar_url text)	anon+authenticated+service_role	client	rpc in src/services/userDataService.ts
 get_bot_channel_access	definer	jsonb	authenticated+service_role	client	rpc in src/components/settings/ServerBotsSettings.vue
 get_bot_commands	definer	jsonb	service_role	client	rpc in bot-gateway/src/api/BotRestAPI.ts
-get_bot_profile	definer	jsonb	authenticated+service_role	client	rpc in src/services/botProfileService.ts
+get_bot_profile	definer	jsonb	authenticated+service_role	client	rpc in src/services/botProfileService.ts, src/services/userDataService.ts
 get_channel_bot_commands	definer	jsonb	authenticated+service_role	client	rpc in src/services/botCommandService.ts
 get_channel_server_id	invoker	uuid	service_role	trigger	called by index_message_row
 get_conversation_context	invoker	jsonb	anon+authenticated+service_role	http anon	nothing references it

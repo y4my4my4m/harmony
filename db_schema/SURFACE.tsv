@@ -618,6 +618,7 @@ get_automod_block_notice	p_channel_id uuid	jsonb	definer	public, pg_temp	authent
 get_batch_message_reactions	message_ids uuid[]	TABLE(message_id uuid, emoji_id uuid, emoji_name character varying, emoji_url character varying, custom_emoji_content text, reaction_count bigint, current_user_reacted boolean, users jsonb)	invoker	public, extensions, pg_temp	anon+authenticated+service_role	client
 get_batch_post_emoji_reactions	p_post_ids uuid[], p_user_limit integer	TABLE(post_id uuid, emoji_id uuid, emoji_name text, emoji_url text, custom_emoji_content text, reaction_count bigint, user_reactions jsonb, current_user_reacted boolean)	invoker	public, extensions, pg_temp	anon+authenticated+service_role	client
 get_batch_post_reactions	post_ids uuid[]	TABLE(post_id uuid, emoji_id uuid, emoji_name character varying, emoji_url character varying, reaction_count bigint, users jsonb)	invoker	public, extensions, pg_temp	anon+authenticated+service_role	unreferenced
+get_bot_authors	p_bot_ids uuid[]	TABLE(id uuid, username text, display_name text, avatar_url text)	definer	public, pg_temp	anon+authenticated+service_role	client
 get_bot_channel_access	p_server_id uuid, p_bot_id uuid	jsonb	definer	public, pg_temp	authenticated+service_role	client
 get_bot_commands	p_bot_id uuid	jsonb	definer	public, pg_temp	service_role	client
 get_bot_profile	p_bot_id uuid	jsonb	definer	public, pg_temp	authenticated+service_role	client

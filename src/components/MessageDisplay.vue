@@ -720,6 +720,7 @@ import UserProfileModal from '@/components/UserProfileModal.vue';
 import BotProfileModal from '@/components/BotProfileModal.vue';
 import type { ServerBot } from '@/services/serverBotsService';
 import { BOT_NAME_COLOR } from '@/utils/botUtils';
+import { userDataService } from '@/services/userDataService';
 import InviteModal from '@/components/InviteModal.vue';
 import UnifiedMessageContent from '@/components/UnifiedMessageContent.vue';
 import ReactionIcon from '@/components/icons/Reaction.vue';
@@ -780,7 +781,6 @@ import BotInteractionNotice from '@/components/messages/BotInteractionNotice.vue
 import { interactionTime, useBotInteractionsStore, type BotInteractionEntry } from '@/stores/useBotInteractions';
 import { placeByTime } from '@/utils/placeByTime';
 import { plainDisplayName } from '@/utils/plainDisplayName';
-import { fetchBotProfile } from '@/services/botProfileService';
 import AppTimestamp from '@/components/a11y/AppTimestamp.vue';
 import AppToolbar from '@/components/a11y/AppToolbar.vue';
 import { useT } from '@/composables/useT';
@@ -1313,16 +1313,12 @@ const {
   getUserProfile
 } = useUserData();
 
-// Bot data cache
-const botDataCache = ref<Map<string, { username: string; display_name: string; avatar_url: string }>>(new Map());
-const fetchingBots = ref<Set<string>>(new Set());
-// Bots whose lookup answered that the reader sees none. Not reactive and not asked again: every
-// finished lookup re-renders the row, which would start the next one.
-const missingBots = new Set<string>();
-// Time, ms, of a bot's last failed lookup. A render of one of its rows asks again once
-// BOT_LOOKUP_RETRY_MS has passed.
-const failedBotLookups = new Map<string, number>();
-const BOT_LOOKUP_RETRY_MS = 30_000;
+// A bot author is a user cache entry (userDataService, isBot); reading one asks for it when absent
+// or stale, batched with the profiles the same render asks for.
+const botAuthor = (botId: string) => {
+  void userDataService.ensureBotsLoaded([botId]);
+  return getUser(botId).value;
+};
 
 const threadsStore = useThreadsStore();
 
@@ -1401,74 +1397,12 @@ onMounted(async () => {
   window.addEventListener('megolm-key-received', refreshCanDecrypt);
 
   loadChannelThreads();
-  // Bot owners can change avatar/display_name in settings. UserBotsManagement
-  // fires `bot:updated` after a successful save, which refreshes the
-  // in-memory cache instead of waiting for a full re-render.
-  window.addEventListener('bot:updated', handleBotUpdated as EventListener);
 });
 
 watch(() => props.channelId, () => {
   loadChannelThreads();
 });
 
-const handleBotUpdated = (event: CustomEvent) => {
-  const updated = event.detail as { id: string; display_name?: string | null; avatar_url?: string | null; bio?: string | null } | null
-  if (!updated?.id) return
-  const existing = botDataCache.value.get(updated.id)
-  // Merged so fields the event omits (e.g. username) survive.
-  botDataCache.value.set(updated.id, {
-    username: existing?.username ?? '',
-    display_name: updated.display_name ?? existing?.display_name ?? '',
-    avatar_url: updated.avatar_url ?? existing?.avatar_url ?? '',
-  });
-};
-
-const fetchBotData = async (botId: string) => {
-  if (botDataCache.value.has(botId) || fetchingBots.value.has(botId) || missingBots.has(botId)) {
-    return;
-  }
-  const failedAt = failedBotLookups.get(botId);
-  if (failedAt !== undefined && Date.now() - failedAt < BOT_LOOKUP_RETRY_MS) return;
-
-  fetchingBots.value.add(botId);
-  let failed = false;
-
-  try {
-    const { data, error } = await supabase
-      .from('bots')
-      .select('id, username, display_name, avatar_url')
-      .eq('id', botId)
-      .maybeSingle();
-
-    if (error) {
-      failed = true;
-    } else if (data) {
-      botDataCache.value.set(botId, data);
-    } else {
-      // bots rows read only for public bots and their owners; get_bot_profile also serves
-      // members of a server where the bot is installed.
-      const profile = await fetchBotProfile(botId);
-      if (profile) {
-        botDataCache.value.set(botId, {
-          username: profile.username,
-          display_name: profile.displayName,
-          avatar_url: profile.avatarUrl,
-        });
-      }
-    }
-  } catch (error) {
-    failed = true;
-    debug.error('Failed to fetch bot data:', error);
-  } finally {
-    if (failed) {
-      failedBotLookups.set(botId, Date.now());
-    } else {
-      failedBotLookups.delete(botId);
-      if (!botDataCache.value.has(botId)) missingBots.add(botId);
-    }
-    fetchingBots.value.delete(botId);
-  }
-};
 
 // Users and bots.
 const getMessageAuthorId = (message: Message): string | null => {
@@ -1495,32 +1429,8 @@ function instanceBadgeTitle(badge: InstanceStaffBadge): string {
   return t(badge.kind === 'admin' ? 'activitypub.instanceAdmin' : 'activitypub.instanceModerator');
 }
 
-// Helper functions for bot display
-const getBotDisplayName = (botId: string): ComputedRef<string> => {
-  return computed(() => {
-    if (!botDataCache.value.has(botId) && !fetchingBots.value.has(botId)) {
-      fetchBotData(botId);
-    }
-    
-    const bot = botDataCache.value.get(botId);
-    return bot?.display_name || bot?.username || `Bot-${botId.slice(0, 8)}`;
-  });
-};
-
-const botDisplayName = (botId: string): string => getBotDisplayName(botId).value;
-
-// eslint-disable-next-line unused-imports/no-unused-vars
-const getBotAvatarUrl = (botId: string): ComputedRef<string> => {
-  return computed(() => {
-    const bot = botDataCache.value.get(botId);
-    return bot?.avatar_url || '/default_avatar.webp';
-  });
-};
-
-// eslint-disable-next-line unused-imports/no-unused-vars
-const getBotColor = (_botId: string): ComputedRef<string> => {
-  return computed(() => BOT_NAME_COLOR);
-};
+// A bot's name; empty until its row arrives.
+const botDisplayName = (botId: string): string => botAuthor(botId)?.displayName ?? '';
 
 /** The invoker of the slash command a bot reply answers is in the user cache. */
 const interactionUserKnown = (message: Message): boolean => {
@@ -1541,13 +1451,7 @@ const getAuthorDisplayName = (message: Message): ComputedRef<string> => {
     if (remote) return remote.name;
 
     // Regular bot
-    if (message.bot_id) {
-      if (!botDataCache.value.has(message.bot_id) && !fetchingBots.value.has(message.bot_id)) {
-        fetchBotData(message.bot_id);
-      }
-      const bot = botDataCache.value.get(message.bot_id);
-      return bot?.display_name || bot?.username || `Bot-${message.bot_id.slice(0, 8)}`;
-    }
+    if (message.bot_id) return botDisplayName(message.bot_id);
     
     // Regular user
     if (message.user_id) {
@@ -1569,10 +1473,7 @@ const getAuthorAvatarUrl = (message: Message): ComputedRef<string> => {
     if (remote) return remote.avatar_url || '/default_avatar.webp';
 
     // Regular bot
-    if (message.bot_id) {
-      const bot = botDataCache.value.get(message.bot_id);
-      return bot?.avatar_url || '/default_avatar.webp';
-    }
+    if (message.bot_id) return botAuthor(message.bot_id)?.avatarUrl || '/default_avatar.webp';
     
     // Regular user
     if (message.user_id) {
@@ -3228,7 +3129,6 @@ watch(virtualRows, () => {
 
 onUnmounted(() => {
   window.removeEventListener('megolm-key-received', refreshCanDecrypt);
-  window.removeEventListener('bot:updated', handleBotUpdated as EventListener);
 
   if (virtualRowObserverTimeout) {
     clearTimeout(virtualRowObserverTimeout);
@@ -4348,11 +4248,11 @@ const reactionUserResolvers: ReactionUserResolvers = {
   handle: (userId) => formatUserHandle(getUser(userId).value),
   bridgedColor: bridgedAuthorColor,
   bot: (botId) => {
-    const bot = botDataCache.value.get(botId);
-    if (!bot) return null;
+    const bot = getUser(botId).value;
+    if (!bot?.isBot) return null;
     return {
-      displayName: bot.display_name || bot.username,
-      avatarUrl: bot.avatar_url || '/default_avatar.webp',
+      displayName: bot.displayName,
+      avatarUrl: bot.avatarUrl || '/default_avatar.webp',
       username: bot.username,
     };
   },
@@ -4363,9 +4263,8 @@ const reactionUserResolvers: ReactionUserResolvers = {
         debug.error('Error ensuring profiles for reactions list:', error)
       );
     }
-    for (const actor of actors) {
-      if (actor.bot_id && !actor.user_id && !getBridgedAuthor(actor)) void fetchBotData(actor.bot_id);
-    }
+    const botIds = actors.filter(actor => actor.bot_id && !actor.user_id && !getBridgedAuthor(actor)).map(actor => actor.bot_id!);
+    if (botIds.length > 0) void userDataService.ensureBotsLoaded(botIds);
   },
 };
 
@@ -4397,12 +4296,12 @@ const handleReactionUserSelect = async (user: ReactionUser) => {
     return;
   }
   if (user.kind === 'bot') {
-    const bot = botDataCache.value.get(user.id);
+    const bot = getUser(user.id).value;
     selectedBot.value = {
       id: user.id,
       username: bot?.username,
       displayName: user.displayName,
-      avatarUrl: bot?.avatar_url || undefined,
+      avatarUrl: bot?.avatarUrl,
     };
     return;
   }
@@ -4471,12 +4370,12 @@ const handleAuthorClick = (message: Message, event?: MouseEvent) => {
   // A webhook's backing bot, and a bot of a copy's host, have no profile to show here.
   if (getWebhookAuthor(message) || getRemoteAuthor(message)) return;
   if (message.bot_id) {
-    const bot = botDataCache.value.get(message.bot_id);
+    const bot = getUser(message.bot_id).value;
     selectedBot.value = {
       id: message.bot_id,
       username: bot?.username,
-      displayName: bot?.display_name || bot?.username,
-      avatarUrl: bot?.avatar_url || undefined,
+      displayName: bot?.displayName,
+      avatarUrl: bot?.avatarUrl,
     };
     return;
   }

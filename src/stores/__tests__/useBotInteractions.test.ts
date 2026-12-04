@@ -21,6 +21,9 @@ vi.mock('@/services/UserEventChannel', () => ({
 
 const getMine = vi.hoisted(() => vi.fn())
 vi.mock('@/services/botCommandService', () => ({ getMyBotInteractions: getMine }))
+const primeBots = vi.hoisted(() => vi.fn())
+const ensureBotsLoaded = vi.hoisted(() => vi.fn(async () => {}))
+vi.mock('@/services/userDataService', () => ({ userDataService: { primeBots, ensureBotsLoaded } }))
 
 const chat = vi.hoisted(() => ({ currentChannelId: '', revalidateRecentMessages: vi.fn() }))
 vi.mock('@/stores/useChat', () => ({ useChatStore: () => chat }))
@@ -72,7 +75,9 @@ describe('useBotInteractions', () => {
   it('a new row thinks until respond_in_ms passes, then did not respond', async () => {
     const store = useBotInteractionsStore()
     const row = invoke(store)
-    expect(row).toMatchObject({ status: 'pending', channelId: CHANNEL, threadId: null, commandName: 'weather', bot })
+    expect(row).toMatchObject({ status: 'pending', channelId: CHANNEL, threadId: null, commandName: 'weather', botId: bot.id })
+    // The command list's bot fills the user cache; the row keeps the id only.
+    expect(primeBots).toHaveBeenCalledWith([bot])
     expect(interactionPhase(row)).toBe('thinking')
     expect(store.rowsFor(CHANNEL, null)).toHaveLength(1)
     expect(store.rowsFor(CHANNEL, THREAD)).toHaveLength(0)
@@ -155,6 +160,7 @@ describe('useBotInteractions', () => {
     push({ id: ID, bot_id: bot.id, channel_id: CHANNEL, thread_id: THREAD, command_name: 'weather', status: 'delivered', expires_in_ms: 898_000 })
     const row = store.rowsFor(CHANNEL, THREAD)[0]
     expect(row).toMatchObject({ id: ID, status: 'delivered', commandName: 'weather' })
+    expect(ensureBotsLoaded).toHaveBeenCalledWith([bot.id])
     await vi.advanceTimersByTimeAsync(2_999)
     expect(interactionPhase(store.rows[ID])).toBe('thinking')
     await vi.advanceTimersByTimeAsync(1)

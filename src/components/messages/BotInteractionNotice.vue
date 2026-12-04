@@ -65,6 +65,7 @@
 </template>
 
 <script setup lang="ts">
+import { watch } from 'vue'
 import Avatar from '@/components/common/Avatar.vue'
 import DisplayName from '@/components/DisplayName.vue'
 import Icon from '@/components/common/Icon.vue'
@@ -72,6 +73,8 @@ import UnifiedMessageContent from '@/components/UnifiedMessageContent.vue'
 import { useT } from '@/composables/useT'
 import { useServerMediaHidden } from '@/composables/useInstanceMediaHidden'
 import { BOT_NAME_COLOR } from '@/utils/botUtils'
+import { useUserData } from '@/composables/useUserData'
+import { userDataService } from '@/services/userDataService'
 import {
   interactionPhase,
   interactionStatusAttr,
@@ -89,9 +92,10 @@ const { t } = useT()
 const store = useBotInteractionsStore()
 const mediaHidden = useServerMediaHidden(() => props.serverId ?? null)
 
-const botName = (row: BotInteractionEntry) =>
-  row.bot?.display_name?.trim() || row.bot?.username || t('bots.commands.notice.someBot')
-const botAvatar = (row: BotInteractionEntry) => row.bot?.avatar_url || '/default_avatar.webp'
+const { getUser } = useUserData()
+watch(() => props.row.botId, (botId) => { void userDataService.ensureBotsLoaded([botId]) }, { immediate: true })
+const botName = (row: BotInteractionEntry) => getUser(row.botId).value?.displayName || t('bots.commands.notice.someBot')
+const botAvatar = (row: BotInteractionEntry) => getUser(row.botId).value?.avatarUrl || '/default_avatar.webp'
 
 function statusText(row: BotInteractionEntry): string {
   const bot = botName(row)

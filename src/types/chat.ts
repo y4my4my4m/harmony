@@ -228,6 +228,8 @@ export interface UserData {
   isModerator?: boolean
   /** Staff role a remote account holds on its own instance (profiles.instance_role). */
   instanceRole?: InstanceRole | null
+  /** A bot (public.bots) cached as a message author; never a member, mention target or presence. */
+  isBot?: boolean
   messageCount?: number
   voiceTime?: number
 

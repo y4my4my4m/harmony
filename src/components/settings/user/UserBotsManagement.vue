@@ -439,6 +439,7 @@
 </template>
 
 <script setup lang="ts">
+import { userDataService } from '@/services/userDataService'
 import { safeHref } from '@/utils/sanitize';
 import { hasCapability } from '@/services/instanceCapabilities'
 import { ref, reactive, computed, onMounted, onBeforeUnmount } from 'vue'
@@ -762,7 +763,8 @@ async function saveEdit() {
     replaceBot(updated)
     resetEditForm(updated)
 
-    // Invalidates in-memory bot row caches.
+    userDataService.applyBotUpdate(updated)
+    // Server member lists (useServerBots) refetch on this event.
     window.dispatchEvent(new CustomEvent('bot:updated', {
       detail: {
         id: updated.id,

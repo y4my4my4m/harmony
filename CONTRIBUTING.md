@@ -202,11 +202,15 @@ highest coloured role in `serverId`, else the profile colour (`useNameColor`).
 - A profile: `<DisplayName :user-id="id" />`, with `:fallback` for the name while the profile loads.
 - No profile (bots, webhooks, bridged and remote authors, link previews): `<DisplayName :fallback="name" />`.
   Bot names take `:color="BOT_NAME_COLOR"` where names are coloured.
+- A bot drawn as an author is a user cache entry like any profile: `userDataService.ensureBotsLoaded(ids)`
+  batches it with profile loads (`get_bot_authors`), and `getUser(id)` reads it (`isBot` set). Ids come
+  from `botAuthorId(message)`, which is null when a bridged person or a webhook speaks through the bot.
+  Only bot management reads the `bots` table; `lint:names` rejects other reads.
 - A name inside a sentence: `<i18n-t>` with the name in its slot.
 - Name colour comes from `useNameColor` (or `useMessageAuthorPresentation` for message authors), never
   from a role lookup of the component's own.
 - Attributes (`aria-label`, `title`, `alt`) take plain text; `plainDisplayName()` drops shortcodes.
-- `npm run lint:names` flags names interpolated as text; CI runs it. Text that is not a name (a
+- `npm run lint:names` flags names interpolated as text and display reads of `bots`; CI runs it. Text that is not a name (a
   command, a role, a count) is marked with
   `<!-- eslint-disable-next-line vue/no-restricted-syntax -- reason -->`.
 

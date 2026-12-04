@@ -62,6 +62,17 @@ function detectMobileDevice(): boolean {
  * this size.
  */
 const PROFILE_BACKFILL_CHUNK = 30
+// get_bot_authors reads the first 100 ids it is given.
+const BOT_AUTHORS_CHUNK = 100
+const BOT_RETRY_MS = 30_000
+
+/** A get_bot_authors row; get_bot_profile's answer carries the same fields. */
+export interface BotAuthorRow {
+  id: string
+  username: string
+  display_name: string | null
+  avatar_url: string | null
+}
 
 /** Profiles a server list loads before its first paint, on an instance without the member directory. */
 const FIRST_PAINT_PROFILES = 90
@@ -122,6 +133,13 @@ class UserDataService extends EventTarget {
   // single id=in.(...) query instead of N separate requests.
   private userLoadQueue = new Set<string>()
   private userLoadBatchPromise: Promise<void> | null = null
+  // The running batch of each id it reads: a caller asking for one waits on it instead of
+  // queueing a second read. Renders ask on every recompute.
+  private loadsInFlight = new Map<string, Promise<void>>()
+  // Ids that load as bots (get_bot_authors) in the same batch, and the time, ms, before which a
+  // bot id that read no row or failed is not asked again.
+  private botIds = new Set<string>()
+  private botRetryAt = new Map<string, number>()
 
   private heartbeatTimer: NodeJS.Timeout | null = null
   // presence_offline sent for this tab, or in flight: its device row is gone until the next heartbeat.
@@ -1227,20 +1245,34 @@ class UserDataService extends EventTarget {
     // tick; unbatched that is an N+1 storm of id=in.(oneId) queries. Callers
     // in the same microtask window share one id=in.(...) request, and the
     // cache check above keeps already-loaded users out of the queue.
-    missingUserIds.forEach(id => this.userLoadQueue.add(id))
+    const waits: Promise<void>[] = []
+    const toQueue = missingUserIds.filter(id => {
+      const running = this.loadsInFlight.get(id)
+      if (running) waits.push(running)
+      return !running
+    })
 
-    if (!this.userLoadBatchPromise) {
-      this.userLoadBatchPromise = new Promise<void>((resolve) => {
-        queueMicrotask(() => {
-          const batchIds = Array.from(this.userLoadQueue)
-          this.userLoadQueue.clear()
-          this.userLoadBatchPromise = null
-          this.executeUserLoad(batchIds).finally(() => resolve())
+    if (toQueue.length > 0) {
+      toQueue.forEach(id => this.userLoadQueue.add(id))
+      if (!this.userLoadBatchPromise) {
+        this.userLoadBatchPromise = new Promise<void>((resolve) => {
+          queueMicrotask(() => {
+            const batchIds = Array.from(this.userLoadQueue)
+            this.userLoadQueue.clear()
+            this.userLoadBatchPromise = null
+            const run = this.executeUserLoad(batchIds)
+            batchIds.forEach(id => this.loadsInFlight.set(id, run))
+            run.finally(() => {
+              batchIds.forEach(id => { if (this.loadsInFlight.get(id) === run) this.loadsInFlight.delete(id) })
+              resolve()
+            })
+          })
         })
-      })
+      }
+      waits.push(this.userLoadBatchPromise)
     }
 
-    await this.userLoadBatchPromise
+    await Promise.all(waits)
     return true
   }
 
@@ -1253,41 +1285,155 @@ class UserDataService extends EventTarget {
 
     debug.log(`Loading user data for ${missingUserIds.length} users`)
 
-    const loadedIds: string[] = []
+    const botIds = missingUserIds.filter(id => this.botIds.has(id))
+    const profileIds = missingUserIds.filter(id => !this.botIds.has(id))
 
     try {
-      // The microtask batch coalescer merges dozens of single-id callers into
-      // one id=in.(...) query. Requests are chunked so reverse proxies don't
-      // 502, which surfaces in the browser as a bogus CORS error.
-      for (let i = 0; i < missingUserIds.length; i += PROFILE_BACKFILL_CHUNK) {
-        const chunk = missingUserIds.slice(i, i + PROFILE_BACKFILL_CHUNK)
-        const { data: profiles, error } = await supabase
-          .from('profiles')
-          .select(profileBulkSelect())
-          .in('id', chunk)
-
-        if (error) {
-          debug.error('Failed to load user data chunk:', error)
-          continue
-        }
-
-        if (!profiles?.length) continue
-
-        profiles.forEach((profile: any) => {
-          this.users.set(profile.id, this.userFromProfile(profile))
-          loadedIds.push(profile.id)
-        })
-      }
+      const [profileLoaded, botLoaded] = await Promise.all([
+        this.loadProfileRows(profileIds),
+        this.loadBotRows(botIds),
+      ])
+      const loadedIds = [...profileLoaded, ...botLoaded]
 
       if (loadedIds.length > 0) {
         debug.log(`Loaded ${loadedIds.length} user profiles from database`)
-        await this.enrichDisplayNameEmojis(loadedIds)
+        await this.enrichDisplayNameEmojis(profileLoaded)
         this.pruneUserCache()
         this.emitEvent('data-refreshed', { userIds: loadedIds })
       }
     } catch (error) {
       debug.error('Failed to load user data:', error)
     }
+  }
+
+  /** profiles rows for these ids into the cache; returns the ids read. */
+  private async loadProfileRows(ids: string[]): Promise<string[]> {
+    const loaded: string[] = []
+    // The microtask batch coalescer merges dozens of single-id callers into
+    // one id=in.(...) query. Requests are chunked so reverse proxies don't
+    // 502, which surfaces in the browser as a bogus CORS error.
+    for (let i = 0; i < ids.length; i += PROFILE_BACKFILL_CHUNK) {
+      const chunk = ids.slice(i, i + PROFILE_BACKFILL_CHUNK)
+      const { data: profiles, error } = await supabase
+        .from('profiles')
+        .select(profileBulkSelect())
+        .in('id', chunk)
+
+      if (error) {
+        debug.error('Failed to load user data chunk:', error)
+        continue
+      }
+
+      profiles?.forEach((profile: any) => {
+        this.users.set(profile.id, this.userFromProfile(profile))
+        loaded.push(profile.id)
+      })
+    }
+    return loaded
+  }
+
+  /**
+   * Bots for these ids into the cache: get_bot_authors, 100 ids per call. An instance without
+   * 'bot-authors' answers get_bot_profile per bot, which leaves out inactive bots and
+   * installations. An id that reads no row is not asked again for CACHE_TTL, a failed one for
+   * BOT_RETRY_MS: every load re-renders the rows that asked.
+   */
+  private async loadBotRows(ids: string[]): Promise<string[]> {
+    if (ids.length === 0) return []
+    const rows: BotAuthorRow[] = []
+    const failed = new Set<string>()
+    if (hasCapability('bot-authors')) {
+      for (let i = 0; i < ids.length; i += BOT_AUTHORS_CHUNK) {
+        const chunk = ids.slice(i, i + BOT_AUTHORS_CHUNK)
+        const { data, error } = await supabase.rpc('get_bot_authors', { p_bot_ids: chunk })
+        if (error) {
+          debug.error('Failed to load bot authors:', error)
+          chunk.forEach(id => failed.add(id))
+          continue
+        }
+        rows.push(...((data ?? []) as BotAuthorRow[]))
+      }
+    } else {
+      await Promise.all(ids.map(async (id) => {
+        const { data, error } = await supabase.rpc('get_bot_profile', { p_bot_id: id })
+        if (error) failed.add(id)
+        else if (data) rows.push(data as BotAuthorRow)
+      }))
+    }
+    const now = Date.now()
+    const found = new Set(rows.map(row => row.id))
+    for (const row of rows) this.users.set(row.id, this.userFromBot(row))
+    for (const id of ids) {
+      if (found.has(id)) this.botRetryAt.delete(id)
+      else this.botRetryAt.set(id, now + (failed.has(id) ? BOT_RETRY_MS : this.CACHE_TTL))
+    }
+    return [...found]
+  }
+
+  /** Cache entry for a bot: the user shape with isBot set, presence off. */
+  private userFromBot(row: BotAuthorRow): UserData {
+    const existing = this.users.get(row.id)
+    const now = new Date().toISOString()
+    const dn = row.display_name || row.username
+    return {
+      id: row.id,
+      username: row.username,
+      displayName: dn,
+      displayNameParts: this.resolveDisplayNameParts(dn),
+      avatarUrl: row.avatar_url || undefined,
+      domain: runtimeConfig.domain as string,
+      isLocal: true,
+      isBot: true,
+      status: UserStatus.Offline,
+      isOnline: false,
+      isMobile: false,
+      lastSeen: existing?.lastSeen ?? now,
+      lastHeartbeat: existing?.lastHeartbeat ?? now,
+      lastCacheUpdate: now,
+      createdAt: existing?.createdAt ?? now,
+      source: 'database',
+      lastAccess: ++this.accessClock,
+    }
+  }
+
+  /**
+   * Loads bots as message authors into this cache, batched with profile loads. A bot then reads
+   * through getUser, DisplayName and Avatar as any user does.
+   */
+  async ensureBotsLoaded(botIds: string[]): Promise<void> {
+    const now = Date.now()
+    const ids = botIds.filter(id => !(now < (this.botRetryAt.get(id) ?? 0)))
+    if (ids.length === 0) return
+    ids.forEach(id => this.botIds.add(id))
+    await this.loadUsersData(ids)
+  }
+
+  /** Caches bots another read answered with these columns; no request follows. */
+  primeBots(rows: BotAuthorRow[]): void {
+    const ids: string[] = []
+    for (const row of rows) {
+      if (!row?.id || !row.username) continue
+      this.botIds.add(row.id)
+      this.botRetryAt.delete(row.id)
+      this.users.set(row.id, this.userFromBot(row))
+      ids.push(row.id)
+    }
+    if (ids.length === 0) return
+    this.pruneUserCache()
+    this.emitEvent('data-refreshed', { userIds: ids })
+  }
+
+  /** A bot's owner saved its name or avatar: the cached entry takes the new values at once. */
+  applyBotUpdate(update: { id: string; display_name?: string | null; avatar_url?: string | null }): void {
+    const existing = this.users.get(update.id)
+    if (!existing?.isBot) return
+    this.users.set(update.id, this.userFromBot({
+      id: update.id,
+      username: existing.username,
+      display_name: update.display_name !== undefined ? update.display_name : existing.displayName,
+      avatar_url: update.avatar_url !== undefined ? update.avatar_url : existing.avatarUrl ?? null,
+    }))
+    this.emitEvent('data-refreshed', { userIds: [update.id] })
   }
 
   /** Cache entry for a profiles row; presence and pinned emojis carry over from the entry it replaces. */
@@ -1385,7 +1531,7 @@ class UserDataService extends EventTarget {
   private async enrichDisplayNameEmojis(userIds: string[]): Promise<void> {
     const needEnrich = userIds.filter(id => {
       const u = this.users.get(id)
-      if (!u || u.displayNameEmojis?.length) return false
+      if (!u || u.isBot || u.displayNameEmojis?.length) return false
       if (typeof u.displayName !== 'string') return false
       EMOJI_SHORTCODE_TEST_REGEX.lastIndex = 0
       return EMOJI_SHORTCODE_TEST_REGEX.test(u.displayName)
@@ -1770,12 +1916,13 @@ class UserDataService extends EventTarget {
       .filter(Boolean) as UserData[]
   }
   
+  /** Every cached person; bots are authors only. */
   getAllUsers(): UserData[] {
-    return Array.from(this.users.values())
+    return Array.from(this.users.values()).filter(user => !user.isBot)
   }
   
   getOnlineUsers(): UserData[] {
-    return Array.from(this.users.values()).filter(user => user.isOnline)
+    return Array.from(this.users.values()).filter(user => user.isOnline && !user.isBot)
   }
   
   async unsubscribeFromContext(contextId: string): Promise<void> {
@@ -2011,6 +2158,9 @@ class UserDataService extends EventTarget {
     
     this.users.clear()
     this.contexts.clear()
+    // Which bots an account sees depends on its servers.
+    this.botIds.clear()
+    this.botRetryAt.clear()
     this.currentUserId = null
     this.initialized = false
     
@@ -2058,6 +2208,7 @@ class UserDataService extends EventTarget {
     const searchKey = domain ? `${username}@${domain}`.toLowerCase() : username.toLowerCase();
     
     for (const [userId, userData] of this.users.entries()) {
+      if (userData.isBot) continue
       if (!domain && userData.isLocal && userData.username.toLowerCase() === searchKey) {
         return userId;
       }

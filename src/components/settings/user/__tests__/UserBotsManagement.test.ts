@@ -34,6 +34,8 @@ vi.mock('@/composables/useConfirmDialog', () => ({
 }))
 
 vi.mock('@/services/instanceCapabilities', () => ({ hasCapability: () => true }))
+const applyBotUpdate = vi.hoisted(() => vi.fn())
+vi.mock('@/services/userDataService', () => ({ userDataService: { applyBotUpdate } }))
 vi.mock('@/services/AuthContextService', () => ({
   authContextService: { getCurrentProfileId: vi.fn().mockResolvedValue('profile-1') },
 }))

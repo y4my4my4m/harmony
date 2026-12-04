@@ -6,10 +6,9 @@
 
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
-import { supabase } from '@/supabase'
 import { userEventChannel } from '@/services/UserEventChannel'
 import { useChatStore } from '@/stores/useChat'
-import { fetchBotProfile } from '@/services/botProfileService'
+import { userDataService } from '@/services/userDataService'
 import {
   getMyBotInteractions,
   type BotCommandBot,
@@ -30,8 +29,8 @@ const ANSWERED_IDS_KEPT = 200
 
 export interface BotInteractionEntry {
   id: string
+  /** Name and avatar read from the user cache (userDataService, isBot). */
   botId: string
-  bot: BotCommandBot | null
   channelId: string
   threadId: string | null
   /** Full command path, "bridge clone-server". */
@@ -115,8 +114,6 @@ interface BotInteractionPush {
 
 export const useBotInteractionsStore = defineStore('botInteractions', () => {
   const rows = ref<Record<string, BotInteractionEntry>>({})
-  const bots = new Map<string, BotCommandBot>()
-  const botLookups = new Map<string, Promise<void>>()
   const deadlines = new Map<string, { respondAt: number; expireAt: number }>()
   const timers = new Map<string, ReturnType<typeof setTimeout>>()
   // A public reply seen before its row: an invoke answer racing the message broadcast.
@@ -204,34 +201,6 @@ export const useBotInteractionsStore = defineStore('botInteractions', () => {
     if (interactionPhase(row) === 'done' || answeredIds.has(id)) remove(id)
   }
 
-  function lookupBot(botId: string) {
-    const known = bots.get(botId)
-    if (known) {
-      for (const row of Object.values(rows.value)) if (row.botId === botId && !row.bot) row.bot = known
-      return
-    }
-    if (botLookups.has(botId)) return
-    botLookups.set(botId, (async () => {
-      try {
-        const { data } = await supabase.from('bots').select('id, username, display_name, avatar_url').eq('id', botId).maybeSingle()
-        // bots rows read only for public bots and their owners; get_bot_profile also serves members.
-        const profile = data ? null : await fetchBotProfile(botId)
-        const found: BotCommandBot | null = data
-          ? data as BotCommandBot
-          : profile
-            ? { id: profile.id, username: profile.username, display_name: profile.displayName, avatar_url: profile.avatarUrl || null }
-            : null
-        if (found) {
-          bots.set(botId, found)
-          for (const row of Object.values(rows.value)) if (row.botId === botId && !row.bot) row.bot = found
-        }
-      } catch (error) {
-        debug.warn('Bot lookup failed:', error)
-      } finally {
-        botLookups.delete(botId)
-      }
-    })())
-  }
 
   function mergeReply(row: BotInteractionEntry, reply: BotInteractionReply) {
     const index = row.replies.findIndex((r) => r.id === reply.id)
@@ -254,7 +223,6 @@ export const useBotInteractionsStore = defineStore('botInteractions', () => {
       row = {
         id,
         botId: payload.bot_id,
-        bot: bots.get(payload.bot_id) ?? null,
         channelId: payload.channel_id,
         threadId: payload.thread_id ?? null,
         commandName: payload.command_name ?? '',
@@ -271,7 +239,7 @@ export const useBotInteractionsStore = defineStore('botInteractions', () => {
       }
       rows.value = { ...rows.value, [id]: row }
       row = rows.value[id]
-      if (!row.bot) lookupBot(row.botId)
+      void userDataService.ensureBotsLoaded([row.botId])
     }
     applyStatus(row, payload.status)
     if (payload.error !== undefined) row.error = payload.error
@@ -319,10 +287,9 @@ export const useBotInteractionsStore = defineStore('botInteractions', () => {
   }) {
     listen()
     const { result, bot } = params
-    bots.set(bot.id, bot)
+    userDataService.primeBots([bot])
     const existing = rows.value[result.id]
     if (existing) {
-      existing.bot = bot
       if (!existing.commandName) existing.commandName = params.commandName
     } else {
       rows.value = {
@@ -330,7 +297,6 @@ export const useBotInteractionsStore = defineStore('botInteractions', () => {
         [result.id]: {
           id: result.id,
           botId: bot.id,
-          bot,
           channelId: params.channelId,
           threadId: params.threadId,
           commandName: params.commandName,
@@ -359,13 +325,12 @@ export const useBotInteractionsStore = defineStore('botInteractions', () => {
     error: string
   }) {
     const id = `local:${++seq}`
-    bots.set(params.bot.id, params.bot)
+    userDataService.primeBots([params.bot])
     rows.value = {
       ...rows.value,
       [id]: {
         id,
         botId: params.bot.id,
-        bot: params.bot,
         channelId: params.channelId,
         threadId: params.threadId,
         commandName: params.commandName,
@@ -434,7 +399,6 @@ export const useBotInteractionsStore = defineStore('botInteractions', () => {
     for (const id of timers.keys()) clearTimer(id)
     deadlines.clear()
     answeredIds.clear()
-    bots.clear()
     rows.value = {}
   }
 

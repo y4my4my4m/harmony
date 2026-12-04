@@ -26,7 +26,7 @@ vi.mock('@/stores/useInstanceSettings', () => ({
   useInstanceSettingsStore: () => ({ gifClipsEnabled: true, gifMemesEnabled: true, gifAiEmojisEnabled: true, settings: {} }),
 }))
 vi.mock('@/services/userDataService', () => ({
-  userDataService: { getUsersInContext: () => [], getAllUsers: () => [] },
+  userDataService: { getUsersInContext: () => [], getAllUsers: () => [], primeBots: vi.fn() },
 }))
 vi.mock('@/services/activityPubService', () => ({ activityPubService: { searchUsers: vi.fn().mockResolvedValue([]) } }))
 vi.mock('@/services/RoleService', () => ({ roleService: { getRolesForServer: vi.fn().mockResolvedValue([]) } }))

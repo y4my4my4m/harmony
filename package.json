@@ -13,7 +13,7 @@
     "type-check": "vue-tsc --build --force",
     "lint": "eslint . --ext .vue,.js,.jsx,.cjs,.mjs,.ts,.tsx,.cts,.mts --fix --ignore-path .gitignore",
     "lint:i18n": "eslint --no-eslintrc -c .eslintrc.i18n.cjs --ext .vue --max-warnings 0 src",
-    "lint:names": "eslint --no-eslintrc -c .eslintrc.names.cjs --ext .vue --max-warnings 0 src",
+    "lint:names": "eslint --no-eslintrc -c .eslintrc.names.cjs --ext .vue,.ts --max-warnings 0 src",
     "format": "prettier --write src/",
     "test": "vitest run",
     "test:watch": "vitest",
