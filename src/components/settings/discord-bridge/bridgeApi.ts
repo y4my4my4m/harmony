@@ -5,6 +5,7 @@
 import { supabase } from '@/supabase'
 import { debug } from '@/utils/debug'
 import { VOICE_CHANNEL_TYPE } from '@/utils/channelName'
+import { FORUM_CHANNEL_TYPE } from '@/utils/forumChannel'
 import type {
   BridgeMode,
   BridgePairRow,
@@ -110,8 +111,9 @@ interface CategoryRow {
 }
 
 /**
- * Text and voice channels in sidebar order, uncategorised first. Voice channels are flagged: a
- * Discord voice channel's chat can already be paired with one, and its pair row needs the name.
+ * Text, voice and forum channels in sidebar order, uncategorised first. Voice channels are flagged:
+ * a Discord voice channel's chat can already be paired with one, and its pair row needs the name.
+ * Forums are flagged: only a Discord forum pairs with one.
  */
 export async function fetchServerChannels(serverId: string): Promise<HarmonyChannelOption[]> {
   const [channels, categories] = await Promise.all([
@@ -123,7 +125,7 @@ export async function fetchServerChannels(serverId: string): Promise<HarmonyChan
   const categoryOrder = new Map(categoryRows.map((c) => [c.id, c.order ?? 0]))
   const categoryName = new Map(categoryRows.map((c) => [c.id, c.name]))
   return ((channels.data as ChannelRow[] | null) ?? [])
-    .filter((c) => c.type === 0 || c.type === VOICE_CHANNEL_TYPE)
+    .filter((c) => c.type === 0 || c.type === VOICE_CHANNEL_TYPE || c.type === FORUM_CHANNEL_TYPE)
     .sort((a, b) => {
       const ca = a.category ? (categoryOrder.get(a.category) ?? 0) + 1 : 0
       const cb = b.category ? (categoryOrder.get(b.category) ?? 0) + 1 : 0
@@ -134,6 +136,7 @@ export async function fetchServerChannels(serverId: string): Promise<HarmonyChan
       name: c.name,
       categoryName: c.category ? (categoryName.get(c.category) ?? null) : null,
       ...(c.type === VOICE_CHANNEL_TYPE ? { voice: true } : {}),
+      ...(c.type === FORUM_CHANNEL_TYPE ? { forum: true } : {}),
     }))
 }
 

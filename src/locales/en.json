@@ -8156,9 +8156,11 @@
       "discordChannel": "Discord channel",
       "choose": "Choose…",
       "optionWithIssue": "#{name} ({issue})",
+      "forumName": "{name} (forum)",
       "noHarmonyLeft": "Every text channel on this server is already paired.",
       "noDiscordLeft": "The bot sees no unpaired text channels in {guild}. Give the bot access to more channels in Discord; this list updates by itself.",
       "validation": {
+        "forum": "A Harmony forum pairs only with a Discord forum.",
         "both": "Choose a Harmony channel and a Discord channel.",
         "blocked": "The bot can't use {channel} yet. Fix its permissions in Discord first, as described above."
       },

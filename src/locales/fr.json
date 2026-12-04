@@ -8156,9 +8156,11 @@
       "discordChannel": "Salon Discord",
       "choose": "Choisir…",
       "optionWithIssue": "#{name} ({issue})",
+      "forumName": "{name} (forum)",
       "noHarmonyLeft": "Tous les canaux textuels de ce serveur sont déjà reliés.",
       "noDiscordLeft": "Le bot ne voit aucun salon textuel non relié sur {guild}. Donnez-lui accès à d'autres salons dans Discord ; cette liste se met à jour toute seule.",
       "validation": {
+        "forum": "Un forum Harmony ne se lie qu'à un forum Discord.",
         "both": "Choisissez un canal Harmony et un salon Discord.",
         "blocked": "Le bot ne peut pas encore utiliser {channel}. Corrigez d'abord ses permissions dans Discord, comme indiqué ci-dessus."
       },

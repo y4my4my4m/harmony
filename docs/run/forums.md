@@ -64,4 +64,4 @@ A webhook opens a post with `thread_name` and posts in one with `?thread_id=` ([
 
 ## Bridges
 
-The Discord and Matrix bridges pair text and voice channels. A forum is not offered for pairing.
+The Discord bridge pairs a Discord forum with a Harmony forum: posts, replies, tags, lock, close and pin cross both ways, and `/bridge clone-server` creates a Harmony forum for each Discord forum. See [Discord bridge: Forums](/run/discord-bridge#forums). The Matrix bridge does not offer forums for pairing.

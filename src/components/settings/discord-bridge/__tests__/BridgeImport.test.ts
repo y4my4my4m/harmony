@@ -349,6 +349,25 @@ describe('BridgeChannelPairs import controls', () => {
     expect(w.find('[data-testid="import-start"]').exists()).toBe(false)
   })
 
+  it('a Discord forum pair imports as a channel does', async () => {
+    const forumSnapshot = {
+      guilds: [{
+        id: GUILD_ID, name: 'Town Square', icon: null,
+        channels: [{ id: '15', name: 'support', type: 15, parent_id: null, position: 0, can_view: true, can_send: true, can_manage_webhooks: true, everyone_can_view: true }],
+      }],
+      features: ['forums'],
+    }
+    const w = mountPairs({
+      bridge: { ...BRIDGE, snapshot: forumSnapshot },
+      pairs: [makePair({ discord_channel_id: '15', discord_channel_name: 'support' })],
+    })
+    expect(w.find('[data-testid="import-ineligible"]').exists()).toBe(false)
+    await w.get('[data-testid="import-start"]').trigger('click')
+    await agree(w)
+    await flushPromises()
+    expect(rpcCalls('discord_bridge_import_start')).toEqual([{ p_bridge_id: 'b1', p_harmony_channel_ids: ['h-general'], p_include_private: false }])
+  })
+
   it('an old bridge shows the update text and no import buttons', () => {
     const w = mountPairs({ bridge: healthyBridge({ bridge_version: '2.5.0', discord_guild_id: GUILD_ID }) })
     expect(w.get('[data-testid="import-update-bridge"]').text()).toBe('Update the bridge to 2.6.0 or later to import history')

@@ -265,11 +265,14 @@ import Icon from '@/components/common/Icon.vue'
 import { debug } from '@/utils/debug'
 import {
   PAIR_DIRECTIONS,
+  bridgeRelaysForums,
   discordChannelIssues,
   groupDiscordTextChannels,
   groupHarmonyTextChannels,
   isBlockingIssue,
+  isDiscordForum,
   matchChannelsByName,
+  pairKindsFit,
   parseSnapshotGuilds,
   type BridgePairRow,
   type ChannelIssue,
@@ -319,21 +322,34 @@ const discordChannels = computed(() => guild.value?.channels ?? [])
 const pairedHarmony = computed(() => new Set(props.pairs.map((p) => p.harmony_channel_id)))
 const pairedDiscord = computed(() => new Set(props.pairs.map((p) => p.discord_channel_id)))
 
-const harmonyGroups = computed(() => groupHarmonyTextChannels(props.harmonyChannels, pairedHarmony.value))
+/** Forums pair only when this bridge relays them (bridge 2.9.0). */
+const forums = computed(() => bridgeRelaysForums(props.bridge))
+const selectedHarmony = computed(() => props.harmonyChannels.find((c) => c.id === harmonyId.value) ?? null)
+const selectedDiscord = computed(() => discordChannels.value.find((c) => c.id === discordId.value) ?? null)
+
+// Each list offers what fits the other side's choice (pairKindsFit).
+const harmonyGroups = computed(() =>
+  groupHarmonyTextChannels(props.harmonyChannels, pairedHarmony.value, { forums: forums.value })
+    .map((g) => ({ ...g, channels: g.channels.filter((c) => pairKindsFit(c, selectedDiscord.value)) }))
+    .filter((g) => g.channels.length > 0),
+)
 
 const discordGroups = computed(() =>
-  groupDiscordTextChannels(guild.value)
-    .map((g) => ({ ...g, channels: g.channels.filter((c) => !pairedDiscord.value.has(c.id)) }))
+  groupDiscordTextChannels(guild.value, { forums: forums.value })
+    .map((g) => ({
+      ...g,
+      channels: g.channels.filter((c) => !pairedDiscord.value.has(c.id) && pairKindsFit(selectedHarmony.value, c)),
+    }))
     .filter((g) => g.channels.length > 0),
 )
 
 function discordOptionLabel(channel: SnapshotChannel): string {
+  const name = isDiscordForum(channel) ? t('discordBridge.pairs.forumName', { name: channel.name }) : channel.name
   const issues = discordChannelIssues(channel, direction.value)
-  if (issues.length === 0) return `#${channel.name}`
-  return t('discordBridge.pairs.optionWithIssue', { name: channel.name, issue: t(`discordBridge.pairs.issue.${issues[0]}.short`) })
+  if (issues.length === 0) return `#${name}`
+  return t('discordBridge.pairs.optionWithIssue', { name, issue: t(`discordBridge.pairs.issue.${issues[0]}.short`) })
 }
 
-const selectedDiscord = computed(() => discordChannels.value.find((c) => c.id === discordId.value) ?? null)
 const selectedDiscordLabel = computed(() => (selectedDiscord.value ? `#${selectedDiscord.value.name}` : ''))
 const selectedIssues = computed<ChannelIssue[]>(() =>
   selectedDiscord.value ? discordChannelIssues(selectedDiscord.value, direction.value) : [],
@@ -440,14 +456,21 @@ const pairRows = computed(() =>
   }),
 )
 
-const matches = computed(() => matchChannelsByName(props.harmonyChannels, discordChannels.value, props.pairs))
+const matches = computed(() => matchChannelsByName(props.harmonyChannels, discordChannels.value, props.pairs, { forums: forums.value }))
 
 watch([harmonyId, discordId, direction], () => (formError.value = ''))
+// A choice the other side's new choice no longer fits is cleared.
+watch(harmonyId, () => { if (!pairKindsFit(selectedHarmony.value, selectedDiscord.value)) discordId.value = '' })
+watch(discordId, () => { if (!pairKindsFit(selectedHarmony.value, selectedDiscord.value)) harmonyId.value = '' })
 
 async function add() {
   formError.value = ''
   if (!harmonyId.value || !discordId.value) {
     formError.value = t('discordBridge.pairs.validation.both')
+    return
+  }
+  if (!pairKindsFit(selectedHarmony.value, selectedDiscord.value)) {
+    formError.value = t('discordBridge.pairs.validation.forum')
     return
   }
   const blocking = selectedIssues.value.find(isBlockingIssue)

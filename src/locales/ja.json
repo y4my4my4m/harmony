@@ -8156,9 +8156,11 @@
       "discordChannel": "Discord のチャンネル",
       "choose": "選択…",
       "optionWithIssue": "#{name}（{issue}）",
+      "forumName": "{name}（フォーラム）",
       "noHarmonyLeft": "このサーバーのテキストチャンネルはすべてペアになっています。",
       "noDiscordLeft": "ボットには {guild} でペアになっていないテキストチャンネルが見えません。Discord でボットに他のチャンネルへのアクセスを与えてください。このリストは自動で更新されます。",
       "validation": {
+        "forum": "Harmony のフォーラムは Discord のフォーラムとしかペアにできません。",
         "both": "Harmony のチャンネルと Discord のチャンネルを選んでください。",
         "blocked": "ボットはまだ {channel} を使えません。先に上の説明に従って Discord で権限を直してください。"
       },

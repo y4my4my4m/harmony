@@ -8156,9 +8156,11 @@
       "discordChannel": "Canal de Discord",
       "choose": "Elegir…",
       "optionWithIssue": "#{name} ({issue})",
+      "forumName": "{name} (foro)",
       "noHarmonyLeft": "Todos los canales de texto de este servidor ya están conectados.",
       "noDiscordLeft": "El bot no ve canales de texto sin conectar en {guild}. Dale acceso a más canales en Discord; esta lista se actualiza sola.",
       "validation": {
+        "forum": "Un foro de Harmony solo se vincula con un foro de Discord.",
         "both": "Elige un canal de Harmony y un canal de Discord.",
         "blocked": "El bot todavía no puede usar {channel}. Primero corrige sus permisos en Discord, como se explica arriba."
       },

@@ -8156,9 +8156,11 @@
       "discordChannel": "Discord-kanaal",
       "choose": "Kiezen…",
       "optionWithIssue": "#{name} ({issue})",
+      "forumName": "{name} (forum)",
       "noHarmonyLeft": "Elk tekstkanaal op deze server is al gekoppeld.",
       "noDiscordLeft": "De bot ziet geen ongekoppelde tekstkanalen in {guild}. Geef de bot in Discord toegang tot meer kanalen; deze lijst werkt zichzelf bij.",
       "validation": {
+        "forum": "Een Harmony-forum koppel je alleen aan een Discord-forum.",
         "both": "Kies een Harmony-kanaal en een Discord-kanaal.",
         "blocked": "De bot kan {channel} nog niet gebruiken. Herstel eerst de machtigingen in Discord, zoals hierboven beschreven."
       },

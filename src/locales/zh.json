@@ -8156,9 +8156,11 @@
       "discordChannel": "Discord 频道",
       "choose": "请选择…",
       "optionWithIssue": "#{name}（{issue}）",
+      "forumName": "{name}（论坛）",
       "noHarmonyLeft": "此服务器的所有文字频道都已配对。",
       "noDiscordLeft": "机器人在 {guild} 中看不到任何未配对的文字频道。请在 Discord 中授予机器人访问更多频道的权限；此列表会自动更新。",
       "validation": {
+        "forum": "Harmony 论坛只能与 Discord 论坛配对。",
         "both": "请选择一个 Harmony 频道和一个 Discord 频道。",
         "blocked": "机器人暂时无法使用 {channel}。请先按上面的说明在 Discord 中修正其权限。"
       },

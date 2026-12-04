@@ -153,6 +153,64 @@ describe('BridgeChannelPairs', () => {
     expect(harmonyOptions).toContain('#general')
   })
 
+  describe('forums', () => {
+    const FORUM = { id: '15', name: 'support', type: 15, parent_id: null, position: 4, can_view: true, can_send: true, can_manage_webhooks: true }
+    const snapshot = (features?: string[]) => ({
+      guilds: [{ ...SNAPSHOT.guilds[0], channels: [...SNAPSHOT.guilds[0].channels, FORUM] }],
+      ...(features ? { features } : {}),
+    })
+    const channels = [...HARMONY_CHANNELS, { id: 'h-help', name: 'help', categoryName: null, forum: true }]
+    const mountForums = (features?: string[]) => mount(BridgeChannelPairs, {
+      props: { bridge: healthyBridge({ discord_guild_id: GUILD_ID, snapshot: snapshot(features) }), pairs: [], harmonyChannels: channels },
+      global: global(),
+    })
+    const options = (w: ReturnType<typeof mountForums>, side: 'harmony' | 'discord') =>
+      w.findAll(`[data-testid="select-${side}"] option`).map((o) => o.text())
+
+    it('offers no forum on either side to a bridge that does not relay forums', () => {
+      const w = mountForums()
+      expect(options(w, 'harmony')).not.toContain('#help (forum)')
+      expect(options(w, 'discord')).not.toContain('#support (forum)')
+    })
+
+    it('pairs a Discord forum with a Harmony forum, and offers a Harmony forum only Discord forums', async () => {
+      const w = mountForums(['forums'])
+      expect(options(w, 'harmony')).toContain('#help (forum)')
+      expect(options(w, 'discord')).toContain('#support (forum)')
+
+      await w.find('[data-testid="select-harmony"]').setValue('h-help')
+      expect(options(w, 'discord')).toEqual(['Choose…', '#support (forum)'])
+      await w.find('[data-testid="select-discord"]').setValue('15')
+      await w.find('[data-testid="pair-form"]').trigger('submit')
+      await flushPromises()
+      expect(rpcCalls('discord_bridge_pair')).toEqual([
+        { p_bridge_id: 'b1', p_harmony_channel_id: 'h-help', p_discord_channel_id: '15', p_direction: 'both' },
+      ])
+    })
+
+    it('offers a Discord forum a Harmony text channel too, and a Discord text channel no Harmony forum', async () => {
+      const w = mountForums(['forums'])
+      await w.find('[data-testid="select-discord"]').setValue('15')
+      expect(options(w, 'harmony')).toEqual(expect.arrayContaining(['#general', '#help (forum)']))
+
+      await w.find('[data-testid="select-discord"]').setValue('14')
+      expect(options(w, 'harmony')).not.toContain('#help (forum)')
+    })
+
+    it('matches forums by name with forums only', () => {
+      const w = mount(BridgeChannelPairs, {
+        props: {
+          bridge: healthyBridge({ discord_guild_id: GUILD_ID, snapshot: snapshot(['forums']) }),
+          pairs: [],
+          harmonyChannels: [{ id: 'h-support', name: 'support', categoryName: null, forum: true }, { id: 'h-memes', name: 'memes', categoryName: null }],
+        },
+        global: global(),
+      })
+      expect(w.find('[data-testid="name-matches"]').text()).toContain('#support ⇄ #support')
+      expect(w.find('[data-testid="name-matches"]').text()).toContain('#memes ⇄ #memes')
+    })
+  })
+
   it('adds a pair through discord_bridge_pair', async () => {
     const w = mountPairs([])
     await w.find('[data-testid="select-harmony"]').setValue('h-memes')
