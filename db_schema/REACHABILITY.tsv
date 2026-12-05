@@ -397,6 +397,7 @@ create_server_emoji	definer	emojis	authenticated+service_role	client	rpc in src/
 create_server_from_template	definer	uuid	authenticated+service_role	client	rpc in src/services/serverTemplateService.ts
 create_sticker	definer	stickers	authenticated+service_role	client	rpc in src/services/stickerService.ts
 create_thread	definer	uuid	anon+authenticated+service_role	client	rpc in src/services/ThreadService.ts
+cron_local_port_repair	invoker	integer	-	nothing	nothing references it
 current_jwt_claims	invoker	jsonb	service_role	client, policy	called by begin_account_move, delete_my_account, enforce_request_assurance, +6
 current_profile_username	definer	text	anon+authenticated+service_role	client, policy	policy public.posts SELECT on posts_select_public
 current_user_channel_manager_server_ids	definer	SETOF uuid	authenticated+service_role	policy	policy public.channel_categories SELECT on channel_categories_select_member, public.channel_category_permission_overrides SELECT on channel_category_permission_overrides_select_member
@@ -704,7 +705,7 @@ get_server_role_member_counts	definer	jsonb	authenticated+service_role	client	rp
 get_server_voice_activities	definer	SETOF jsonb	authenticated+service_role	client	rpc in src/services/activities/activityService.ts
 get_server_voice_moderation	definer	jsonb	authenticated+service_role	client	rpc in src/services/voice/voiceModerationApi.ts
 get_server_welcome	definer	jsonb	authenticated+service_role	client	rpc in src/services/ServerWelcomeService.ts
-get_signup_cohorts	definer	TABLE(cohort_start date, signups integer, joined_server integer, joined_other_server integer, day1_eligible integer, wrote_day1 integer, days1_7_eligible integer, active_days1_7 integer, days8_30_eligible integer, active_days8_30 integer, days31_90_eligible integer, active_days31_90 integer, first_message_eligible integer, answered_1h integer, answered_24h integer, has_push integer, follows_anyone integer)	authenticated+service_role	client	rpc in src/services/AdminService.ts
+get_signup_cohorts	definer	TABLE(cohort_start date, signups integer, suspended integer, joined_server integer, joined_other_server integer, day1_eligible integer, wrote_day1 integer, days1_7_eligible integer, active_days1_7 integer, days8_30_eligible integer, active_days8_30 integer, days31_90_eligible integer, active_days31_90 integer, first_message_eligible integer, answered_1h integer, answered_24h integer, has_push integer, follows_anyone integer)	authenticated+service_role	client	rpc in src/services/AdminService.ts
 get_stripe_webhook_secret	definer	text	authenticated+service_role	client	rpc in src/services/FundingService.ts
 get_supporter_badge	definer	TABLE(tier_name text, badge_icon text, badge_color text, is_active boolean)	service_role	service key	nothing references it
 get_supporter_badges	definer	TABLE(user_id uuid, tier_name text, badge_icon text, badge_color text, is_active boolean)	authenticated+service_role	client	rpc in src/services/FundingService.ts

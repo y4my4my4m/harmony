@@ -1,7 +1,8 @@
 /**
  * AdminPanel.vue Overview: one admin_instance_stats request fills the stats cards and System
  * health, with no exact count; the figures, the snapshot age and approximate marks show; Refresh
- * asks for a refresh.
+ * asks for a refresh. Users leads with local accounts and their signups, and links to the Users
+ * tab's Local filter.
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -10,10 +11,19 @@ import { createI18n } from 'vue-i18n'
 import en from '@/locales/en.json'
 import { supabase } from '@/supabase'
 
-vi.mock('vue-router', () => ({
-  useRouter: () => ({ push: vi.fn(), replace: vi.fn(async () => {}) }),
-  useRoute: () => ({ query: {} }),
-}))
+vi.mock('vue-router', async () => {
+  const { defineComponent, h } = await import('vue')
+  return {
+    useRouter: () => ({ push: vi.fn(), replace: vi.fn(async () => {}) }),
+    useRoute: () => ({ query: {} }),
+    RouterLink: defineComponent({
+      name: 'RouterLink',
+      props: { to: { type: Object, required: true } },
+      setup: (props, { slots }) => () =>
+        h('a', { href: `?${new URLSearchParams((props.to as { query: Record<string, string> }).query)}` }, slots.default?.()),
+    }),
+  }
+})
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ session: { user: { id: 'aaaaaaaa-0000-0000-0000-000000000001' } } }) }))
 vi.mock('@/stores/useProfile', () => ({ useProfileStore: () => ({ profile: { is_admin: true } }) }))
 vi.mock('@/services/instanceCapabilities', () => ({ hasCapability: () => true }))
@@ -47,7 +57,7 @@ const rpc = supabase.rpc as unknown as ReturnType<typeof vi.fn>
 const SNAPSHOT = {
   computed_at: '2026-11-24T07:00:00+00:00', compute_ms: 22, age_seconds: 240, refreshing_elsewhere: false,
   approximate: ['posts_total'],
-  users_total: 16004, users_local: 1204, users_new_24h: 44,
+  users_total: 16004, users_local: 1204, users_federated: 14800, users_new_24h: 44, users_local_new_24h: 6,
   servers_total: 301, servers_active_30d: 31,
   posts_total: 2500000, posts_24h: 135,
   instances_total: 2000, instances_blocked: 50, instances_trusted: 80, instances_active_7d: 468, instances_new_24h: 5,
@@ -85,7 +95,7 @@ describe('AdminPanel Overview', () => {
     expect(rpc.mock.calls.map(([name]) => name)).toEqual(['admin_instance_stats'])
     expect(from.mock.calls.map(([table]) => table)).toEqual(['profiles'])
     expect(selects.some((o) => (o as { count?: string } | undefined)?.count)).toBe(false)
-    expect(w.find('[data-testid="admin-stat-users"]').text()).toBe('16K')
+    expect(w.find('[data-testid="admin-stat-users"]').text()).toBe('1.2K')
     w.unmount()
   })
 
@@ -94,13 +104,37 @@ describe('AdminPanel Overview', () => {
     await flushPromises()
     const text = w.text()
     expect(w.find('[data-testid="admin-stats-updated"]').text()).toBe('Updated 4 minutes ago')
-    expect(text).toContain('+44 in the last 24 hours')
+    expect(text).not.toContain('+44 in the last 24 hours')
+    expect(w.find('[data-testid="admin-stat-card-users"]').text()).toContain('+6 in the last 24 hours')
     expect(text).toContain('31 active in the last 30 days')
     expect(text).toContain('+135 in the last 24 hours')
     expect(w.find('[data-testid="admin-stat-posts"]').text()).toBe('≈approximately 2.5M')
     expect(w.find('[data-testid="admin-stat-servers"] .approx-mark').exists()).toBe(false)
     expect(w.find('[data-testid="admin-db-size"]').text()).toBe('112 MB')
     expect(text).toContain('4 connections')
+  })
+
+  it('Users counts local accounts, names the federated ones, and links to the Local filter', async () => {
+    const w = mount(AdminPanel, { global: { plugins: [createI18n({ legacy: false, locale: 'en', messages: { en } })] } })
+    await flushPromises()
+    const users = w.find('[data-testid="admin-stat-card-users"]')
+    expect(users.element.tagName).toBe('A')
+    expect(users.attributes('href')).toBe('?tab=users&filter=local')
+    expect(users.text()).toContain('Local users')
+    expect(w.find('[data-testid="admin-stat-users-detail"]').text()).toBe('14.8K federated accounts')
+    expect(w.find('[data-testid="admin-stat-card-servers"]').attributes('href')).toBe('?tab=servers')
+    expect(w.find('[data-testid="admin-stat-card-instances"]').attributes('href')).toBe('?tab=federation')
+    expect(w.find('[data-testid="admin-stat-card-posts"]').element.tagName).toBe('DIV')
+  })
+
+  it('leaves out the signups line when the server has no local signup count', async () => {
+    const { users_local_new_24h: _, ...older } = SNAPSHOT
+    rpc.mockImplementation(async (name: string) =>
+      name === 'admin_instance_stats' ? { data: older, error: null } : { data: null, error: null })
+    const w = mount(AdminPanel, { global: { plugins: [createI18n({ legacy: false, locale: 'en', messages: { en } })] } })
+    await flushPromises()
+    expect(w.find('[data-testid="admin-stat-card-users"]').text()).not.toContain('in the last 24 hours')
+    expect(w.find('[data-testid="admin-stat-users"]').text()).toBe('1.2K')
   })
 
   it('Refresh asks for a refresh', async () => {

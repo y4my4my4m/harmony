@@ -58,8 +58,34 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - **Typing a bot's name after `/` lists its commands.** `/ody` offers every command of Ody, after any
   command whose own name holds the text.
 
+### Changed
+
+- **Signup retention leaves suspended accounts out of its rates.** Admin → **Retention** shows a
+  **Suspended** column beside **Signups**, and every rate counts only the accounts not suspended,
+  so a wave of spam signups shows as signups without dragging down its month's rates.
+- **Admin Overview leads with local users.** The **Users** card counts accounts on this instance and
+  their signups in the last 24 hours, names the federated accounts known here, and opens **Users**
+  on its **Local** filter. **Chat servers** and **Federated instances** open their tabs.
+- **Sign-up through sign-in providers says what each choice does.** Admin → **Invites** lists each
+  provider with one choice: **Follow registration**, **Anyone with a <provider> account** or
+  **Verified addresses at chosen domains**, and under it what that means now, such as "Registration
+  is closed: signing in with Google creates no new account."
+
 ### Fixed
 
+- **Scheduled jobs stopped after a restore onto another database port.** Each job keeps the port of
+  the install it was scheduled on, so on an instance restored from one whose Postgres listened
+  elsewhere every run failed: people who closed their tab stayed online for good, voice channels
+  kept people who had left, and the automod, sign-up and invite purges stopped. `harmony update`,
+  `harmony restore` and `harmony repair` point jobs on the instance's own database at its port, and
+  `harmony doctor` reports jobs on another port and jobs whose last run failed.
+- **Names in staff and bridge screens draw their emoji.** Owners and message authors in **Servers
+  hosted here**, accounts in the anti-spam queue, reporters and announcement authors without an
+  account here, and bot names in the Matrix bridge settings showed `:shortcodes:` as text.
+- **The search box in Servers hosted here** draws its icon inside the box, clear of the text.
+- **A remote account's profile card lists its posts once.** Posts, Following and Followers sit in the
+  stats row; the Activity block, which repeated Posts and added an Interactions figure that was
+  followers plus following, shows only for accounts on this instance (Messages and Voice time).
 - **A locked thread stays locked.** Only members who can manage threads reply in a locked thread;
   others see why the message box is closed. Before, the lock hid nothing and refused nothing.
 - **Role mentions in thread replies.** `@role` in a thread reply mentions the role, as in the channel.

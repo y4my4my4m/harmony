@@ -27,8 +27,13 @@ export interface SignupProvider {
   signup: ProviderSignup
 }
 
+/** instance_config.registration_policy; null when absent, where GoTrue's switch alone decides. */
+export type RegistrationPolicy = 'open' | 'invite' | 'closed' | null
+
 export interface SignupProviders {
   providers: SignupProvider[]
+  /** What a provider that follows registration does. */
+  registration: RegistrationPolicy
   /** GoTrue's sign-up switch refuses every new account; null when /settings did not answer. */
   switchOn: boolean | null
 }
@@ -67,6 +72,13 @@ export function serializeSignupProviders(entries: Record<string, ProviderSignup>
   return out
 }
 
+/** The hook's reading of registration_policy: trimmed, lower case; a value it does not name refuses. */
+export function readRegistrationPolicy(raw: unknown): RegistrationPolicy {
+  if (raw === null || raw === undefined) return null
+  const value = typeof raw === 'string' ? raw.trim().toLowerCase() : ''
+  return value === 'open' || value === 'invite' ? value : 'closed'
+}
+
 /** GoTrue's /settings: the providers it has on and its sign-up switch. */
 async function authSettings(): Promise<{ external: Record<string, unknown>; disableSignup: boolean | null } | null> {
   const base = (runtimeConfig.supabaseUrl || '').replace(/\/+$/, '')
@@ -92,12 +104,13 @@ async function authSettings(): Promise<{ external: Record<string, unknown>; disa
 export async function loadSignupProviders(): Promise<SignupProviders> {
   const [settings, rows] = await Promise.all([
     authSettings(),
-    supabase.from('instance_config').select('config_key, config_value').in('config_key', [KEY, 'custom_oauth_providers']),
+    supabase.from('instance_config').select('config_key, config_value').in('config_key', [KEY, 'custom_oauth_providers', 'registration_policy']),
   ])
   if (rows.error) throw rows.error
   const stored = new Map((rows.data ?? []).map((row) => [row.config_key, row.config_value as unknown]))
   const entries = parseSignupProviders(stored.get(KEY))
   const custom = parseCustomOAuthProviders(stored.get('custom_oauth_providers'))
+  const policy = stored.get('registration_policy')
 
   const ids: string[] = []
   const add = (id: string) => { if (!ids.includes(id)) ids.push(id) }
@@ -114,6 +127,7 @@ export async function loadSignupProviders(): Promise<SignupProviders> {
       public: !id.startsWith('custom:') && !id.startsWith('sso:'),
       signup: entries[id] ?? { ...FOLLOW },
     })),
+    registration: readRegistrationPolicy(policy),
     switchOn: settings?.disableSignup ?? null,
   }
 }

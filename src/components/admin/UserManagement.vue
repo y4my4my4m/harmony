@@ -16,6 +16,7 @@
         :key="filter.key"
         @click="activeUserFilter = filter.key"
         :class="['filter-btn', { active: activeUserFilter === filter.key }]"
+        :aria-pressed="activeUserFilter === filter.key"
         :data-testid="`user-filter-${filter.key}`"
       >
         {{ t('admin.users.filterCount', { label: t(filter.label), count: `${filter.approximate ? '≈' : ''}${filter.count}` }) }}
@@ -256,7 +257,7 @@
 import { hasCapability } from '@/services/instanceCapabilities'
 import { profileHandleParam } from '@/utils/permalinks'
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { useToast } from 'vue-toastification'
 import { supabase } from '@/supabase'
 import { debug } from '@/utils/debug'
@@ -315,8 +316,15 @@ const toggleLimitExempt = async (user: AdminUser) => {
 }
 const { confirm, prompt } = useConfirmDialog()
 
+const route = useRoute()
+const USER_FILTERS = ['all', 'local', 'federated', 'suspended'] as const
+type UserFilter = typeof USER_FILTERS[number]
+// The filter is ?filter= of the admin route; 'all' is its absence.
+const queryFilter = (): UserFilter => USER_FILTERS.find(f => f === route.query.filter) ?? 'all'
+
 const userSearch = ref('')
-const activeUserFilter = ref('all')
+const activeUserFilter = ref<UserFilter>(queryFilter())
+watch(() => route.query.filter, () => { activeUserFilter.value = queryFilter() })
 const showServersModal = ref(false)
 const selectedUserForServers = ref<AdminUser | null>(null)
 const userServers = ref<{
@@ -336,10 +344,10 @@ const userFilters = computed(() => {
   const counts = stats.value?.users
   const approximate = (column: string) => stats.value?.approximate.includes(column) === true
   return [
-    { key: 'all', label: 'admin.users.filters.all', count: counts?.total ?? 0, approximate: approximate('users_total') },
-    { key: 'local', label: 'admin.users.filters.local', count: counts?.local ?? 0, approximate: approximate('users_local') },
-    { key: 'federated', label: 'admin.users.filters.federated', count: counts?.federated ?? 0, approximate: approximate('users_federated') },
-    { key: 'suspended', label: 'admin.users.filters.suspended', count: counts?.suspended ?? 0, approximate: approximate('users_suspended') },
+    { key: 'all' as const, label: 'admin.users.filters.all', count: counts?.total ?? 0, approximate: approximate('users_total') },
+    { key: 'local' as const, label: 'admin.users.filters.local', count: counts?.local ?? 0, approximate: approximate('users_local') },
+    { key: 'federated' as const, label: 'admin.users.filters.federated', count: counts?.federated ?? 0, approximate: approximate('users_federated') },
+    { key: 'suspended' as const, label: 'admin.users.filters.suspended', count: counts?.suspended ?? 0, approximate: approximate('users_suspended') },
   ]
 })
 const recordUserChange = (before: UserFlags, after: UserFlags) =>
@@ -350,7 +358,10 @@ const recordUserChange = (before: UserFlags, after: UserFlags) =>
 const filteredUsers = computed(() => users.value)
 
 let userSearchDebounce: ReturnType<typeof setTimeout> | null = null
-watch(activeUserFilter, () => {
+watch(activeUserFilter, (filter) => {
+  if (queryFilter() !== filter) {
+    router.replace({ query: { ...route.query, filter: filter === 'all' ? undefined : filter } }).catch(() => {})
+  }
   userPagination.value.offset = 0
   loadUsers()
 })
@@ -369,7 +380,7 @@ const loadUsers = async () => {
       userPagination.value.limit,
       userPagination.value.offset,
       {
-        filter: activeUserFilter.value as 'all' | 'local' | 'federated' | 'suspended',
+        filter: activeUserFilter.value,
         search: userSearch.value,
       }
     )

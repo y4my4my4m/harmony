@@ -38,7 +38,7 @@ module.exports = {
             message
           },
           {
-            selector: `${mustache} MemberExpression[property.name=/^(display_name|displayName|displayname|actorName|authorName|author_name|senderName)$|DisplayName$/]`,
+            selector: `${mustache} MemberExpression[property.name=/^(displayName|displayname|actorName|authorName|author_name|senderName)$|(^|_)display_name$|DisplayName$/]`,
             message
           },
           {

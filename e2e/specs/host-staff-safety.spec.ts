@@ -79,6 +79,39 @@ async function openHostedServer(page: Page) {
 
 const staffDialog = (page: Page) => page.getByTestId('staff-action-dialog')
 
+test('the owner\'s name renders its emoji, and the search icon sits inside the search box', async ({ page }) => {
+  test.setTimeout(120_000)
+  const { error } = await admin.from('profiles').update({ display_name: `Hoster :fire: ${owner.username}` }).eq('id', owner.id)
+  if (error) throw new Error(`owner name: ${error.message}`)
+  try {
+    await signIn(page, staffAdmin)
+    const { panel, row } = await openHostedServer(page)
+
+    // The drawn glyph sits in the input's left padding, before the text starts.
+    const input = panel.getByTestId('hosted-servers-search')
+    const box = await input.boundingBox()
+    const glyph = await panel.locator('.hosted-search > .icon svg').boundingBox()
+    const textStart = await input.evaluate((el) => parseFloat(getComputedStyle(el).paddingLeft))
+    expect(box && glyph).toBeTruthy()
+    expect(glyph!.x).toBeGreaterThan(box!.x + 4)
+    expect(glyph!.x + glyph!.width).toBeLessThanOrEqual(box!.x + textStart - 4)
+    expect(glyph!.y).toBeGreaterThan(box!.y)
+    expect(glyph!.y + glyph!.height).toBeLessThan(box!.y + box!.height)
+
+    const listed = row.locator('.hosted-meta .display-name')
+    await expect(listed).toContainText(`Hoster`, { timeout: 15000 })
+    await expect(listed).not.toContainText(':fire:', { timeout: 15000 })
+    await expect(row.locator('.hosted-meta')).toContainText(` @${owner.username}`)
+
+    await row.getByTestId('hosted-server-open').click()
+    const detailOwner = panel.locator('.detail-meta .display-name').first()
+    await expect(detailOwner).toContainText('Hoster', { timeout: 15000 })
+    await expect(detailOwner).not.toContainText(':fire:')
+  } finally {
+    await admin.from('profiles').update({ display_name: owner.displayName }).eq('id', owner.id)
+  }
+})
+
 test('a moderator removes a message and a member as staff; the owner reads it as staff', async ({ page, browser }) => {
   test.setTimeout(240_000)
   await signIn(page, staffMod)

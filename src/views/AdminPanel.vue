@@ -52,7 +52,14 @@
           <span v-if="updatedText" class="snapshot-age" data-testid="admin-stats-updated">{{ updatedText }}</span>
         </div>
         <div class="stats-grid">
-          <div v-for="card in statCards" :key="card.key" class="stat-card">
+          <component
+            :is="card.to ? RouterLink : 'div'"
+            v-for="card in statCards"
+            :key="card.key"
+            v-bind="card.to ? { to: card.to } : {}"
+            :class="['stat-card', { linked: !!card.to }]"
+            :data-testid="`admin-stat-card-${card.key}`"
+          >
             <div class="stat-icon">
               <Icon :name="card.icon" :size="24" />
             </div>
@@ -62,8 +69,9 @@
               </div>
               <div class="stat-label">{{ t(card.label) }}</div>
               <div v-if="card.change" class="stat-change" :class="{ positive: card.key === 'users' }">{{ card.change }}</div>
+              <div v-if="card.detail" class="stat-change" :data-testid="`admin-stat-${card.key}-detail`">{{ card.detail }}</div>
             </div>
-          </div>
+          </component>
         </div>
       </div>
 
@@ -203,7 +211,7 @@ import { ref, computed, onMounted, watch, defineAsyncComponent } from 'vue'
 import { badgeCount, refreshInstancePendingReports, useReportQueueCounts } from '@/composables/useReportQueueCounts'
 import { hasCapability } from '@/services/instanceCapabilities'
 import { useAuthStore } from '@/stores/auth'
-import { useRouter, useRoute } from 'vue-router'
+import { RouterLink, useRouter, useRoute, type RouteLocationRaw } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import Icon from '@/components/common/Icon.vue'
 import { useLayoutState } from '@/composables/useLayoutState'
@@ -282,8 +290,11 @@ const visibleTabs = computed(() =>
 
 const requestedTab = visibleTabs.value.find(t => t.key === route.query.tab)?.key
 const activeAdminTab = ref<AdminTabKey>(requestedTab ?? (isAdmin.value ? 'overview' : 'reports'))
+// Query keys besides tab belong to the tab that set them. A link naming the tab keeps its own.
 watch(activeAdminTab, (tab) => {
-  router.replace({ query: { ...route.query, tab: tab === 'overview' ? undefined : tab } }).catch(() => {})
+  const wanted = tab === 'overview' ? undefined : tab
+  if (route.query.tab === wanted) return
+  router.replace({ query: { tab: wanted } }).catch(() => {})
 })
 // A link to another tab changes the query alone.
 watch(() => route.query.tab, (tab) => {
@@ -315,15 +326,32 @@ const { stats, loading, failed, ageSeconds, load: loadStats } = useInstanceStats
 
 const isApproximate = (column: string) => stats.value?.approximate.includes(column) === true
 
-const statCards = computed(() => {
+interface StatCard {
+  key: string
+  icon: string
+  label: string
+  value: number | undefined
+  approximate: boolean
+  change: string
+  detail?: string
+  /** The tab listing what the card counts. */
+  to?: RouteLocationRaw
+}
+
+// Users leads with this instance's accounts; remote accounts federation discovered are a detail.
+const statCards = computed((): StatCard[] => {
   const s = stats.value
+  const localNew = s?.users.localNew24h
   return [
-    { key: 'users', icon: 'users', label: 'admin.panel.stats.users', value: s?.users.total, approximate: isApproximate('users_total'),
-      change: t('admin.panel.stats.newLast24h', { count: formatNumber(s?.users.new24h) }) },
+    { key: 'users', icon: 'users', label: 'admin.panel.stats.users', value: s?.users.local, approximate: isApproximate('users_local'),
+      change: localNew == null ? '' : t('admin.panel.stats.newLast24h', { count: formatNumber(localNew) }),
+      detail: s ? t('admin.panel.stats.federatedAccounts', { count: `${isApproximate('users_federated') ? '≈' : ''}${formatNumber(s.users.federated)}` }) : '',
+      to: { query: { tab: 'users', filter: 'local' } } },
     { key: 'servers', icon: 'server', label: 'admin.panel.stats.servers', value: s?.servers.total, approximate: isApproximate('servers_total'),
-      change: t('admin.panel.stats.activeLast30d', { count: formatNumber(s?.servers.active30d) }) },
+      change: t('admin.panel.stats.activeLast30d', { count: formatNumber(s?.servers.active30d) }),
+      to: { query: { tab: 'servers' } } },
     { key: 'instances', icon: 'federation', label: 'admin.panel.stats.instances', value: s?.instances.total, approximate: false,
-      change: '' },
+      change: '', to: { query: { tab: 'federation' } } },
     { key: 'posts', icon: 'message', label: 'admin.panel.stats.posts', value: s?.posts.total, approximate: isApproximate('posts_total'),
       change: t('admin.panel.stats.newLast24h', { count: formatNumber(s?.posts.last24h) }) },
   ]
@@ -747,6 +775,21 @@ const refreshData = () => loadStats(true)
   background: var(--background-tertiary);
   border: 1px solid var(--border-color);
   border-radius: var(--radius-md);
+}
+
+.stat-card.linked {
+  color: inherit;
+  text-decoration: none;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.stat-card.linked:hover {
+  border-color: var(--harmony-primary);
+}
+
+.stat-card.linked:focus-visible {
+  outline: 2px solid var(--harmony-primary);
+  outline-offset: 2px;
 }
 
 

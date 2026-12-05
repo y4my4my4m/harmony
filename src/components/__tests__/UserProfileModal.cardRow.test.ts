@@ -216,8 +216,8 @@ describe('UserProfileModal profiles row', () => {
     const wrapper = open(remote)
     await flushPromises()
 
-    const postsTile = () => wrapper.findAll('.activity-card').find(c => c.text().includes('Posts'))!
-    expect(postsTile().find('.activity-value').text()).toBe(PLACEHOLDER)
+    const postsTile = () => wrapper.get('[data-testid="profile-stat-posts"]')
+    expect(postsTile().text()).toBe(PLACEHOLDER)
     expect(refreshRemoteProfile).not.toHaveBeenCalled()
 
     cardReads('remote-1')[0].resolve({
@@ -230,8 +230,12 @@ describe('UserProfileModal profiles row', () => {
     })
     await flushPromises()
 
-    expect(postsTile().find('.activity-value').text()).toBe('120')
+    expect(postsTile().text()).toBe('120')
     expect(wrapper.find('[data-testid="profile-stat-followers"]').text()).toBe('50')
+    // Posts, Following and Followers once; no Activity block repeating Posts or summing the follows.
+    expect(wrapper.findAll('.stat-label').filter(l => l.text() === 'Posts')).toHaveLength(1)
+    expect(wrapper.find('.activities-section').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('Interactions')
     expect(refreshRemoteProfile).toHaveBeenCalledTimes(1)
     expect(refreshRemoteProfile).toHaveBeenCalledWith('ann@remote.example')
     expect(cardReads('remote-1')).toHaveLength(1)
