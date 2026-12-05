@@ -2376,6 +2376,7 @@
     "status": "Status",
     "customStatus": "Eigen status",
     "online": "Online",
+    "onlineMobile": "Online op mobiel",
     "idle": "Afwezig",
     "away": "Weg",
     "dnd": "Niet storen",
@@ -3655,6 +3656,12 @@
       "known": "Serverleden en mensen die ik volg",
       "following": "Alleen mensen die ik volg",
       "failed": "Kan niet opslaan wie een gesprek met je kan beginnen"
+    },
+    "presencePhone": {
+      "title": "Aanwezigheid",
+      "label": "Tonen wanneer ik op mijn telefoon ben",
+      "description": "Zolang je alleen via een telefoon of tablet online bent, zien anderen een telefoon in plaats van je statusbolletje.",
+      "failed": "Kon niet opslaan of anderen je telefoon zien"
     },
     "privacyPage": {
       "description": "Bepaal wie met je kan communiceren, beheer de beveiliging van je account en bepaal hoe je gegevens worden gebruikt.",

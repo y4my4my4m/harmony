@@ -243,6 +243,7 @@
                 :src="getUserAvatarUrl(item.user!.id).value"
                 size="sm"
                 :status="getStatusForAvatarValue(item.user!.id)"
+                :is-mobile="isOnPhone(item.user!.id).value"
                 class="user-avatar"
               />
               <div class="user-info">
@@ -469,6 +470,7 @@ const {
   getUserCustomStatus,
   getUserProfile,
   fetchUserProfile,
+  isOnPhone,
 } = useUserData();
 
 function getCustomStatusDisplay(userId: string): string {

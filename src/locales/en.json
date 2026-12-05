@@ -2376,6 +2376,7 @@
     "status": "Status",
     "customStatus": "Custom status",
     "online": "Online",
+    "onlineMobile": "Online on mobile",
     "idle": "Idle",
     "away": "Away",
     "dnd": "Do not disturb",
@@ -3655,6 +3656,12 @@
       "known": "Server members and people I follow",
       "following": "Only people I follow",
       "failed": "Could not save who can start a conversation with you"
+    },
+    "presencePhone": {
+      "title": "Presence",
+      "label": "Show when I'm on my phone",
+      "description": "While you're online only from a phone or tablet, others see a phone in place of your status dot.",
+      "failed": "Could not save whether others see your phone"
     },
     "privacyPage": {
       "description": "Control who can interact with you, manage your account security, and control how your data is used.",

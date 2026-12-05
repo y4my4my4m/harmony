@@ -86,7 +86,7 @@
                 expandable
                 @error="handleAvatarError"
               />
-              <div v-if="showStatusIndicator" class="status-indicator" :class="userStatus"></div>
+              <StatusBadge v-if="showStatusIndicator" class="status-indicator" :status="userStatus" :is-mobile="onPhone" />
             </div>
           </div>
           
@@ -472,6 +472,7 @@ import { bridgedProfilePlatform } from '@/services/bridgedChannelUsersService'
 import { bridgedAuthorHandle, bridgedAuthorName, bridgePlatformLabel } from '@/utils/messageAuthor'
 import type { User, FederatedUser } from '../types'
 import Avatar from './common/Avatar.vue'
+import StatusBadge, { type PresenceMark } from './common/StatusBadge.vue'
 import SupporterBadge from './common/SupporterBadge.vue'
 import DisplayName from './DisplayName.vue'
 import MovedAccountNotice from './activitypub/MovedAccountNotice.vue'
@@ -535,6 +536,7 @@ const {
   getPresenceAwareStatus,
   getCurrentUser,
   getUserProfile,
+  isOnPhone,
 } = useUserData()
 
 // Reactive state
@@ -812,7 +814,7 @@ async function refreshRemoteCounts(user: FederatedUser) {
   cardRow.value = { ...(cardRow.value ?? {}), ...fields }
 }
 
-const userStatus = computed(() => {
+const userStatus = computed((): PresenceMark => {
   if (!props.user) return 'offline'
 
   if (isBridged.value) {
@@ -841,8 +843,11 @@ const userStatus = computed(() => {
   
   // Local users: presence-aware status.
   const status = getPresenceAwareStatus(props.user.id).value
-  return status || 'offline'
+  return (status || 'offline') as PresenceMark
 })
+
+const onPhone = computed(() =>
+  !!props.user && !isBridged.value && (props.user as FederatedUser).is_local !== false && isOnPhone(props.user.id).value)
 
 const userStatusText = computed(() => {
   if (!props.user) return t('user.offline')
@@ -1776,20 +1781,34 @@ onMounted(() => {
   background: var(--status-online);
 }
 
-.status-indicator.online {
+.status-indicator.status-online {
   background: var(--status-online);
 }
 
-.status-indicator.away {
+.status-indicator.status-away {
   background: var(--status-away);
 }
 
-.status-indicator.busy {
+.status-indicator.status-busy {
   background: var(--status-busy);
 }
 
-.status-indicator.offline {
+.status-indicator.status-offline,
+.status-indicator.status-invisible {
   background: var(--status-offline);
+}
+
+.status-indicator.status-phone {
+  display: flex;
+  box-sizing: content-box;
+  border: none;
+  border-radius: 4px;
+  padding: 3px 2px;
+  bottom: 4px;
+  right: 6px;
+  width: 12px;
+  height: 18px;
+  background: var(--background-quinary);
 }
 
 .profile-info {

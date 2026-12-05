@@ -2320,6 +2320,7 @@
     "status": "Status",
     "customStatus": "Benutzerdefinierter Status",
     "online": "Online",
+    "onlineMobile": "Online am Handy",
     "idle": "Abwesend",
     "away": "Abwesend",
     "dnd": "Nicht stören",
@@ -3599,6 +3600,12 @@
       "known": "Servermitglieder und Personen, denen ich folge",
       "following": "Nur Personen, denen ich folge",
       "failed": "Die Einstellung konnte nicht gespeichert werden"
+    },
+    "presencePhone": {
+      "title": "Präsenz",
+      "label": "Anzeigen, wenn ich am Handy bin",
+      "description": "Solange du nur über ein Handy oder Tablet online bist, sehen andere ein Handy statt deines Statuspunkts.",
+      "failed": "Die Einstellung zum Handy konnte nicht gespeichert werden"
     },
     "privacyPage": {
       "description": "Lege fest, wer mit dir interagieren kann, verwalte die Sicherheit deines Kontos und bestimme, wie deine Daten verwendet werden.",

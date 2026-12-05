@@ -297,7 +297,7 @@ const currentStatusForAvatar = computed(() => {
   const status = currentStatus.value
   switch (status) {
     case UserStatus.Online:
-      return 'online'
+      return currentUser.value.isIdle ? 'away' : 'online'
     case UserStatus.Away:
       return 'away'
     case UserStatus.Busy:

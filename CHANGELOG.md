@@ -57,9 +57,19 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   before it started. See [REST API](https://docs.mony.lol/build/rest#message-object).
 - **Typing a bot's name after `/` lists its commands.** `/ody` offers every command of Ody, after any
   command whose own name holds the text.
+- **A phone in place of the status dot.** Someone online only from the Android or iOS app or a
+  phone's browser shows a phone instead of the green dot in the member list, direct messages and
+  profile cards, as on Discord; away and do not disturb keep their dot. A narrow window or a touch
+  screen on a computer does not count as a phone. **Settings → Privacy → Show when I'm on my
+  phone** turns it off for you.
 
 ### Changed
 
+- **Away follows every device, and idle never means offline.** Each device goes idle after five
+  minutes without input, and a phone as soon as the app goes to the background; you show as away
+  once all of them are idle. Before, one idle tab showed you away while you were using your phone,
+  and fifteen idle minutes took you offline with the tab still open. A status you choose (away,
+  do not disturb, invisible) still applies everywhere.
 - **Signup retention leaves suspended accounts out of its rates.** Admin → **Retention** shows a
   **Suspended** column beside **Signups**, and every rate counts only the accounts not suspended,
   so a wave of spam signups shows as signups without dragging down its month's rates.
@@ -73,6 +83,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- **Members shown away or do not disturb stay so.** Reading a member's profile again, as a message
+  or a profile card does, replaced their live status with the one they last picked, so someone away
+  from every device showed online.
 - **Scheduled jobs stopped after a restore onto another database port.** Each job keeps the port of
   the install it was scheduled on, so on an instance restored from one whose Postgres listened
   elsewhere every run failed: people who closed their tab stayed online for good, voice channels

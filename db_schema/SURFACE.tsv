@@ -996,10 +996,12 @@ post_group_conversation_notice	p_conversation_id uuid, p_added_user_ids uuid[]	u
 post_has_profile_media	p_media_attachments jsonb, p_content jsonb	boolean	invoker	pg_catalog, pg_temp	anon+authenticated+service_role	unreferenced
 post_thread_created_notice	p_thread_id uuid	uuid	definer	public, pg_temp	authenticated+service_role	client
 prepare_emoji_deletion		trigger	definer	public, pg_temp	service_role	trigger
-presence_heartbeat	p_device_id text, p_status smallint, p_is_mobile boolean	void	definer	public, pg_temp	authenticated+service_role	client
+presence_heartbeat	p_device_id text, p_status smallint, p_is_mobile boolean, p_platform text, p_idle boolean	void	definer	public, pg_temp	authenticated+service_role	client
 presence_offline	p_device_id text	void	definer	public, pg_temp	authenticated+service_role	client
 presence_publish	p_profile_id uuid	void	definer	public, pg_temp	service_role	unreferenced
 presence_related_ids	p_viewer uuid, p_ids uuid[]	SETOF uuid	definer	public, pg_temp	service_role	client
+presence_show_mobile_changed		trigger	definer	public, pg_temp	service_role	trigger
+presence_state	p_profile_id uuid, OUT online boolean, OUT status smallint, OUT mobile boolean, OUT self_mobile boolean, OUT seen timestamp with time zone	record	definer	public, pg_temp	service_role	unreferenced
 presence_sweep		integer	definer	public, pg_temp	service_role	unreferenced
 prevent_profile_moderation_self_update		trigger	definer	public, pg_temp	anon+authenticated+service_role	trigger
 prevent_protected_role_deletion		trigger	invoker	public, extensions, pg_temp	anon+authenticated+service_role	trigger

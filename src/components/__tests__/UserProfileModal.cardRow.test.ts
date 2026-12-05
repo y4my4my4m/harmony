@@ -69,6 +69,7 @@ vi.mock('@/composables/useUserData', async () => {
       subscribeToProfilePresence: vi.fn(async () => 'ctx'),
       unsubscribeFromProfilePresence: vi.fn(async () => {}),
       getPresenceAwareStatus: () => ref('offline'),
+      isOnPhone: () => ref(false),
       getCurrentUser: ref({ id: 'me' }),
     }),
   }

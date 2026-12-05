@@ -18,7 +18,7 @@
 import { supabase, SUPABASE_URL, SUPABASE_ANON_KEY } from '@/supabase'
 import type { DirectoryMember } from '@/services/memberDirectoryService'
 import { UserStatus, type UserData, type UserContext, type CustomUserStatus, type DisplayNamePart } from '@/types'
-import { activityTracker } from '@/services/ActivityTracker'
+import { activityTracker, type IdleChangeDetail } from '@/services/ActivityTracker'
 import { debug } from '@/utils/debug'
 import { userStorage } from '@/utils/userScopedStorage'
 import { loadEmojiData, isLoaded as unifiedEmojiLoaded } from '@/services/unifiedEmojiService'
@@ -36,25 +36,11 @@ import {
 } from '@/services/emojiShortcodeResolver'
 import { runtimeConfig } from '@/services/runtimeConfig'
 import { hasCapability } from '@/services/instanceCapabilities'
+import { presencePlatform } from '@/utils/platform'
 import { ChannelCloseBackoff, channelRetryDelay, isChannelRefusal } from '@/utils/realtimeRefusal'
 import { currentRealtimeToken, onMemberToken } from '@/services/realtimeMemberToken'
 
 const EMOJI_SHORTCODE_TEST_REGEX = createShortcodeRegex()
-
-/** Touch-enabled desktops/laptops with a mouse are NOT mobile. */
-function detectMobileDevice(): boolean {
-  if (typeof window === 'undefined' || typeof navigator === 'undefined') return false
-
-  const userAgent = navigator.userAgent || navigator.vendor || (window as any).opera || ''
-  const mobileRegex = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini|Mobile|mobile|CriOS/i
-  
-  const hasSmallScreen = window.innerWidth <= 768
-
-  // Touch-only: no mouse / fine pointer.
-  const isTouchOnlyDevice = 'ontouchstart' in window && !window.matchMedia('(pointer: fine)').matches
-  
-  return mobileRegex.test(userAgent) || hasSmallScreen || isTouchOnlyDevice
-}
 
 /**
  * Server member lists larger than this hydrate online members first and
@@ -144,6 +130,7 @@ class UserDataService extends EventTarget {
   private heartbeatTimer: NodeJS.Timeout | null = null
   // presence_offline sent for this tab, or in flight: its device row is gone until the next heartbeat.
   private presenceOfflineSent = false
+  private deviceIdle = false
   // Set by goOffline: nothing is published until cleanup.
   private presenceEnded = false
   private presencePublishes = new Set<Promise<void>>()
@@ -314,86 +301,26 @@ class UserDataService extends EventTarget {
   }
   
   private setupActivityTracking(): void {
-    activityTracker.startTracking()
+    activityTracker.removeEventListener('idle-change', this.onIdleChange)
+    activityTracker.addEventListener('idle-change', this.onIdleChange)
+    activityTracker.startTracking({ hiddenIsIdle: presencePlatform() === 'mobile' })
+  }
 
-    activityTracker.addEventListener('activity-resumed', () => {
-      this.handleActivityResumed()
-    })
-    
-    activityTracker.addEventListener('status-should-change', (event: any) => {
-      this.handleAutomaticStatusChange(event.detail)
-    })
-    
-    debug.log('Activity tracking started')
+  private readonly onIdleChange = (event: Event) => {
+    void this.setDeviceIdle((event as CustomEvent<IdleChangeDetail>).detail.idle)
   }
-  
-  private async handleActivityResumed(): Promise<void> {
-    if (!this.currentUserId) return
-    
-    const userData = this.users.get(this.currentUserId)
-    if (!userData) return
-    
-    debug.log('Activity resumed, current status:', UserStatus[userData.status], 'wasManuallySet:', this.wasManuallySet, 'manualStatus:', this.manualStatus !== null ? UserStatus[this.manualStatus] : 'null')
-    
-    // A manually chosen status is restored, not necessarily Online.
-    if (this.wasManuallySet && this.manualStatus !== null) {
-      if (userData.status === this.manualStatus) {
-        debug.log('Already at manual status:', UserStatus[this.manualStatus])
-        activityTracker.resetStatusTracking()
-        return
-      }
-      
-      // Manual Invisible/Away/Busy survives an auto-Offline from inactivity.
-      if (this.manualStatus === UserStatus.Invisible) {
-        debug.log('Keeping manual Invisible status')
-        activityTracker.resetStatusTracking()
-        return
-      }
-      
-      debug.log('Restoring to manual status:', UserStatus[this.manualStatus])
-      try {
-        await this.updateCurrentUserStatus(this.manualStatus, false)
-        debug.log('Status restored to', UserStatus[this.manualStatus])
-      } catch (error) {
-        debug.error('Failed to restore manual status:', error)
-      }
-      activityTracker.resetStatusTracking()
-      return
-    }
-    
-    // No manual status set - restore to Online if auto-set to Away/Offline
-    if (userData.status === UserStatus.Away || userData.status === UserStatus.Offline) {
-      debug.log('User active again, restoring to Online (was auto-set to', UserStatus[userData.status], ')')
-      try {
-        await this.updateCurrentUserStatus(UserStatus.Online, false)
-        debug.log('Status restored to Online')
-      } catch (error) {
-        debug.error('Failed to restore status to Online:', error)
-      }
-    }
-    
-    activityTracker.resetStatusTracking()
+
+  /** This device's idle flag; the chosen status is unchanged. */
+  private async setDeviceIdle(idle: boolean): Promise<void> {
+    if (this.deviceIdle === idle) return
+    this.deviceIdle = idle
+    const self = this.currentUserId ? this.users.get(this.currentUserId) : undefined
+    if (!self) return
+    self.isIdle = idle
+    this.emitEvent('user-updated', { userId: self.id })
+    await this.publishPresence()
   }
-  
-  /** Driven by inactivity. */
-  private async handleAutomaticStatusChange(detail: { status: UserStatus, reason: string, inactiveTime: number }): Promise<void> {
-    if (!this.currentUserId) return
-    
-    const userData = this.users.get(this.currentUserId)
-    if (!userData) return
-    
-    // Auto-change only from Online, or when going Offline. Manual Away/Busy
-    // is never overridden.
-    if (this.wasManuallySet && userData.status !== UserStatus.Online && detail.status !== UserStatus.Offline) {
-      debug.log('Skipping auto status change - user manually set to:', UserStatus[userData.status])
-      return
-    }
-    
-    debug.log(`Auto-changing status to ${UserStatus[detail.status]} due to ${detail.reason} (${Math.round(detail.inactiveTime / 60000)}min)`)
-    
-    await this.updateCurrentUserStatus(detail.status, false) // not manual
-  }
-  
+
   private async initializeCurrentUser(userId: string, username: string, avatarUrl?: string, existingProfile?: any): Promise<void> {
     try {
       let profile = existingProfile
@@ -527,7 +454,7 @@ class UserDataService extends EventTarget {
           status: finalStatus,
           customStatus: customStatus,
           isOnline: true,
-          isMobile: detectMobileDevice(),
+          isMobile: presencePlatform() === 'mobile',
           lastSeen: new Date().toISOString(),
           lastHeartbeat: new Date().toISOString(),
           lastCacheUpdate: new Date().toISOString(),
@@ -557,7 +484,7 @@ class UserDataService extends EventTarget {
           status: initialStatus,
           customStatus: undefined,
           isOnline: true,
-          isMobile: detectMobileDevice(),
+          isMobile: presencePlatform() === 'mobile',
           isLocal: true,
           lastSeen: new Date().toISOString(),
           lastHeartbeat: new Date().toISOString(),
@@ -637,13 +564,16 @@ class UserDataService extends EventTarget {
     if (offline && this.presenceOfflineSent) return
     this.presenceOfflineSent = offline
     const deviceId = getClientDeviceId()
+    const platform = presencePlatform()
+    // An instance without presence-platforms takes the three-argument call, and away as status 2.
+    const heartbeat = hasCapability('presence-platforms')
+      ? { p_device_id: deviceId, p_status: userData.status, p_is_mobile: platform === 'mobile',
+          p_platform: platform, p_idle: this.deviceIdle }
+      : { p_device_id: deviceId, p_is_mobile: platform === 'mobile',
+          p_status: this.deviceIdle && userData.status === UserStatus.Online ? UserStatus.Away : userData.status }
     const { error } = offline
       ? await supabase.rpc('presence_offline', { p_device_id: deviceId })
-      : await supabase.rpc('presence_heartbeat', {
-          p_device_id: deviceId,
-          p_status: userData.status,
-          p_is_mobile: !!userData.isMobile,
-        })
+      : await supabase.rpc('presence_heartbeat', heartbeat)
     if (error) {
       debug.warn('Presence update failed:', error.message)
       if (offline) this.presenceOfflineSent = false
@@ -1456,7 +1386,8 @@ class UserDataService extends EventTarget {
         !profile.domain ||
         profile.domain === runtimeConfig.domain
       ),
-      status: profile.status ?? existing?.status ?? UserStatus.Offline,
+      // profiles.status is the user's manual choice; a cached entry holds presence, which wins.
+      status: existing ? existing.status : (profile.status ?? UserStatus.Offline),
       customStatus: this.parseCustomStatus(profile.custom_status),
       isOnline: existing?.isOnline ?? false,
       isMobile: existing?.isMobile ?? false,
@@ -2121,6 +2052,9 @@ class UserDataService extends EventTarget {
       this.statusExpirySweep = null
     }
     this.presenceOfflineSent = false
+    this.deviceIdle = false
+    activityTracker.removeEventListener('idle-change', this.onIdleChange)
+    activityTracker.stopTracking()
     this.presenceEnded = false
     this.lastPublishedStatus = null
 

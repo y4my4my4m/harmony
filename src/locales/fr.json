@@ -2320,6 +2320,7 @@
     "status": "Statut",
     "customStatus": "Statut personnalisé",
     "online": "En ligne",
+    "onlineMobile": "En ligne sur mobile",
     "idle": "Absent",
     "away": "Absent",
     "dnd": "Ne pas déranger",
@@ -3599,6 +3600,12 @@
       "known": "Membres de serveurs et personnes que je suis",
       "following": "Seulement les personnes que je suis",
       "failed": "Impossible d'enregistrer ce réglage"
+    },
+    "presencePhone": {
+      "title": "Présence",
+      "label": "Indiquer quand je suis sur mon téléphone",
+      "description": "Tant que vous êtes en ligne uniquement depuis un téléphone ou une tablette, les autres voient un téléphone à la place de votre pastille de statut.",
+      "failed": "Impossible d'enregistrer l'affichage du téléphone"
     },
     "privacyPage": {
       "description": "Choisissez qui peut interagir avec vous, gérez la sécurité de votre compte et contrôlez l’utilisation de vos données.",

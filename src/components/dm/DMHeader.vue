@@ -30,6 +30,7 @@
             size="sm"
             style="width:32px;height:32px;"
             :status="otherUserStatus"
+            :is-mobile="!!conversation.other_user?.id && isOnPhone(conversation.other_user.id).value"
           />
           <div 
             v-if="isFederatedUser" 
@@ -395,7 +396,8 @@ const {
   getUserDisplayName,
   subscribeToProfilePresence,
   unsubscribeFromProfilePresence,
-  getPresenceAwareStatus
+  getPresenceAwareStatus,
+  isOnPhone
 } = useUserData()
 
 const showSearchModal = ref(false)

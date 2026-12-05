@@ -2320,6 +2320,7 @@
     "status": "状态",
     "customStatus": "自定义状态",
     "online": "在线",
+    "onlineMobile": "手机在线",
     "idle": "离开",
     "away": "离开",
     "dnd": "请勿打扰",
@@ -3599,6 +3600,12 @@
       "known": "服务器成员和我关注的人",
       "following": "仅限我关注的人",
       "failed": "无法保存此设置"
+    },
+    "presencePhone": {
+      "title": "在线状态",
+      "label": "显示我正在使用手机",
+      "description": "当你仅通过手机或平板在线时，其他人会看到手机图标，而不是状态圆点。",
+      "failed": "无法保存是否向他人显示手机"
     },
     "privacyPage": {
       "description": "控制谁可以与您互动，管理账户安全，并控制您的数据如何被使用。",

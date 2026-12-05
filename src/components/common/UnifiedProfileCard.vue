@@ -12,6 +12,7 @@
           alt=""
           :size="isCompact ? 'md' : 'lg'"
           :status="chatUserStatus"
+          :is-mobile="isOnPhone(user.id).value"
           :interactive="isInteractive"
         />
         <div v-if="hasSpecialBadge" class="badge-overlay">
@@ -233,7 +234,7 @@ const emit = defineEmits<{
 const router = useRouter()
 const activityPubStore = useActivityPubStore()
 
-const { getPresenceAwareStatus, getCurrentUser } = useUserData()
+const { getPresenceAwareStatus, getCurrentUser, isOnPhone } = useUserData()
 
 // State
 const isFollowLoading = ref(false)

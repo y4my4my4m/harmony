@@ -22,6 +22,7 @@
           alt=""
           :size="avatarSize"
           :status="userPresenceStatus"
+          :is-mobile="isOnPhone(user.id).value"
           :interactive="isInteractive"
         />
         <div v-if="hasStatusBadge" class="status-badge">
@@ -273,7 +274,7 @@ const emit = defineEmits<{
 const router = useRouter()
 const authStore = useAuthStore()
 const activityPubStore = useActivityPubStore()
-const { getPresenceAwareStatus } = useUserData()
+const { getPresenceAwareStatus, isOnPhone } = useUserData()
 const { toggleFollow, getLoadingState } = usePostInteractions()
 
 // ===== STATE =====

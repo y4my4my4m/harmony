@@ -998,8 +998,10 @@ post_thread_created_notice	definer	uuid	authenticated+service_role	client	rpc in
 prepare_emoji_deletion	definer	trigger	service_role	trigger	trigger public.emojis BEFORE DELETE (trg_prepare_emoji_deletion)
 presence_heartbeat	definer	void	authenticated+service_role	client	rpc in src/services/userDataService.ts
 presence_offline	definer	void	authenticated+service_role	client	rpc in src/services/userDataService.ts, src/stores/__tests__/authLock.test.ts
-presence_publish	definer	void	service_role	client, cron	called by presence_heartbeat, presence_offline, presence_sweep
+presence_publish	definer	void	service_role	client, cron, trigger	called by presence_heartbeat, presence_offline, presence_show_mobile_changed, +1
 presence_related_ids	definer	SETOF uuid	service_role	client	rpc in federation-backend/src/routes/realtime.ts
+presence_show_mobile_changed	definer	trigger	service_role	trigger	trigger public.profiles AFTER UPDATE (presence_show_mobile_changed)
+presence_state	definer	record	service_role	client, cron, trigger	called by presence_publish, presence_sweep
 presence_sweep	definer	integer	service_role	cron	cron * * * * * (presence-sweep)
 prevent_profile_moderation_self_update	definer	trigger	anon+authenticated+service_role	trigger	trigger public.profiles BEFORE UPDATE (prevent_profile_moderation_self_update_trigger)
 prevent_protected_role_deletion	invoker	trigger	anon+authenticated+service_role	trigger	trigger public.server_roles BEFORE DELETE (trigger_prevent_protected_role_deletion)
@@ -1164,7 +1166,7 @@ server_audit_write	definer	uuid	service_role	client, trigger	called by move_voic
 server_emoji_limit	invoker	integer	anon+authenticated+service_role	client	rpc in bot-gateway/src/api/BotRestAPI.ts
 server_has_remote_members	invoker	boolean	service_role	service key	nothing references it
 server_host_domain	invoker	text	service_role	client	called by apply_server_report_resolution, create_report, get_reports_with_details
-server_is_large	definer	boolean	service_role	client, cron	called by get_server_member_list, presence_publish
+server_is_large	definer	boolean	service_role	client, cron, trigger	called by get_server_member_list, presence_publish
 server_member_json	definer	jsonb	service_role	client	called by get_server_member_list, search_server_members
 server_member_keyed	definer	TABLE(id uuid, username text, sort_name text, present boolean, pstatus smallint, mobile boolean, grp text, grp_rank integer, role_pos integer)	service_role	client	called by get_server_member_list, server_member_order_for, server_member_order_fresh
 server_member_order_for	definer	server_member_order	service_role	client	called by get_server_member_list

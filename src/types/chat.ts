@@ -237,7 +237,8 @@ export interface UserData {
   status: UserStatus
   customStatus?: CustomUserStatus  // Custom status text (Discord-style)
   isOnline: boolean
-  isMobile: boolean  // Whether user is on mobile device
+  isMobile: boolean  // Others: shown with the phone (published_mobile). Self: this device is a phone.
+  isIdle?: boolean   // Self only: this device is idle (ActivityTracker)
   lastSeen: string
   lastHeartbeat: string
 

@@ -2320,6 +2320,7 @@
     "status": "Estado",
     "customStatus": "Estado personalizado",
     "online": "En línea",
+    "onlineMobile": "En línea en el móvil",
     "idle": "Ausente",
     "dnd": "No molestar",
     "offline": "Sin conexión",
@@ -3599,6 +3600,12 @@
       "known": "Miembros de servidores y personas a las que sigo",
       "following": "Solo personas a las que sigo",
       "failed": "No se pudo guardar quién puede iniciar una conversación contigo"
+    },
+    "presencePhone": {
+      "title": "Presencia",
+      "label": "Mostrar cuando estoy en el móvil",
+      "description": "Mientras estés en línea solo desde un móvil o una tableta, los demás verán un móvil en lugar de tu punto de estado.",
+      "failed": "No se pudo guardar si los demás ven tu móvil"
     },
     "privacyPage": {
       "description": "Controla quién puede interactuar contigo, gestiona la seguridad de tu cuenta y decide cómo se usan tus datos.",
