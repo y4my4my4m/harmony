@@ -6,7 +6,7 @@ import en from '@/locales/en.json'
 // A bridged Discord reaction names its emoji discord:[a:]name:id and carries no url; the row
 // shows the emoji image from Discord's CDN, not the token.
 
-vi.mock('@/components/DisplayName.vue', () => ({ default: { template: '<span class="actor" />' } }))
+vi.mock('@/components/DisplayName.vue', () => ({ default: { props: ['userId', 'fallback'], template: '<span class="actor">{{ fallback }}</span>' } }))
 vi.mock('@/components/common/Avatar.vue', () => ({ default: { template: '<span />' } }))
 vi.mock('@/components/common/Icon.vue', () => ({ default: { template: '<i />' } }))
 

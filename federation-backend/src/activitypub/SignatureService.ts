@@ -175,7 +175,9 @@ export class SignatureService {
     const keyError = initialKeyLookup.error;
     let keyData = initialKeyLookup.data;
 
-    // Keys are generated on first use, not at signup.
+    // Keys are generated on first use, not at signup. Two first uses at once (a thread and its
+    // first message) both generate: the first stored key wins, and both sign with it and publish
+    // its public key.
     if (keyError || !keyData || !keyData.private_key) {
       logger.info(`No keys found for user ${userId}, generating on-demand...`);
       
@@ -187,16 +189,27 @@ export class SignatureService {
           .upsert({
             user_id: userId,
             private_key: keys.privateKey,
-          });
+          }, { onConflict: 'user_id', ignoreDuplicates: true });
         
         if (privateKeyError) {
           logger.error(`Failed to store private key for user ${userId}:`, privateKeyError);
           throw new AppError(500, 'Failed to store private key');
         }
+
+        const { data: stored, error: storedError } = await supabase
+          .from('user_private_keys')
+          .select('private_key')
+          .eq('user_id', userId)
+          .single();
+        if (storedError || !stored?.private_key) {
+          logger.error(`Failed to read the stored private key for user ${userId}:`, storedError);
+          throw new AppError(500, 'Failed to store private key');
+        }
+        const publicKey = crypto.createPublicKey(stored.private_key).export({ type: 'spki', format: 'pem' }).toString();
         
         const { error: publicKeyError } = await supabase
           .from('profiles')
-          .update({ public_key: keys.publicKey })
+          .update({ public_key: publicKey })
           .eq('id', userId);
         
         if (publicKeyError) {
@@ -205,7 +218,7 @@ export class SignatureService {
         }
         
         logger.info(`Generated keys on-demand for user ${userId}`);
-        keyData = { private_key: keys.privateKey };
+        keyData = { private_key: stored.private_key };
       } catch (genError) {
         logger.error(`Failed to generate keys for user ${userId}:`, genError);
         throw new AppError(500, 'Failed to generate user keys');

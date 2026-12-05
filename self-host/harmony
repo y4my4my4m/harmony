@@ -99,8 +99,9 @@ cmd_status() {
 }
 
 # Recovery after a full disk: space first (logs of containers created without rotation), then Redis,
-# whose append-only file a cut-short write leaves unloadable, then every service. Nothing else is
-# deleted; a repaired Redis file keeps its original beside it (redis_aof_repair, lib.sh).
+# whose append-only file a cut-short write leaves unloadable, then every service, then scheduled
+# jobs recorded with another port. Nothing else is deleted; a repaired Redis file keeps its
+# original beside it (redis_aof_repair, lib.sh).
 cmd_repair() {
 	need_config
 	[[ $# -eq 0 ]] || die "usage: harmony repair"
@@ -122,7 +123,15 @@ cmd_repair() {
 	info "Starting the stack..."
 	compose up -d
 	redis_recover || true
-	wait_healthy db 60 || warn "the database is not healthy yet: harmony logs db"
+	if wait_healthy db 60; then
+		info "Scheduled jobs..."
+		local moved
+		moved="$(db_sql -c 'SELECT public.cron_local_port_repair()' 2>/dev/null)" ||
+			warn "scheduled jobs not checked: public.cron_local_port_repair() is missing until harmony update"
+		[[ -z "$moved" || "$moved" == 0 ]] || ok "$moved scheduled job(s) moved to this database's port"
+	else
+		warn "the database is not healthy yet: harmony logs db"
+	fi
 	compose ps --format 'table {{.Service}}\t{{.Status}}'
 	ok "Done. Check the instance: harmony doctor. Then take a backup: harmony backup"
 }

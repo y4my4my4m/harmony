@@ -19,6 +19,16 @@ vi.mock('vue-i18n', async (importOriginal) => ({
 vi.mock('vue-toastification', () => ({ useToast: () => toast }))
 vi.mock('vue-router', () => ({ useRoute: () => ({ hash: '' }) }))
 vi.mock('@/composables/useConfirmDialog', () => ({ useConfirmDialog: () => ({ confirm: vi.fn() }) }))
+vi.mock('@/components/DisplayName.vue', async () => {
+  const { defineComponent, h } = await import('vue')
+  return {
+    default: defineComponent({
+      name: 'DisplayName',
+      props: { userId: String, fallback: String },
+      setup: (props) => () => h('span', props.fallback),
+    }),
+  }
+})
 
 const SERVER_ID = 's1'
 const BOT_ID = 'bot-1'

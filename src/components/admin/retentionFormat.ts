@@ -9,28 +9,31 @@ export interface RetentionMetric {
   denominator: CohortCountKey
 }
 
-/** Column order of the cohort table. Each rate is numerator / denominator of one cohort row. */
+/**
+ * Column order of the cohort table. Each rate is numerator / denominator of one cohort row; no
+ * rate counts a suspended account.
+ */
 export const RETENTION_METRICS: readonly RetentionMetric[] = [
-  { key: 'joinedServer', numerator: 'joined_server', denominator: 'signups' },
-  { key: 'joinedOther', numerator: 'joined_other_server', denominator: 'signups' },
+  { key: 'joinedServer', numerator: 'joined_server', denominator: 'not_suspended' },
+  { key: 'joinedOther', numerator: 'joined_other_server', denominator: 'not_suspended' },
   { key: 'wroteDay1', numerator: 'wrote_day1', denominator: 'day1_eligible' },
   { key: 'activeDays1to7', numerator: 'active_days1_7', denominator: 'days1_7_eligible' },
   { key: 'activeDays8to30', numerator: 'active_days8_30', denominator: 'days8_30_eligible' },
   { key: 'activeDays31to90', numerator: 'active_days31_90', denominator: 'days31_90_eligible' },
   { key: 'answered1h', numerator: 'answered_1h', denominator: 'first_message_eligible' },
   { key: 'answered24h', numerator: 'answered_24h', denominator: 'first_message_eligible' },
-  { key: 'push', numerator: 'has_push', denominator: 'signups' },
-  { key: 'follows', numerator: 'follows_anyone', denominator: 'signups' },
+  { key: 'push', numerator: 'has_push', denominator: 'not_suspended' },
+  { key: 'follows', numerator: 'follows_anyone', denominator: 'not_suspended' },
 ]
 
 const COUNT_KEYS: readonly CohortCountKey[] = [
-  'signups', 'joined_server', 'joined_other_server',
+  'signups', 'suspended', 'not_suspended', 'joined_server', 'joined_other_server',
   'day1_eligible', 'wrote_day1', 'days1_7_eligible', 'active_days1_7',
   'days8_30_eligible', 'active_days8_30', 'days31_90_eligible', 'active_days31_90',
   'first_message_eligible', 'answered_1h', 'answered_24h', 'has_push', 'follows_anyone',
 ]
 
-/** Below this many signups one account moves a rate by more than 10 points. */
+/** Below this many accounts in a rate's denominator one account moves it by more than 10 points. */
 export const SMALL_COHORT = 10
 
 export const RANGE_MONTHS = [3, 6, 12, 24] as const
@@ -66,8 +69,9 @@ export function formatCohortDate(cohortStart: string, period: 'month' | 'week', 
   return new Intl.DateTimeFormat(locale, options).format(date)
 }
 
-export function isSmallCohort(signups: number): boolean {
-  return signups > 0 && signups < SMALL_COHORT
+/** counted: the cohort's accounts that are not suspended. */
+export function isSmallCohort(counted: number): boolean {
+  return counted > 0 && counted < SMALL_COHORT
 }
 
 /** Column sums across cohorts: a rate over all of them weighs each account once. */

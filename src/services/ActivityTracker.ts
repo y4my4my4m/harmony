@@ -1,169 +1,86 @@
 /**
- * User Activity Tracker - Professional Discord/Slack-style presence system
- * Tracks user activity and manages automatic status transitions
+ * Whether this device's user is away from it, for presence (20261205200001_presence_platforms).
+ * Input in the page within AWAY_AFTER_MS keeps the device active; the page coming into view
+ * counts as input. With hiddenIsIdle (phones), a hidden page is idle at once, as Discord's
+ * mobile app marks a backgrounded session away. Idle never ends presence: the device stays
+ * listed until it stops checking in.
  */
 
-import { UserStatus } from '@/types'
-import { debug } from '@/utils/debug'
+export const AWAY_AFTER_MS = 5 * 60 * 1000
+const CHECK_INTERVAL_MS = 30 * 1000
+const INPUT_EVENTS = ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchstart', 'scroll'] as const
 
-export interface ActivityState {
-  lastActivity: number
-  isIdle: boolean
-  isAway: boolean
-  wasManuallySet: boolean
-  manualStatus: UserStatus | null
+export interface IdleChangeDetail {
+  idle: boolean
 }
 
 class ActivityTracker extends EventTarget {
-  private lastActivity: number = Date.now()
-  private activityCheckTimer: number | null = null
-  private isTracking: boolean = false
-  
-  // Timing constants (in milliseconds)
-  private readonly AWAY_THRESHOLD = 5 * 60 * 1000  // 5 minutes
-  private readonly OFFLINE_THRESHOLD = 15 * 60 * 1000  // 15 minutes  
-  private readonly CHECK_INTERVAL = 30 * 1000  // 30 seconds
-  
-  // Activity tracking
-  private activityEvents = ['mousedown', 'mousemove', 'keypress', 'scroll', 'touchstart']
-  private boundActivityHandler: () => void
-
-  constructor() {
-    super()
-    this.boundActivityHandler = this.onActivity.bind(this)
+  private lastActivity = Date.now()
+  private idle = false
+  private hiddenIsIdle = false
+  private tracking = false
+  private timer: ReturnType<typeof setInterval> | null = null
+  private readonly onInput = () => this.markActive()
+  private readonly onVisibility = () => {
+    if (document.visibilityState === 'visible') this.markActive()
+    else this.check()
   }
 
-  /**
-   * Start tracking user activity
-   */
-  startTracking(): void {
-    if (this.isTracking) return
-    
-    debug.log('Starting activity tracking')
-    this.isTracking = true
+  startTracking(options: { hiddenIsIdle?: boolean } = {}): void {
+    this.hiddenIsIdle = options.hiddenIsIdle === true
+    if (this.tracking) return
+    this.tracking = true
     this.lastActivity = Date.now()
-    
-    // Listen for user activity
-    this.activityEvents.forEach(event => {
-      document.addEventListener(event, this.boundActivityHandler, { passive: true })
-    })
-    
-    this.activityCheckTimer = window.setInterval(() => {
-      this.checkActivityStatus()
-    }, this.CHECK_INTERVAL)
+    this.idle = false
+    for (const name of INPUT_EVENTS) {
+      document.addEventListener(name, this.onInput, { passive: true, capture: true })
+    }
+    document.addEventListener('visibilitychange', this.onVisibility)
+    this.timer = setInterval(() => this.check(), CHECK_INTERVAL_MS)
+    this.check()
   }
 
-  /**
-   * Stop tracking user activity
-   */
   stopTracking(): void {
-    if (!this.isTracking) return
-    
-    debug.log('Stopping activity tracking')
-    this.isTracking = false
-    
-    this.activityEvents.forEach(event => {
-      document.removeEventListener(event, this.boundActivityHandler)
-    })
-    
-    if (this.activityCheckTimer) {
-      clearInterval(this.activityCheckTimer)
-      this.activityCheckTimer = null
+    if (!this.tracking) return
+    this.tracking = false
+    for (const name of INPUT_EVENTS) {
+      document.removeEventListener(name, this.onInput, { capture: true })
     }
+    document.removeEventListener('visibilitychange', this.onVisibility)
+    if (this.timer) clearInterval(this.timer)
+    this.timer = null
+    this.idle = false
   }
 
-  /**
-   * Handle user activity event
-   */
-  private onActivity(): void {
-    const now = Date.now()
-    const wasInactive = this.isInactive()
-    
-    this.lastActivity = now
-    
-    // If user was inactive and now active, emit activity resumed
-    if (wasInactive) {
-      debug.log('User activity resumed')
-      this.dispatchEvent(new CustomEvent('activity-resumed', {
-        detail: { timestamp: now }
-      }))
-    }
+  isIdle(): boolean {
+    return this.idle
   }
 
-  /**
-   * Check current activity status and emit events if changed
-   */
-  private checkActivityStatus(): void {
-    const now = Date.now()
-    const inactiveTime = now - this.lastActivity
-    
-    const isAway = inactiveTime >= this.AWAY_THRESHOLD
-    const isOffline = inactiveTime >= this.OFFLINE_THRESHOLD
-    
-    if (isOffline && !this.wasOffline) {
-      debug.log('User inactive for 15+ minutes - triggering offline')
-      this.wasOffline = true
-      this.dispatchEvent(new CustomEvent('status-should-change', {
-        detail: { 
-          status: UserStatus.Offline, 
-          reason: 'inactivity',
-          inactiveTime 
-        }
-      }))
-    } else if (isAway && !this.wasAway && !isOffline) {
-      debug.log('User inactive for 5+ minutes - triggering away')
-      this.wasAway = true
-      this.dispatchEvent(new CustomEvent('status-should-change', {
-        detail: { 
-          status: UserStatus.Away, 
-          reason: 'inactivity',
-          inactiveTime 
-        }
-      }))
-    }
+  lastActivityAt(): number {
+    return this.lastActivity
   }
 
-  // Track previous states to avoid duplicate events
-  private wasAway = false
-  private wasOffline = false
-
-  /**
-   * Reset status tracking (call when user manually changes status)
-   */
-  resetStatusTracking(): void {
-    this.wasAway = false
-    this.wasOffline = false
+  /** Moves the last input back by ms and re-evaluates; for the status debugger. */
+  rewind(ms: number): void {
+    this.lastActivity = Date.now() - ms
+    this.check()
   }
 
-  /**
-   * Check if user is currently inactive
-   */
-  isInactive(): boolean {
-    return Date.now() - this.lastActivity >= this.AWAY_THRESHOLD
+  private markActive(): void {
+    this.lastActivity = Date.now()
+    this.check()
   }
 
-  /**
-   * Get time since last activity
-   */
-  getTimeSinceLastActivity(): number {
-    return Date.now() - this.lastActivity
+  private check(): void {
+    const away = Date.now() - this.lastActivity >= AWAY_AFTER_MS
+    this.setIdle(away || (this.hiddenIsIdle && document.visibilityState === 'hidden'))
   }
 
-  /**
-   * Get current activity state
-   */
-  getActivityState(): ActivityState {
-    const inactiveTime = Date.now() - this.lastActivity
-    
-    return {
-      lastActivity: this.lastActivity,
-      isIdle: inactiveTime >= this.AWAY_THRESHOLD,
-      isAway: inactiveTime >= this.AWAY_THRESHOLD,
-      wasManuallySet: false, // This will be managed by the status service
-      manualStatus: null
-    }
+  private setIdle(idle: boolean): void {
+    if (idle === this.idle) return
+    this.idle = idle
+    this.dispatchEvent(new CustomEvent<IdleChangeDetail>('idle-change', { detail: { idle } }))
   }
 }
 
-// Export singleton instance
 export const activityTracker = new ActivityTracker()

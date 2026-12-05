@@ -84,6 +84,14 @@ Harmony also sends you a security notice for a new sign-in, for two-factor turne
 
 Conversations you already have keep working, whichever you choose. Someone refused on this instance is told you limit who can reach you. Someone on another instance is not told: their message is not delivered. Instance admins and moderators can always start a conversation with you.
 
+## Show when you're on your phone
+
+While you are online only from a phone or tablet (the Android or iOS app, or a phone's browser), others see a phone in place of the green dot by your picture. With a computer in use as well, they see the dot. **Away** and **Do not disturb** always show their own icon.
+
+**User settings** → **Privacy** → **Presence** → **Show when I'm on my phone** turns the phone off: others then see the dot wherever you are. It is on by default.
+
+Each device you use counts on its own. A device goes idle after five minutes without input, and a phone as soon as the app goes to the background; you show as **Away** once every device is idle, and as offline once none is open. A status you choose yourself applies on every device.
+
 ## End-to-end encryption
 
 End-to-end encryption keeps message text readable only on the devices of the people in the channel or conversation. The server stores ciphertext it cannot read.

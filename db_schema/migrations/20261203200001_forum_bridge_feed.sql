@@ -1,0 +1,775 @@
+-- Discord bridge forum pairs: change feeds the bot gateway polls, and the bridge's writes.
+--
+-- threads.state_changed_at: when the thread's name, archive state, lock, pin or tags last changed
+--   (THREAD_UPDATE). updated_at moves with every message of the thread
+--   (update_threads_updated_at), so it cannot tell these apart. Only the trigger writes it: an
+--   inserted row starts NULL and a supplied value is replaced. clock_timestamp(), not now(): a long
+--   transaction's change is stamped near its commit. A history import's writes are not stamped.
+-- forum_settings.updated_at moves with every change to the forum's settings or tags (FORUM_UPDATE),
+--   whoever writes them: settings RPCs, federation, the bridge.
+-- bot_update_thread: a Discord bridge bot changes a thread its bridge paired (discord_bridge_threads):
+--   name, archived, locked, auto_archive_duration, and in a forum pinned and applied_tags. Pinning
+--   unpins the forum's other post. A bridged thread keeps moderated tags, as bot_create_thread;
+--   require_tag is not applied.
+-- bot_create_thread: p_auto_archive_duration (60, 1440, 4320 or 10080 minutes; 1440 without it). A
+--   bridged thread idles out on Harmony when its Discord thread does.
+-- bot_save_forum_tag, bot_delete_forum_tag: a Discord bridge bot whose bridge pairs the forum
+--   (discord_bridge_channels) creates, changes or deletes one of its tags, then forum_changed.
+-- bot_update_forum_settings: the same bridge sets the forum's require_tag, default sort and layout,
+--   and default reaction (unicode), as /bridge clone-server copies them from Discord.
+-- bridge_import_thread: as 20261123300004_bridge_thread_titles.sql, plus applied_tags (at most 5 tag
+--   ids; a_threads_forum_rules keeps those of the forum) and pinned (the forum's other post loses the
+--   pin): a history import brings a Discord forum's posts with their tags and pin. A post's starter
+--   message is inside it, so a forum post is imported standalone. auto_archive_duration (as
+--   bot_create_thread) and, for an open thread, last_active_at (its last message or reopen on
+--   Discord, kept as last_message_at): auto_archive_threads() leaves open a thread Discord shows open.
+-- A copy's thread or forum follows its host: all three refuse it.
+--
+-- Error messages added, each beginning with its code:
+--   BRIDGE_THREAD_NOT_PAIRED   42501  no bridge of the bot paired the thread
+--   BRIDGE_CHANNEL_NOT_PAIRED  42501  no bridge of the bot pairs the forum
+--   FORUM_REMOTE               42501  the thread or forum belongs to a copy
+--   THREAD_NOT_FORUM_POST      22023  pinned or applied_tags on a thread outside a forum
+--   FORUM_TAG_EMOJI            22023  emoji not 1 to 64 characters without whitespace
+--   FORUM_SETTING_INVALID      22023  an unknown setting or a value it does not take
+--   FORUM_TAG_NAME, FORUM_TAG_DUPLICATE, FORUM_TAGS_LIMIT as save_forum_tags;
+--   FORUM_TAG_LIMIT, FORUM_TAG_UNKNOWN as forum_post_tags_checked.
+--
+-- Converges by state.
+
+BEGIN;
+
+SET LOCAL lock_timeout = '3s';
+
+-- ---------------------------------------------------------------------------
+-- Feeds
+-- ---------------------------------------------------------------------------
+
+ALTER TABLE public.threads ADD COLUMN IF NOT EXISTS state_changed_at timestamptz;
+
+CREATE INDEX IF NOT EXISTS idx_threads_state_changed
+    ON public.threads(state_changed_at, id) WHERE state_changed_at IS NOT NULL;
+
+CREATE OR REPLACE FUNCTION public.stamp_thread_state_change()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = public, pg_temp
+AS $$
+BEGIN
+    -- Read inline: the trigger runs as the writer, who cannot execute is_history_import().
+    IF TG_OP = 'INSERT' THEN
+        NEW.state_changed_at := NULL;
+    ELSIF current_setting('harmony.history_import', true) = 'true' THEN
+        NEW.state_changed_at := OLD.state_changed_at;
+    ELSIF NEW.name IS DISTINCT FROM OLD.name
+       OR NEW.archived IS DISTINCT FROM OLD.archived
+       OR NEW.locked IS DISTINCT FROM OLD.locked
+       OR NEW.pinned IS DISTINCT FROM OLD.pinned
+       OR NEW.applied_tags IS DISTINCT FROM OLD.applied_tags THEN
+        NEW.state_changed_at := clock_timestamp();
+    ELSE
+        NEW.state_changed_at := OLD.state_changed_at;
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.stamp_thread_state_change() FROM PUBLIC, anon, authenticated;
+
+-- Last of the BEFORE triggers: after a_threads_forum_rules settles applied_tags and pinned, and after
+-- a_threads_client_write_guard, which refuses a client's own value.
+DROP TRIGGER IF EXISTS zz_threads_state_changed ON public.threads;
+CREATE TRIGGER zz_threads_state_changed
+    BEFORE INSERT OR UPDATE ON public.threads
+    FOR EACH ROW EXECUTE FUNCTION public.stamp_thread_state_change();
+
+CREATE OR REPLACE FUNCTION public.stamp_forum_settings_change()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = public, pg_temp
+AS $$
+BEGIN
+    NEW.updated_at := clock_timestamp();
+    RETURN NEW;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.stamp_forum_settings_change() FROM PUBLIC, anon, authenticated;
+
+DROP TRIGGER IF EXISTS a_forum_settings_stamp ON public.forum_settings;
+CREATE TRIGGER a_forum_settings_stamp
+    BEFORE UPDATE ON public.forum_settings
+    FOR EACH ROW EXECUTE FUNCTION public.stamp_forum_settings_change();
+
+CREATE OR REPLACE FUNCTION public.forum_tags_touch_forum()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+BEGIN
+    UPDATE public.forum_settings
+       SET updated_at = clock_timestamp()
+     WHERE channel_id = CASE WHEN TG_OP = 'DELETE' THEN OLD.channel_id ELSE NEW.channel_id END;
+    RETURN NULL;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.forum_tags_touch_forum() FROM PUBLIC, anon, authenticated;
+
+DROP TRIGGER IF EXISTS z_forum_tags_touch_forum ON public.forum_tags;
+CREATE TRIGGER z_forum_tags_touch_forum
+    AFTER INSERT OR UPDATE OR DELETE ON public.forum_tags
+    FOR EACH ROW EXECUTE FUNCTION public.forum_tags_touch_forum();
+
+-- ---------------------------------------------------------------------------
+-- Bridge writes
+-- ---------------------------------------------------------------------------
+
+CREATE OR REPLACE FUNCTION public.bot_update_thread(p_bot_id uuid, p_thread_id uuid, p_patch jsonb)
+RETURNS uuid
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+    v_thread public.threads%ROWTYPE;
+    v_type smallint;
+    v_local boolean;
+    v_key text;
+    v_name text;
+    v_tags uuid[];
+BEGIN
+    IF p_patch IS NULL OR jsonb_typeof(p_patch) <> 'object' THEN
+        RAISE EXCEPTION 'p_patch must be an object' USING ERRCODE = '22023';
+    END IF;
+    FOR v_key IN SELECT jsonb_object_keys(p_patch) LOOP
+        IF v_key NOT IN ('name', 'archived', 'locked', 'pinned', 'applied_tags', 'auto_archive_duration') THEN
+            RAISE EXCEPTION 'Unknown thread field %', v_key USING ERRCODE = '22023';
+        END IF;
+        IF v_key IN ('archived', 'locked', 'pinned') AND jsonb_typeof(p_patch -> v_key) <> 'boolean' THEN
+            RAISE EXCEPTION '% must be a boolean', v_key USING ERRCODE = '22023';
+        END IF;
+        IF v_key = 'auto_archive_duration' AND (jsonb_typeof(p_patch -> v_key) <> 'number'
+           OR (p_patch ->> v_key) <> ALL (ARRAY['60', '1440', '4320', '10080'])) THEN
+            RAISE EXCEPTION 'auto_archive_duration must be 60, 1440, 4320 or 10080' USING ERRCODE = '22023';
+        END IF;
+    END LOOP;
+
+    SELECT * INTO v_thread FROM public.threads WHERE id = p_thread_id FOR UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Thread not found' USING ERRCODE = 'P0002';
+    END IF;
+    IF NOT EXISTS (SELECT 1
+                     FROM public.discord_bridge_threads bt
+                     JOIN public.discord_bridges b ON b.id = bt.bridge_id
+                    WHERE bt.thread_id = p_thread_id AND b.bot_id = p_bot_id) THEN
+        RAISE EXCEPTION 'BRIDGE_THREAD_NOT_PAIRED' USING ERRCODE = '42501',
+            HINT = 'Only the bridge that paired the thread changes it.';
+    END IF;
+    SELECT c.type, s.is_local_server INTO v_type, v_local
+      FROM public.channels c JOIN public.servers s ON s.id = c.server_id
+     WHERE c.id = v_thread.channel_id;
+    IF v_local IS NOT TRUE THEN
+        RAISE EXCEPTION 'FORUM_REMOTE' USING ERRCODE = '42501', HINT = 'A copy''s thread follows its host.';
+    END IF;
+    IF (p_patch ? 'pinned' OR p_patch ? 'applied_tags') AND v_type IS DISTINCT FROM 15 THEN
+        RAISE EXCEPTION 'THREAD_NOT_FORUM_POST' USING ERRCODE = '22023', HINT = 'Only a forum post is pinned or tagged.';
+    END IF;
+
+    IF p_patch ? 'name' THEN
+        v_name := CASE WHEN jsonb_typeof(p_patch -> 'name') = 'string' THEN left(btrim(p_patch ->> 'name'), 100) END;
+        IF COALESCE(v_name, '') = '' THEN
+            RAISE EXCEPTION 'Thread name must be 1 to 100 characters' USING ERRCODE = '22023';
+        END IF;
+    END IF;
+
+    IF p_patch ? 'applied_tags' THEN
+        IF jsonb_typeof(p_patch -> 'applied_tags') <> 'array'
+           OR EXISTS (SELECT 1 FROM jsonb_array_elements(p_patch -> 'applied_tags') e
+                       WHERE jsonb_typeof(e) <> 'string'
+                          OR (e #>> '{}') !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$') THEN
+            RAISE EXCEPTION 'applied_tags must be an array of tag ids' USING ERRCODE = '22023';
+        END IF;
+        SELECT COALESCE(array_agg(a.id ORDER BY a.first), '{}') INTO v_tags
+          FROM (SELECT x.id::uuid AS id, min(x.ord) AS first
+                  FROM jsonb_array_elements_text(p_patch -> 'applied_tags') WITH ORDINALITY AS x(id, ord)
+                 GROUP BY x.id::uuid) a;
+        IF cardinality(v_tags) > 5 THEN
+            RAISE EXCEPTION 'FORUM_TAG_LIMIT' USING ERRCODE = '22023', HINT = 'A post has at most 5 tags.';
+        END IF;
+        IF EXISTS (SELECT 1 FROM unnest(v_tags) t(id)
+                    WHERE NOT EXISTS (SELECT 1 FROM public.forum_tags ft
+                                       WHERE ft.id = t.id AND ft.channel_id = v_thread.channel_id)) THEN
+            RAISE EXCEPTION 'FORUM_TAG_UNKNOWN' USING ERRCODE = '22023', HINT = 'A tag is not a tag of this forum.';
+        END IF;
+    END IF;
+
+    IF (p_patch ->> 'pinned')::boolean IS TRUE THEN
+        UPDATE public.threads SET pinned = false
+         WHERE channel_id = v_thread.channel_id AND pinned AND id <> p_thread_id;
+    END IF;
+
+    UPDATE public.threads
+       SET name = CASE WHEN p_patch ? 'name' THEN v_name ELSE name END,
+           archived = CASE WHEN p_patch ? 'archived' THEN (p_patch ->> 'archived')::boolean ELSE archived END,
+           archived_at = CASE
+               WHEN NOT p_patch ? 'archived' THEN archived_at
+               WHEN (p_patch ->> 'archived')::boolean THEN CASE WHEN archived THEN archived_at ELSE now() END
+               ELSE NULL END,
+           locked = CASE WHEN p_patch ? 'locked' THEN (p_patch ->> 'locked')::boolean ELSE locked END,
+           pinned = CASE WHEN p_patch ? 'pinned' THEN (p_patch ->> 'pinned')::boolean ELSE pinned END,
+           applied_tags = CASE WHEN p_patch ? 'applied_tags' THEN v_tags ELSE applied_tags END,
+           auto_archive_duration = CASE WHEN p_patch ? 'auto_archive_duration'
+               THEN (p_patch ->> 'auto_archive_duration')::integer ELSE auto_archive_duration END
+     WHERE id = p_thread_id;
+    RETURN p_thread_id;
+END;
+$$;
+
+COMMENT ON FUNCTION public.bot_update_thread(uuid, uuid, jsonb) IS
+    'Change a thread as the Discord bridge that paired it (bot gateway, service role).';
+REVOKE ALL ON FUNCTION public.bot_update_thread(uuid, uuid, jsonb) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.bot_update_thread(uuid, uuid, jsonb) TO service_role;
+
+DROP FUNCTION IF EXISTS public.bot_create_thread(uuid, uuid, text, uuid, text, jsonb, timestamptz, text, uuid[]);
+
+-- As 20261203100002_forum_bot_posts.sql, with p_auto_archive_duration: a bridged thread keeps its
+-- Discord thread's.
+CREATE OR REPLACE FUNCTION public.bot_create_thread(
+    p_bot_id uuid,
+    p_channel_id uuid,
+    p_name text,
+    p_parent_message_id uuid DEFAULT NULL,
+    p_discord_thread_id text DEFAULT NULL,
+    p_discord_user jsonb DEFAULT NULL,
+    p_created_at timestamptz DEFAULT NULL,
+    p_starter_discord_user_id text DEFAULT NULL,
+    p_applied_tags uuid[] DEFAULT NULL,
+    p_auto_archive_duration integer DEFAULT NULL)
+RETURNS uuid
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+    v_server_id uuid;
+    v_type smallint;
+    v_tags uuid[] := '{}';
+    v_bridge_id uuid;
+    v_name text := left(btrim(coalesce(p_name, '')), 100);
+    v_thread_id uuid;
+    v_parent record;
+    v_notice_id uuid;
+    v_notice jsonb;
+    v_opted boolean;
+    v_starter_author text;
+    v_starter_at timestamptz;
+BEGIN
+    IF p_bot_id IS NULL OR NOT EXISTS (SELECT 1 FROM public.bots WHERE id = p_bot_id) THEN
+        RAISE EXCEPTION 'Bot not found' USING ERRCODE = 'P0002';
+    END IF;
+
+    SELECT c.server_id, c.type INTO v_server_id, v_type FROM public.channels c WHERE c.id = p_channel_id;
+    IF v_server_id IS NULL THEN
+        RAISE EXCEPTION 'Channel not found' USING ERRCODE = 'P0002';
+    END IF;
+
+    IF v_name = '' THEN
+        RAISE EXCEPTION 'Thread name must be 1 to 100 characters' USING ERRCODE = '22023';
+    END IF;
+    IF p_auto_archive_duration IS NOT NULL AND p_auto_archive_duration NOT IN (60, 1440, 4320, 10080) THEN
+        RAISE EXCEPTION 'auto_archive_duration must be 60, 1440, 4320 or 10080' USING ERRCODE = '22023';
+    END IF;
+
+    -- A forum post opens without a parent message. A bridged post takes the forum's tags its
+    -- platform applied; another bot's post takes unmoderated tags and meets require_tag.
+    IF v_type = 15 THEN
+        IF p_parent_message_id IS NOT NULL THEN
+            RAISE EXCEPTION 'A forum post opens without a parent message' USING ERRCODE = '22023';
+        END IF;
+        IF p_discord_thread_id IS NULL THEN
+            v_tags := public.forum_post_tags_checked(p_channel_id, NULL, v_server_id, p_applied_tags, '{}');
+        ELSE
+            v_tags := COALESCE(p_applied_tags[1:5], '{}');
+        END IF;
+    END IF;
+
+    IF p_discord_thread_id IS NOT NULL THEN
+        IF p_discord_thread_id !~ '^[0-9]{1,20}$' THEN
+            RAISE EXCEPTION 'Invalid Discord thread id' USING ERRCODE = '22023';
+        END IF;
+        SELECT b.id INTO v_bridge_id
+          FROM public.discord_bridges b
+         WHERE b.server_id = v_server_id AND b.bot_id = p_bot_id;
+        IF v_bridge_id IS NULL THEN
+            RAISE EXCEPTION 'The bot runs no bridge on this server' USING ERRCODE = '42501';
+        END IF;
+        PERFORM pg_advisory_xact_lock(hashtext('bridge_thread:' || v_bridge_id::text || ':' || p_discord_thread_id));
+        SELECT bt.thread_id INTO v_thread_id
+          FROM public.discord_bridge_threads bt
+         WHERE bt.bridge_id = v_bridge_id AND bt.discord_thread_id = p_discord_thread_id;
+        IF v_thread_id IS NOT NULL THEN
+            RETURN v_thread_id;
+        END IF;
+    END IF;
+
+    -- An opted-out author's thread is created, so the replies of others arrive; its title is
+    -- the author's text and is not copied. Nor is a title from before the author's last opt-in.
+    v_opted := jsonb_typeof(p_discord_user) = 'object'
+               AND public.bridge_privacy_hides(v_server_id, 'discord', p_discord_user->>'id', LEAST(p_created_at, now()));
+    -- Discord titles a thread on a message from the message: its author's opt-out holds too. The
+    -- bridged message names its author; one the bridge left out is named by the bridge, and was
+    -- written when the thread's id (the message's) says.
+    IF p_parent_message_id IS NOT NULL THEN
+        SELECT m.metadata #>> '{discord_user,id}', m.created_at INTO v_starter_author, v_starter_at
+          FROM public.messages m
+         WHERE m.id = p_parent_message_id;
+    ELSIF p_discord_thread_id IS NOT NULL AND p_starter_discord_user_id ~ '^[0-9]{1,20}$' THEN
+        v_starter_author := p_starter_discord_user_id;
+        v_starter_at := to_timestamp(((floor(p_discord_thread_id::numeric / 4194304) + 1420070400000) / 1000)::double precision);
+    END IF;
+    IF v_opted OR public.bridge_privacy_hides(v_server_id, 'discord', v_starter_author, v_starter_at) THEN
+        v_name := 'Thread';
+    END IF;
+
+    v_notice := jsonb_build_object('type', 'thread_created', 'actor_bot_id', p_bot_id,
+                                   'thread_name', v_name, 'bridge_source', 'discord');
+    -- The Discord member who started the thread names the notice (messageAuthor.ts discord_user).
+    -- An opted-out author is left off: the notice, the thread and its replies still arrive.
+    IF jsonb_typeof(p_discord_user) = 'object' AND p_discord_user->>'id' ~ '^[0-9]{1,20}$' AND NOT v_opted THEN
+        v_notice := v_notice || jsonb_build_object('discord_user', jsonb_strip_nulls(jsonb_build_object(
+            'id', p_discord_user->>'id',
+            'username', left(p_discord_user->>'username', 100),
+            'display_name', left(p_discord_user->>'display_name', 100),
+            'avatar_url', CASE WHEN p_discord_user->>'avatar_url' ~ '^https://' THEN left(p_discord_user->>'avatar_url', 2048) END)));
+    END IF;
+
+    IF p_parent_message_id IS NOT NULL THEN
+        SELECT m.id, m.channel_id, m.user_id, m.thread_id, m.is_system
+          INTO v_parent
+          FROM public.messages m
+         WHERE m.id = p_parent_message_id;
+        IF NOT FOUND OR v_parent.channel_id IS DISTINCT FROM p_channel_id OR v_parent.thread_id IS NOT NULL THEN
+            RAISE EXCEPTION 'Message not found in this channel' USING ERRCODE = 'P0002';
+        END IF;
+
+        -- One thread per message, as create_thread; an existing one is paired and returned.
+        PERFORM pg_advisory_xact_lock(hashtext('create_thread:' || p_parent_message_id::text));
+        SELECT t.id INTO v_thread_id FROM public.threads t WHERE t.parent_message_id = p_parent_message_id;
+
+        IF v_thread_id IS NULL THEN
+            INSERT INTO public.threads (channel_id, parent_message_id, name, created_by, auto_archive_duration)
+            VALUES (p_channel_id, p_parent_message_id, v_name, NULL, COALESCE(p_auto_archive_duration, 1440))
+            RETURNING id INTO v_thread_id;
+
+            INSERT INTO public.thread_members (thread_id, user_id)
+            SELECT v_thread_id, v_parent.user_id
+             WHERE v_parent.user_id IS NOT NULL
+               AND public.can_view_channel(v_parent.user_id, p_channel_id)
+            ON CONFLICT (thread_id, user_id) DO NOTHING;
+
+            UPDATE public.threads
+               SET member_count = (SELECT count(*) FROM public.thread_members WHERE thread_id = v_thread_id)
+             WHERE id = v_thread_id;
+
+            INSERT INTO public.messages (channel_id, content, is_system, metadata)
+            VALUES (p_channel_id,
+                    '[{"type": "text", "text": "started a thread"}]'::jsonb, true,
+                    v_notice || jsonb_build_object('thread_id', v_thread_id));
+        END IF;
+    ELSE
+        v_thread_id := gen_random_uuid();
+        INSERT INTO public.messages (channel_id, content, is_system, metadata)
+        VALUES (p_channel_id,
+                '[{"type": "text", "text": "started a thread"}]'::jsonb, true,
+                v_notice || jsonb_build_object('thread_id', v_thread_id, 'standalone', true))
+        RETURNING id INTO v_notice_id;
+
+        PERFORM set_config('harmony.forum_post_open', 'on', true);
+        INSERT INTO public.threads (id, channel_id, parent_message_id, name, created_by, auto_archive_duration, applied_tags)
+        VALUES (v_thread_id, p_channel_id, v_notice_id, v_name, NULL, COALESCE(p_auto_archive_duration, 1440), v_tags);
+        PERFORM set_config('harmony.forum_post_open', '', true);
+    END IF;
+
+    IF v_bridge_id IS NOT NULL THEN
+        INSERT INTO public.discord_bridge_threads (thread_id, bridge_id, discord_thread_id)
+        VALUES (v_thread_id, v_bridge_id, p_discord_thread_id)
+        ON CONFLICT (thread_id) DO NOTHING;
+    END IF;
+
+    RETURN v_thread_id;
+END;
+$$;
+COMMENT ON FUNCTION public.bot_create_thread(uuid, uuid, text, uuid, text, jsonb, timestamptz, text, uuid[], integer) IS
+    'Create a thread as a bot (bot gateway, service role); permissions are checked by the gateway.';
+
+REVOKE ALL ON FUNCTION public.bot_create_thread(uuid, uuid, text, uuid, text, jsonb, timestamptz, text, uuid[], integer) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.bot_create_thread(uuid, uuid, text, uuid, text, jsonb, timestamptz, text, uuid[], integer) TO service_role;
+
+-- Raises unless p_channel_id is a forum of a server hosted here that a bridge of p_bot_id pairs.
+CREATE OR REPLACE FUNCTION public.bridge_forum_checked(p_bot_id uuid, p_channel_id uuid)
+RETURNS void
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+    v_type smallint;
+    v_local boolean;
+BEGIN
+    SELECT c.type, s.is_local_server INTO v_type, v_local
+      FROM public.channels c JOIN public.servers s ON s.id = c.server_id
+     WHERE c.id = p_channel_id;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Channel not found' USING ERRCODE = 'P0002';
+    END IF;
+    IF v_type IS DISTINCT FROM 15 THEN
+        RAISE EXCEPTION 'Channel is not a forum' USING ERRCODE = '22023';
+    END IF;
+    IF NOT EXISTS (SELECT 1
+                     FROM public.discord_bridge_channels bc
+                     JOIN public.discord_bridges b ON b.id = bc.bridge_id
+                    WHERE bc.harmony_channel_id = p_channel_id AND b.bot_id = p_bot_id) THEN
+        RAISE EXCEPTION 'BRIDGE_CHANNEL_NOT_PAIRED' USING ERRCODE = '42501',
+            HINT = 'Only a bridge that pairs the forum changes its tags.';
+    END IF;
+    IF v_local IS NOT TRUE THEN
+        RAISE EXCEPTION 'FORUM_REMOTE' USING ERRCODE = '42501', HINT = 'A copy''s forum follows its host.';
+    END IF;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.bridge_forum_checked(uuid, uuid) FROM PUBLIC, anon, authenticated;
+
+-- p_tag_id NULL creates the tag (name required, position last); otherwise changes the fields p_tag
+-- holds: name, emoji (a unicode emoji or null; replaces a server emoji), moderated.
+CREATE OR REPLACE FUNCTION public.bot_save_forum_tag(p_bot_id uuid, p_channel_id uuid, p_tag_id uuid, p_tag jsonb)
+RETURNS public.forum_tags
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+    v_key text;
+    v_name text;
+    v_emoji text;
+    v_row public.forum_tags;
+BEGIN
+    IF p_tag IS NULL OR jsonb_typeof(p_tag) <> 'object' THEN
+        RAISE EXCEPTION 'p_tag must be an object' USING ERRCODE = '22023';
+    END IF;
+    FOR v_key IN SELECT jsonb_object_keys(p_tag) LOOP
+        IF v_key NOT IN ('name', 'emoji', 'moderated') THEN
+            RAISE EXCEPTION 'Unknown tag field %', v_key USING ERRCODE = '22023';
+        END IF;
+    END LOOP;
+    IF p_tag ? 'moderated' AND jsonb_typeof(p_tag -> 'moderated') <> 'boolean' THEN
+        RAISE EXCEPTION 'moderated must be a boolean' USING ERRCODE = '22023';
+    END IF;
+
+    PERFORM public.bridge_forum_checked(p_bot_id, p_channel_id);
+    PERFORM pg_advisory_xact_lock(hashtext('forum_tags:' || p_channel_id::text));
+
+    IF p_tag_id IS NULL AND NOT p_tag ? 'name' THEN
+        RAISE EXCEPTION 'FORUM_TAG_NAME' USING ERRCODE = '22023', HINT = 'A tag name is 1 to 20 characters.';
+    END IF;
+    IF p_tag ? 'name' THEN
+        v_name := CASE WHEN jsonb_typeof(p_tag -> 'name') = 'string'
+                       THEN public.sanitize_profile_string(p_tag ->> 'name', 20, false) END;
+        IF COALESCE(v_name, '') = '' THEN
+            RAISE EXCEPTION 'FORUM_TAG_NAME' USING ERRCODE = '22023', HINT = 'A tag name is 1 to 20 characters.';
+        END IF;
+        IF EXISTS (SELECT 1 FROM public.forum_tags ft
+                    WHERE ft.channel_id = p_channel_id AND lower(ft.name) = lower(v_name)
+                      AND ft.id IS DISTINCT FROM p_tag_id) THEN
+            RAISE EXCEPTION 'FORUM_TAG_DUPLICATE' USING ERRCODE = '22023', HINT = 'Two tags have the same name.';
+        END IF;
+    END IF;
+    IF p_tag ? 'emoji' THEN
+        IF jsonb_typeof(p_tag -> 'emoji') NOT IN ('string', 'null') THEN
+            RAISE EXCEPTION 'FORUM_TAG_EMOJI' USING ERRCODE = '22023', HINT = 'A tag emoji is a unicode emoji.';
+        END IF;
+        v_emoji := NULLIF(btrim(COALESCE(p_tag ->> 'emoji', '')), '');
+        IF v_emoji IS NOT NULL AND (char_length(v_emoji) > 64 OR v_emoji ~ '\s') THEN
+            RAISE EXCEPTION 'FORUM_TAG_EMOJI' USING ERRCODE = '22023', HINT = 'A tag emoji is a unicode emoji.';
+        END IF;
+    END IF;
+
+    IF p_tag_id IS NULL THEN
+        IF (SELECT count(*) FROM public.forum_tags ft WHERE ft.channel_id = p_channel_id) >= 20 THEN
+            RAISE EXCEPTION 'FORUM_TAGS_LIMIT' USING ERRCODE = '22023', HINT = 'A forum has at most 20 tags.';
+        END IF;
+        INSERT INTO public.forum_tags (channel_id, name, emoji, moderated, position)
+        VALUES (p_channel_id, v_name, v_emoji, COALESCE((p_tag ->> 'moderated')::boolean, false),
+                COALESCE((SELECT max(ft.position) + 1 FROM public.forum_tags ft WHERE ft.channel_id = p_channel_id), 0))
+        RETURNING * INTO v_row;
+    ELSE
+        UPDATE public.forum_tags
+           SET name = CASE WHEN p_tag ? 'name' THEN v_name ELSE name END,
+               emoji = CASE WHEN p_tag ? 'emoji' THEN v_emoji ELSE emoji END,
+               emoji_id = CASE WHEN p_tag ? 'emoji' THEN NULL ELSE emoji_id END,
+               moderated = CASE WHEN p_tag ? 'moderated' THEN (p_tag ->> 'moderated')::boolean ELSE moderated END
+         WHERE id = p_tag_id AND channel_id = p_channel_id
+        RETURNING * INTO v_row;
+        IF NOT FOUND THEN
+            RAISE EXCEPTION 'Tag not found' USING ERRCODE = 'P0002';
+        END IF;
+    END IF;
+
+    PERFORM public.forum_changed(p_channel_id);
+    RETURN v_row;
+END;
+$$;
+
+COMMENT ON FUNCTION public.bot_save_forum_tag(uuid, uuid, uuid, jsonb) IS
+    'Create or change a forum tag as a Discord bridge pairing the forum (bot gateway, service role).';
+REVOKE ALL ON FUNCTION public.bot_save_forum_tag(uuid, uuid, uuid, jsonb) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.bot_save_forum_tag(uuid, uuid, uuid, jsonb) TO service_role;
+
+-- True when the tag was there; posts carrying it lose it (forum_tag_deleted).
+CREATE OR REPLACE FUNCTION public.bot_delete_forum_tag(p_bot_id uuid, p_channel_id uuid, p_tag_id uuid)
+RETURNS boolean
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+BEGIN
+    PERFORM public.bridge_forum_checked(p_bot_id, p_channel_id);
+    PERFORM pg_advisory_xact_lock(hashtext('forum_tags:' || p_channel_id::text));
+    DELETE FROM public.forum_tags WHERE id = p_tag_id AND channel_id = p_channel_id;
+    IF NOT FOUND THEN
+        RETURN false;
+    END IF;
+    PERFORM public.forum_changed(p_channel_id);
+    RETURN true;
+END;
+$$;
+
+COMMENT ON FUNCTION public.bot_delete_forum_tag(uuid, uuid, uuid) IS
+    'Delete a forum tag as a Discord bridge pairing the forum (bot gateway, service role).';
+REVOKE ALL ON FUNCTION public.bot_delete_forum_tag(uuid, uuid, uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.bot_delete_forum_tag(uuid, uuid, uuid) TO service_role;
+
+CREATE OR REPLACE FUNCTION public.bot_update_forum_settings(p_bot_id uuid, p_channel_id uuid, p_settings jsonb)
+RETURNS void
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+    v_key text;
+    v_emoji text;
+BEGIN
+    IF p_settings IS NULL OR jsonb_typeof(p_settings) <> 'object' THEN
+        RAISE EXCEPTION 'FORUM_SETTING_INVALID' USING ERRCODE = '22023', HINT = 'Settings are an object.';
+    END IF;
+    FOR v_key IN SELECT jsonb_object_keys(p_settings) LOOP
+        IF NOT (
+            (v_key = 'require_tag' AND jsonb_typeof(p_settings -> v_key) = 'boolean')
+            OR (v_key = 'default_sort' AND p_settings ->> v_key IN ('activity', 'creation'))
+            OR (v_key = 'default_layout' AND p_settings ->> v_key IN ('list', 'gallery'))
+            OR (v_key = 'default_reaction_emoji' AND jsonb_typeof(p_settings -> v_key) IN ('string', 'null'))) THEN
+            RAISE EXCEPTION 'FORUM_SETTING_INVALID' USING ERRCODE = '22023',
+                HINT = format('%s is not a forum setting or not a value it takes.', v_key);
+        END IF;
+    END LOOP;
+    IF p_settings ? 'default_reaction_emoji' THEN
+        v_emoji := NULLIF(btrim(COALESCE(p_settings ->> 'default_reaction_emoji', '')), '');
+        IF v_emoji IS NOT NULL AND (char_length(v_emoji) > 64 OR v_emoji ~ '\s') THEN
+            RAISE EXCEPTION 'FORUM_SETTING_INVALID' USING ERRCODE = '22023',
+                HINT = 'default_reaction_emoji is not a unicode emoji.';
+        END IF;
+    END IF;
+
+    PERFORM public.bridge_forum_checked(p_bot_id, p_channel_id);
+
+    UPDATE public.forum_settings
+       SET require_tag = CASE WHEN p_settings ? 'require_tag' THEN (p_settings ->> 'require_tag')::boolean ELSE require_tag END,
+           default_sort = COALESCE(p_settings ->> 'default_sort', default_sort),
+           default_layout = COALESCE(p_settings ->> 'default_layout', default_layout),
+           default_reaction_emoji = CASE WHEN p_settings ? 'default_reaction_emoji' THEN v_emoji ELSE default_reaction_emoji END,
+           default_reaction_emoji_id = CASE WHEN p_settings ? 'default_reaction_emoji' THEN NULL ELSE default_reaction_emoji_id END
+     WHERE channel_id = p_channel_id;
+    PERFORM public.forum_changed(p_channel_id);
+END;
+$$;
+
+COMMENT ON FUNCTION public.bot_update_forum_settings(uuid, uuid, jsonb) IS
+    'Set a forum''s settings as a Discord bridge pairing the forum (bot gateway, service role).';
+REVOKE ALL ON FUNCTION public.bot_update_forum_settings(uuid, uuid, jsonb) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.bot_update_forum_settings(uuid, uuid, jsonb) TO service_role;
+
+-- As 20261123300004_bridge_thread_titles.sql, with applied_tags, pinned, auto_archive_duration and
+-- last_active_at.
+CREATE OR REPLACE FUNCTION public.bridge_import_thread(p_bot_id uuid, p_import_id uuid, p_thread jsonb)
+RETURNS uuid
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+    v_job public.discord_bridge_imports;
+    v_did text := p_thread ->> 'discord_thread_id';
+    v_name text := left(btrim(COALESCE(p_thread ->> 'name', '')), 100);
+    v_created timestamptz;
+    v_starter text := NULLIF(p_thread ->> 'starter_discord_message_id', '');
+    v_user jsonb := p_thread -> 'discord_user';
+    v_archived boolean := COALESCE((p_thread ->> 'archived')::boolean, false);
+    v_locked boolean := COALESCE((p_thread ->> 'locked')::boolean, false);
+    v_pinned boolean := COALESCE((p_thread ->> 'pinned')::boolean, false);
+    v_duration integer := 1440;
+    v_active timestamptz;
+    v_tags uuid[] := '{}';
+    v_parent uuid;
+    v_thread_id uuid;
+    v_notice_id uuid;
+    v_notice jsonb;
+    v_opted boolean;
+    v_server uuid;
+    v_starter_author text;
+    v_starter_at timestamptz;
+BEGIN
+    v_job := public.bridge_import_guard(p_bot_id, p_import_id);
+    IF v_job.state <> 'running' THEN
+        RETURN NULL;
+    END IF;
+    IF p_thread IS NULL OR jsonb_typeof(p_thread) <> 'object' OR v_did IS NULL OR v_did !~ '^[0-9]{1,20}$'
+       OR (p_thread ->> 'created_at') IS NULL THEN
+        RAISE EXCEPTION 'invalid_thread' USING ERRCODE = '22023', DETAIL = COALESCE(v_did, '');
+    END IF;
+    IF v_name = '' THEN
+        RAISE EXCEPTION 'Thread name must be 1 to 100 characters' USING ERRCODE = '22023';
+    END IF;
+    IF p_thread ? 'applied_tags' THEN
+        IF jsonb_typeof(p_thread -> 'applied_tags') <> 'array'
+           OR jsonb_array_length(p_thread -> 'applied_tags') > 5
+           OR EXISTS (SELECT 1 FROM jsonb_array_elements(p_thread -> 'applied_tags') e
+                       WHERE jsonb_typeof(e) <> 'string'
+                          OR (e #>> '{}') !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$') THEN
+            RAISE EXCEPTION 'invalid_thread' USING ERRCODE = '22023', DETAIL = v_did;
+        END IF;
+        SELECT COALESCE(array_agg(a.id ORDER BY a.first), '{}') INTO v_tags
+          FROM (SELECT x.id::uuid AS id, min(x.ord) AS first
+                  FROM jsonb_array_elements_text(p_thread -> 'applied_tags') WITH ORDINALITY AS x(id, ord)
+                 GROUP BY x.id::uuid) a;
+    END IF;
+    IF p_thread ? 'auto_archive_duration' THEN
+        IF jsonb_typeof(p_thread -> 'auto_archive_duration') <> 'number'
+           OR (p_thread ->> 'auto_archive_duration') <> ALL (ARRAY['60', '1440', '4320', '10080']) THEN
+            RAISE EXCEPTION 'invalid_thread' USING ERRCODE = '22023', DETAIL = v_did;
+        END IF;
+        v_duration := (p_thread ->> 'auto_archive_duration')::integer;
+    END IF;
+    v_created := LEAST((p_thread ->> 'created_at')::timestamptz, now());
+    -- An open thread idles from its last activity on Discord (last message or reopen), not from its
+    -- newest imported message: auto_archive_threads() and the client's expiry check read
+    -- last_message_at, which thread_message_handler leaves as set during an import.
+    IF NOT v_archived AND jsonb_typeof(p_thread -> 'last_active_at') = 'string' THEN
+        v_active := GREATEST(v_created, LEAST((p_thread ->> 'last_active_at')::timestamptz, now()));
+    END IF;
+
+    PERFORM set_config('harmony.history_import', 'true', true);
+
+    PERFORM pg_advisory_xact_lock(hashtext('bridge_thread:' || v_job.bridge_id::text || ':' || v_did));
+    SELECT bt.thread_id INTO v_thread_id
+      FROM public.discord_bridge_threads bt
+     WHERE bt.bridge_id = v_job.bridge_id AND bt.discord_thread_id = v_did;
+    IF v_thread_id IS NOT NULL THEN
+        RETURN v_thread_id;
+    END IF;
+
+    -- A person deleted the Harmony thread: it stays deleted.
+    IF EXISTS (SELECT 1 FROM public.discord_bridge_deleted_threads d
+                WHERE d.bridge_id = v_job.bridge_id AND d.discord_thread_id = v_did) THEN
+        RAISE EXCEPTION 'thread_deleted' USING ERRCODE = '55000', DETAIL = v_did;
+    END IF;
+
+    IF v_starter IS NOT NULL THEN
+        SELECT m.id, m.metadata #>> '{discord_user,id}', m.created_at INTO v_parent, v_starter_author, v_starter_at
+          FROM public.messages m
+         WHERE m.channel_id = v_job.harmony_channel_id
+           AND m.metadata ? 'discord_message_id'
+           AND m.metadata ->> 'discord_message_id' = v_starter
+           AND m.is_deleted IS NOT TRUE
+           AND m.thread_id IS NULL;
+        -- A starter the import left out is named by the bridge; the message id says when it was written.
+        IF v_parent IS NULL AND v_starter ~ '^[0-9]{1,20}$'
+           AND (p_thread ->> 'starter_discord_user_id') ~ '^[0-9]{1,20}$' THEN
+            v_starter_author := p_thread ->> 'starter_discord_user_id';
+            v_starter_at := to_timestamp(((floor(v_starter::numeric / 4194304) + 1420070400000) / 1000)::double precision);
+        END IF;
+    END IF;
+
+    -- The title is the author's text: the thread of an opted-out author, or one started before its
+    -- author's last opt-in, is imported under a plain name. Discord titles a thread on a message
+    -- from the message, so the same holds for the message's author.
+    SELECT b.server_id INTO v_server FROM public.discord_bridges b WHERE b.id = v_job.bridge_id;
+    v_opted := jsonb_typeof(v_user) = 'object'
+               AND public.bridge_privacy_hides(v_server, 'discord', v_user ->> 'id', v_created);
+    IF v_opted OR public.bridge_privacy_hides(v_server, 'discord', v_starter_author, v_starter_at) THEN
+        v_name := 'Thread';
+    END IF;
+
+    v_notice := jsonb_build_object('type', 'thread_created', 'actor_bot_id', p_bot_id, 'thread_name', v_name,
+                                   'bridge_source', 'discord', 'history_import', true, 'created_via', 'history_import');
+    IF jsonb_typeof(v_user) = 'object' AND v_user ->> 'id' ~ '^[0-9]{1,20}$' AND NOT v_opted THEN
+        v_notice := v_notice || jsonb_build_object('discord_user', jsonb_strip_nulls(jsonb_build_object(
+            'id', v_user ->> 'id',
+            'username', left(v_user ->> 'username', 100),
+            'display_name', left(v_user ->> 'display_name', 100),
+            'avatar_url', CASE WHEN v_user ->> 'avatar_url' ~ '^https://' THEN left(v_user ->> 'avatar_url', 2048) END)));
+    END IF;
+
+    IF v_parent IS NOT NULL THEN
+        -- One thread per message; an existing one is paired and returned.
+        PERFORM pg_advisory_xact_lock(hashtext('create_thread:' || v_parent::text));
+        SELECT t.id INTO v_thread_id FROM public.threads t WHERE t.parent_message_id = v_parent;
+
+        IF v_thread_id IS NULL THEN
+            INSERT INTO public.threads (channel_id, parent_message_id, name, created_by, auto_archive_duration,
+                                        created_at, updated_at, archived, archived_at, locked, applied_tags,
+                                        last_message_at)
+            VALUES (v_job.harmony_channel_id, v_parent, v_name, NULL, v_duration, v_created, v_created,
+                    v_archived, CASE WHEN v_archived THEN v_created END, v_locked, v_tags, v_active)
+            RETURNING id INTO v_thread_id;
+
+            -- A system row has no author (messages_system_authorless); the bot is in metadata.
+            INSERT INTO public.messages (created_at, channel_id, content, is_system, metadata)
+            VALUES (v_created, v_job.harmony_channel_id,
+                    '[{"type": "text", "text": "started a thread"}]'::jsonb, true,
+                    v_notice || jsonb_build_object('thread_id', v_thread_id));
+        END IF;
+    ELSE
+        v_thread_id := gen_random_uuid();
+        INSERT INTO public.messages (created_at, channel_id, content, is_system, metadata)
+        VALUES (v_created, v_job.harmony_channel_id,
+                '[{"type": "text", "text": "started a thread"}]'::jsonb, true,
+                v_notice || jsonb_build_object('thread_id', v_thread_id, 'standalone', true))
+        RETURNING id INTO v_notice_id;
+
+        INSERT INTO public.threads (id, channel_id, parent_message_id, name, created_by, auto_archive_duration,
+                                    created_at, updated_at, archived, archived_at, locked, applied_tags,
+                                    last_message_at)
+        VALUES (v_thread_id, v_job.harmony_channel_id, v_notice_id, v_name, NULL, v_duration, v_created, v_created,
+                v_archived, CASE WHEN v_archived THEN v_created END, v_locked, v_tags, v_active);
+    END IF;
+
+    -- A forum pins one post: Discord's pinned post takes the pin (a_threads_forum_rules leaves a
+    -- thread outside a forum unpinned).
+    IF v_pinned THEN
+        UPDATE public.threads SET pinned = false
+         WHERE channel_id = v_job.harmony_channel_id AND pinned AND id <> v_thread_id;
+        UPDATE public.threads SET pinned = true WHERE id = v_thread_id;
+    END IF;
+
+    INSERT INTO public.discord_bridge_threads (thread_id, bridge_id, discord_thread_id)
+    VALUES (v_thread_id, v_job.bridge_id, v_did)
+    ON CONFLICT (thread_id) DO NOTHING;
+
+    RETURN v_thread_id;
+END;
+$$;
+
+COMMIT;

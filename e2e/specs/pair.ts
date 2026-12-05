@@ -30,6 +30,11 @@ export function pairUp(): boolean {
   return fs.existsSync(PAIR_ENV)
 }
 
+/** The pair's backends run their instances' federation jobs (pair.sh up with E2E_PAIR_JOBS=1). */
+export function pairJobs(): boolean {
+  return pairUp() && parse(fs.readFileSync(PAIR_ENV)).E2E_PAIR_JOBS === '1'
+}
+
 let cached: { a: Instance; b: Instance } | null = null
 
 export function pairInstances(): { a: Instance; b: Instance } {

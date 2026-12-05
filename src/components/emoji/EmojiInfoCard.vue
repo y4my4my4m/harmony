@@ -28,7 +28,7 @@
           <template v-for="(user, index) in shownReactors" :key="user.key">
             <template v-if="index > 0">{{ t('emojiInfo.nameSeparator') }}</template>
             <DisplayName v-if="user.kind === 'user' && user.id" :user-id="user.id" :fallback="user.displayName" />
-            <template v-else>{{ user.displayName }}</template>
+            <DisplayName v-else :fallback="user.displayName" />
           </template>
         </template>
         <template #count>{{ otherReactors }}</template>

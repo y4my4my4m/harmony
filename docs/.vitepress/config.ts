@@ -25,6 +25,7 @@ const sidebar: DefaultTheme.Sidebar = {
       text: 'Guides',
       items: [
         { text: 'Messages and threads', link: '/use/messages' },
+        { text: 'Forums', link: '/use/forums' },
         { text: 'Stickers', link: '/use/stickers' },
         { text: 'Drive', link: '/use/drive' },
         { text: 'Voice and video', link: '/use/voice-video' },
@@ -53,6 +54,7 @@ const sidebar: DefaultTheme.Sidebar = {
       text: 'Guides',
       items: [
         { text: 'Roles and permissions', link: '/run/roles-permissions' },
+        { text: 'Forum channels', link: '/run/forums' },
         { text: 'Moderation', link: '/run/moderation' },
         { text: 'Server stickers', link: '/run/stickers' },
         { text: 'Webhooks', link: '/run/webhooks' },

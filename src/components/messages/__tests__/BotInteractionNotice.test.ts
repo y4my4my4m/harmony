@@ -1,7 +1,7 @@
 /**
- * The invoker's lines at the end of a channel or thread list: thinking, a private reply with
- * Dismiss, did not respond, offline, can't post. A public reply arriving in the list removes
- * the line; opening the list re-reads its rows.
+ * One slash command line of the invoker: thinking, a private reply with Dismiss, did not
+ * respond, offline, can't post. Its place among the messages is MessageDisplay's
+ * (MessageDisplay.interactionHeader.test.ts).
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -19,34 +19,31 @@ vi.mock('@/composables/useInstanceMediaHidden', async () => {
   return { useServerMediaHidden: () => computed(() => false) }
 })
 vi.mock('@/services/UserEventChannel', () => ({ userEventChannel: { on: () => () => {} } }))
-const getMine = vi.hoisted(() => vi.fn(async () => null))
-vi.mock('@/services/botCommandService', () => ({ getMyBotInteractions: getMine }))
+vi.mock('@/services/botCommandService', () => ({ getMyBotInteractions: vi.fn(async () => null) }))
 
 import BotInteractionNotice from '../BotInteractionNotice.vue'
 import { useBotInteractionsStore } from '@/stores/useBotInteractions'
-import type { Message } from '@/types'
 
 const CHANNEL = '11111111-1111-4111-8111-111111111111'
-const THREAD = '22222222-2222-4222-8222-222222222222'
 const ID = 'a0000000-0000-4000-8000-000000000001'
 const bot = { id: 'b0000000-0000-4000-8000-000000000001', username: 'weatherbot', display_name: 'Weatherbot', avatar_url: null }
 
 let wrapper: VueWrapper | null = null
 
-async function render(threadId: string | null = null, messages: Message[] = []) {
+async function render(id = ID) {
   wrapper = mount(BotInteractionNotice, {
-    props: { channelId: CHANNEL, threadId, messages },
+    props: { row: useBotInteractionsStore().rows[id] },
     global: { stubs: { Avatar: true, Icon: true, UnifiedMessageContent: { props: ['content'], template: '<div class="umc">{{ content[0].text }}</div>' } } },
   })
   await flushPromises()
   return wrapper
 }
 
-const invoke = (threadId: string | null = null) => useBotInteractionsStore().addInvoked({
+const invoke = () => useBotInteractionsStore().addInvoked({
   result: { id: ID, respond_in_ms: 5000, expires_in_ms: 900000 },
   bot,
   channelId: CHANNEL,
-  threadId,
+  threadId: null,
   commandName: 'weather',
 })
 
@@ -54,7 +51,6 @@ const notice = () => wrapper!.find('[data-testid="bot-interaction-notice"]')
 
 beforeEach(() => {
   setActivePinia(createPinia())
-  getMine.mockClear()
   vi.useFakeTimers()
 })
 
@@ -77,7 +73,7 @@ describe('BotInteractionNotice', () => {
     expect(notice().attributes('data-status')).toBe('timed_out')
     expect(notice().text()).toContain('Weatherbot did not respond.')
     await wrapper!.get('[data-testid="bot-interaction-dismiss"]').trigger('click')
-    expect(notice().exists()).toBe(false)
+    expect(useBotInteractionsStore().rows[ID]).toBeUndefined()
   })
 
   it('shows a private reply, marked as visible to the invoker only', async () => {
@@ -98,36 +94,13 @@ describe('BotInteractionNotice', () => {
     const store = useBotInteractionsStore()
     store.addLocalFailure({ bot, channelId: CHANNEL, threadId: null, commandName: 'weather', error: 'offline' })
     store.addLocalFailure({ bot, channelId: CHANNEL, threadId: null, commandName: 'weather', error: 'bot_cannot_post' })
-    await render()
-    const lines = wrapper!.findAll('[data-testid="bot-interaction-notice"]')
-    expect(lines.map((l) => l.attributes('data-status'))).toEqual(['offline', 'failed'])
-    expect(lines[0].text()).toContain('Weatherbot is offline.')
-    expect(lines[1].text()).toContain("Weatherbot can't post in this channel.")
-  })
-
-  it('keeps to its channel or thread', async () => {
-    invoke(THREAD)
-    await render(null)
-    expect(notice().exists()).toBe(false)
-    await wrapper!.setProps({ threadId: THREAD })
-    expect(notice().exists()).toBe(true)
-  })
-
-  it('a public reply in the list removes the line', async () => {
-    invoke()
-    await render()
-    expect(notice().exists()).toBe(true)
-    const reply = {
-      id: 'm1', created_at: new Date(), channel_id: CHANNEL, bot_id: bot.id, content: [],
-      metadata: { interaction: { id: ID, name: 'weather', user_id: 'u1' } },
-    } as unknown as Message
-    await wrapper!.setProps({ messages: [reply] })
-    expect(notice().exists()).toBe(false)
-  })
-
-  it('re-reads the rows of the list it opens', async () => {
-    invoke(THREAD)
-    await render(THREAD)
-    expect(getMine).toHaveBeenCalledWith([ID])
+    const [offline, cannotPost] = store.rowsFor(CHANNEL, null)
+    await render(offline.id)
+    expect(notice().attributes('data-status')).toBe('offline')
+    expect(notice().text()).toContain('Weatherbot is offline.')
+    wrapper!.unmount()
+    await render(cannotPost.id)
+    expect(notice().attributes('data-status')).toBe('failed')
+    expect(notice().text()).toContain("Weatherbot can't post in this channel.")
   })
 })

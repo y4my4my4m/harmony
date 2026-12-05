@@ -22,6 +22,7 @@
           alt=""
           :size="avatarSize"
           :status="userPresenceStatus"
+          :is-mobile="isOnPhone(user.id).value"
           :interactive="isInteractive"
         />
         <div v-if="hasStatusBadge" class="status-badge">
@@ -44,11 +45,11 @@
             @click.stop="handleClick"
           >
             <DisplayName v-if="user.id" :userId="user.id" :fallback="displayName" :truncate="true" />
-            <template v-else>{{ displayName }}</template>
+            <DisplayName v-else :fallback="displayName" />
           </button>
           <template v-else>
             <DisplayName v-if="user.id" :userId="user.id" :fallback="displayName" :truncate="true" />
-            <template v-else>{{ displayName }}</template>
+            <DisplayName v-else :fallback="displayName" />
           </template>
           <Icon v-if="isVerified" name="verified" class="verified-badge" />
           <SupporterBadge v-if="user.id" :user-id="user.id" />
@@ -273,7 +274,7 @@ const emit = defineEmits<{
 const router = useRouter()
 const authStore = useAuthStore()
 const activityPubStore = useActivityPubStore()
-const { getPresenceAwareStatus } = useUserData()
+const { getPresenceAwareStatus, isOnPhone } = useUserData()
 const { toggleFollow, getLoadingState } = usePostInteractions()
 
 // ===== STATE =====

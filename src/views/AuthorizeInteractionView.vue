@@ -23,7 +23,7 @@
           <div class="authorize-identity">
             <Avatar :src="state.user.avatar_url" size="lg" alt="" aria-hidden="true" />
             <div class="authorize-names">
-              <span class="authorize-display-name">{{ plainDisplayName }}</span>
+              <span class="authorize-display-name"><DisplayName :user-id="state.user.id" :fallback="plainDisplayName" /></span>
               <span class="authorize-handle" data-testid="authorize-handle">{{ fullHandle }}</span>
             </div>
           </div>
@@ -56,7 +56,7 @@
           <div class="authorize-identity">
             <Avatar :src="state.post.author?.avatar_url" size="md" alt="" aria-hidden="true" />
             <div class="authorize-names">
-              <span class="authorize-display-name">{{ state.post.author?.display_name || state.post.author?.username }}</span>
+              <span class="authorize-display-name"><DisplayName :user-id="state.post.author?.id" :fallback="state.post.author?.display_name || state.post.author?.username" /></span>
               <span class="authorize-handle">{{ postAuthorHandle }}</span>
             </div>
           </div>
@@ -84,6 +84,7 @@ import { useToast } from 'vue-toastification'
 import { moderationRejectionFromError } from '@/services/AutoModService'
 import Icon from '@/components/common/Icon.vue'
 import Avatar from '@/components/common/Avatar.vue'
+import DisplayName from '@/components/DisplayName.vue'
 import { activityPubService } from '@/services/activityPubService'
 import { postResolverService } from '@/services/PostResolverService'
 import { runtimeConfig } from '@/services/runtimeConfig'

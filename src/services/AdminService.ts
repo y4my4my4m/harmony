@@ -23,8 +23,11 @@ export interface InstanceStats {
   refreshingElsewhere: boolean;
   /** Snapshot columns holding a planner estimate, e.g. 'posts_total'. */
   approximate: string[];
-  /** federated: is_local false or null. */
-  users: { total: number; local: number; federated: number; suspended: number; new24h: number };
+  /**
+   * federated: is_local false or null. new24h counts every profile created in the last 24 h,
+   * localNew24h local ones only; null from a server without users_local_new_24h.
+   */
+  users: { total: number; local: number; federated: number; suspended: number; new24h: number; localNew24h: number | null };
   servers: { total: number; active30d: number };
   posts: { total: number; last24h: number };
   instances: { total: number; blocked: number; trusted: number; active7d: number; new24h: number };
@@ -67,6 +70,7 @@ export function mapInstanceStats(row: Record<string, unknown>, responseMs: numbe
       federated: n('users_federated'),
       suspended: n('users_suspended'),
       new24h: n('users_new_24h'),
+      localNew24h: 'users_local_new_24h' in row ? n('users_local_new_24h') : null,
     },
     servers: { total: n('servers_total'), active30d: n('servers_active_30d') },
     posts: { total: n('posts_total'), last24h: n('posts_24h') },
@@ -201,12 +205,17 @@ export type CohortPeriod = 'month' | 'week';
 
 /**
  * One row of get_signup_cohorts: a signup period (UTC month or ISO week, 'YYYY-MM-DD') and
- * account counts. Each *_eligible is the number of accounts whose window has ended, the
- * denominator of the count that follows it.
+ * account counts. signups and suspended count every account of the cohort; every other count
+ * leaves suspended accounts out. Each *_eligible is the number of those accounts whose window has
+ * ended, the denominator of the count that follows it.
  */
 export interface SignupCohort {
   cohort_start: string;
   signups: number;
+  /** Accounts suspended now; 0 from a server before 20261204100002, whose counts include them. */
+  suspended: number;
+  /** signups - suspended: the denominator of the current-state counts. Derived, not returned. */
+  not_suspended: number;
   joined_server: number;
   joined_other_server: number;
   day1_eligible: number;
@@ -418,7 +427,10 @@ class AdminService {
       p_period: period
     });
     if (error) throw error;
-    return (data ?? []) as SignupCohort[];
+    return ((data ?? []) as Omit<SignupCohort, 'not_suspended'>[]).map((row) => {
+      const suspended = row.suspended ?? 0;
+      return { ...row, suspended, not_suspended: Math.max(0, row.signups - suspended) };
+    });
   }
 
   async getRecentActivity(limit: number = 20): Promise<AdminActivity[]> {

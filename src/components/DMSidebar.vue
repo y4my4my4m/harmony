@@ -81,6 +81,7 @@
             :src="getUserAvatarUrl(user.id).value"
             size="sm"
             :status="getUserStatus(user.id)"
+            :is-mobile="isOnPhone(user.id).value"
             class="user-avatar"
           />
           <div class="user-info">
@@ -187,6 +188,7 @@
                 :src="getConversationAvatarUrl(entry.conversation)"
                 size="sm"
                 :status="getConversationUserStatus(entry.conversation)"
+                :is-mobile="!!entry.conversation.other_user?.id && isOnPhone(entry.conversation.other_user.id).value"
                 class="conversation-avatar"
               />
               
@@ -201,7 +203,7 @@
                       <!-- Direct Chat Name -->
                       <template v-else>
                         <DisplayName v-if="entry.conversation.other_user?.id" :user-id="entry.conversation.other_user.id" :truncate="true" />
-                        <template v-else>{{ getConversationDisplayName(entry.conversation) }}</template>
+                        <DisplayName v-else :fallback="getConversationDisplayName(entry.conversation)" />
                       </template>
                     </span>
                     <span class="sr-only">{{ conversationStateText(entry.conversation) }}</span>
@@ -335,7 +337,8 @@ const {
   getCurrentUser,
   // eslint-disable-next-line unused-imports/no-unused-vars
   subscribeToDMPresence,
-  getPresenceAwareStatus
+  getPresenceAwareStatus,
+  isOnPhone
 } = useUserData()
 
 // State

@@ -1,0 +1,1568 @@
+-- Forum channels, as Discord's (GUILD_FORUM).
+--
+-- channels.type 15 is a forum. Its posts are threads: a title, up to 5 tags of the forum and a
+-- first message, the starter. A post's parent is the channel's 'started a thread' notice, as a
+-- standalone thread's (20261010300001), so a copy on an instance without forums shows a text
+-- channel whose notices open the posts as threads. The forum's guidelines are its description.
+--
+-- forum_settings
+--   One row per forum: default_sort ('activity': latest message first, 'creation': newest post
+--   first), default_layout ('list', 'gallery'), require_tag, and the default reaction drawn on
+--   each post, a unicode emoji or a custom emoji of the server.
+--
+-- forum_tags
+--   Up to 20 per forum: name of 1 to 20 characters, a unicode or server emoji, position, and
+--   moderated (only MANAGE_THREADS applies or removes it). Ids are kept on copies, so a post's
+--   threads.applied_tags names the same tags on every instance.
+--
+-- threads
+--   applied_tags uuid[]: up to 5 tags of the thread's forum, in order, no repeats; unknown ids
+--   are dropped, so a post that arrives before its forum's tags keeps the ones known.
+--   pinned: at most one post per forum.
+--
+-- Permission bit 32, MANAGE_THREADS, appended to permission_bit_names(). It locks, pins, closes
+-- and deletes others' threads, edits locked ones and applies moderated tags, in every channel,
+-- as Discord's. Thread moderation required MANAGE_CHANNELS before: every role, and every
+-- override allow and deny, holding MANAGE_CHANNELS gains MANAGE_THREADS once, when this
+-- migration first names the bit.
+--
+-- Sending (channel_send_permission): a top-level message needs SEND_MESSAGES, and a client sends
+-- none in a forum (refuse_forum_top_level_message); a thread reply
+-- SEND_MESSAGES_IN_THREADS; the starter of the caller's own new forum post SEND_MESSAGES; any
+-- message in a locked thread MANAGE_THREADS. messages_insert_member and AutoMod's mirror of it
+-- (automod_check_message) use it.
+--
+-- create_forum_post(channel, title, tags, message)
+--   SECURITY INVOKER. forum_post_open (definer) checks the forum, SEND_MESSAGES, timeout and the
+--   tags, and inserts the notice and the thread; the starter is then inserted as the caller, so
+--   RLS, AutoMod, slowmode, rules acceptance and channel encryption apply to it as to any
+--   message. One transaction: a refused starter leaves no post. Returns {thread_id, message}.
+-- set_forum_post_tags(thread, tags), set_forum_post_pinned(thread, pinned)
+-- list_forum_posts(channel, sort, tags, query, archived, limit, before_at, before_id)
+--   SECURITY INVOKER; RLS of threads, messages and reactions applies. Pinned post first on the
+--   first page of open posts. A tag filter matches posts with any of the tags.
+-- save_forum_tags(channel, tags jsonb), update_forum_settings(...)
+--   Manage Channels in the forum of a server hosted here. Queue a channel update for copies and
+--   broadcast forum:update on server-structure.
+--
+-- Converges by state.
+
+BEGIN;
+
+SET LOCAL lock_timeout = '3s';
+
+-- ---------------------------------------------------------------------------
+-- Permission bit 32: MANAGE_THREADS
+-- ---------------------------------------------------------------------------
+
+-- Runs before permission_bit_names() names the bit, so exactly once per instance.
+DO $$
+BEGIN
+    IF 'MANAGE_THREADS' = ANY (public.permission_bit_names()) THEN
+        RETURN;
+    END IF;
+    UPDATE public.server_roles r
+       SET permissions = r.permissions | (1::bigint << 32)
+      FROM public.servers s
+     WHERE s.id = r.server_id
+       AND s.is_local_server IS NOT FALSE
+       AND (COALESCE(r.permissions, 0) & 4) <> 0
+       AND (r.permissions & (1::bigint << 32)) = 0;
+    UPDATE public.channel_permission_overrides o
+       SET allow_permissions = CASE WHEN (COALESCE(o.allow_permissions, 0) & 4) <> 0
+                                    THEN o.allow_permissions | (1::bigint << 32)
+                                    ELSE o.allow_permissions END,
+           deny_permissions = CASE WHEN (COALESCE(o.deny_permissions, 0) & 4) <> 0
+                                   THEN o.deny_permissions | (1::bigint << 32)
+                                   ELSE o.deny_permissions END
+     WHERE (COALESCE(o.allow_permissions, 0) & 4) <> 0
+        OR (COALESCE(o.deny_permissions, 0) & 4) <> 0;
+END;
+$$;
+
+-- Bit order of server_roles.permissions and channel_permission_overrides allow/deny. Index 1
+-- is bit 0.
+CREATE OR REPLACE FUNCTION public.permission_bit_names()
+RETURNS text[]
+LANGUAGE sql IMMUTABLE
+SET search_path = public, pg_temp
+AS $$
+    SELECT ARRAY[
+        'ADMINISTRATOR','VIEW_CHANNEL','MANAGE_CHANNELS','MANAGE_ROLES',
+        'MANAGE_EMOJIS','VIEW_AUDIT_LOG','MANAGE_WEBHOOKS','MANAGE_SERVER',
+        'CREATE_INVITE','KICK_MEMBERS','BAN_MEMBERS','TIMEOUT_MEMBERS',
+        'SEND_MESSAGES','SEND_MESSAGES_IN_THREADS','CREATE_PUBLIC_THREADS','CREATE_PRIVATE_THREADS',
+        'EMBED_LINKS','ATTACH_FILES','ADD_REACTIONS','USE_EXTERNAL_EMOJIS',
+        'MENTION_EVERYONE','MANAGE_MESSAGES','READ_MESSAGE_HISTORY','PIN_MESSAGES',
+        'CONNECT','SPEAK','STREAM','MUTE_MEMBERS','DEAFEN_MEMBERS','MOVE_MEMBERS',
+        'USE_SOUNDBOARD','USE_EXTERNAL_SOUNDS','MANAGE_THREADS']
+$$;
+
+-- ---------------------------------------------------------------------------
+-- Tables
+-- ---------------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS public.forum_settings (
+    channel_id uuid PRIMARY KEY REFERENCES public.channels(id) ON DELETE CASCADE,
+    default_sort text NOT NULL DEFAULT 'activity',
+    default_layout text NOT NULL DEFAULT 'list',
+    require_tag boolean NOT NULL DEFAULT false,
+    default_reaction_emoji text,
+    default_reaction_emoji_id uuid REFERENCES public.emojis(id) ON DELETE SET NULL,
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    CONSTRAINT forum_settings_sort_check CHECK (default_sort IN ('activity', 'creation')),
+    CONSTRAINT forum_settings_layout_check CHECK (default_layout IN ('list', 'gallery')),
+    CONSTRAINT forum_settings_reaction_check CHECK (
+        default_reaction_emoji IS NULL
+        OR (char_length(default_reaction_emoji) BETWEEN 1 AND 64 AND default_reaction_emoji !~ '\s')),
+    CONSTRAINT forum_settings_one_reaction CHECK (
+        default_reaction_emoji IS NULL OR default_reaction_emoji_id IS NULL)
+);
+
+CREATE INDEX IF NOT EXISTS idx_forum_settings_reaction_emoji
+    ON public.forum_settings(default_reaction_emoji_id) WHERE default_reaction_emoji_id IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS public.forum_tags (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    channel_id uuid NOT NULL REFERENCES public.channels(id) ON DELETE CASCADE,
+    name text NOT NULL,
+    emoji text,
+    emoji_id uuid REFERENCES public.emojis(id) ON DELETE SET NULL,
+    moderated boolean NOT NULL DEFAULT false,
+    position integer NOT NULL DEFAULT 0,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    CONSTRAINT forum_tags_name_length_check CHECK (char_length(name) BETWEEN 1 AND 20),
+    CONSTRAINT forum_tags_emoji_check CHECK (
+        emoji IS NULL OR (char_length(emoji) BETWEEN 1 AND 64 AND emoji !~ '\s')),
+    CONSTRAINT forum_tags_one_emoji CHECK (emoji IS NULL OR emoji_id IS NULL)
+);
+
+CREATE INDEX IF NOT EXISTS idx_forum_tags_channel ON public.forum_tags(channel_id, position);
+CREATE INDEX IF NOT EXISTS idx_forum_tags_emoji ON public.forum_tags(emoji_id) WHERE emoji_id IS NOT NULL;
+
+DROP TRIGGER IF EXISTS sanitize_forum_tag_name_trigger ON public.forum_tags;
+CREATE TRIGGER sanitize_forum_tag_name_trigger
+    BEFORE INSERT OR UPDATE ON public.forum_tags
+    FOR EACH ROW EXECUTE FUNCTION public.sanitize_entity_name('20', 'required');
+
+ALTER TABLE public.forum_settings ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.forum_tags ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS forum_settings_select_member ON public.forum_settings;
+CREATE POLICY forum_settings_select_member ON public.forum_settings FOR SELECT
+    USING (channel_id IN (SELECT public.current_user_viewable_channel_ids()));
+DROP POLICY IF EXISTS forum_settings_service_role ON public.forum_settings;
+CREATE POLICY forum_settings_service_role ON public.forum_settings TO service_role
+    USING (true) WITH CHECK (true);
+
+DROP POLICY IF EXISTS forum_tags_select_member ON public.forum_tags;
+CREATE POLICY forum_tags_select_member ON public.forum_tags FOR SELECT
+    USING (channel_id IN (SELECT public.current_user_viewable_channel_ids()));
+DROP POLICY IF EXISTS forum_tags_service_role ON public.forum_tags;
+CREATE POLICY forum_tags_service_role ON public.forum_tags TO service_role
+    USING (true) WITH CHECK (true);
+
+-- Clients read; RPCs and federation write.
+REVOKE ALL ON TABLE public.forum_settings, public.forum_tags FROM anon, authenticated;
+GRANT SELECT ON TABLE public.forum_settings, public.forum_tags TO anon, authenticated;
+GRANT ALL ON TABLE public.forum_settings, public.forum_tags TO service_role;
+
+ALTER TABLE public.threads ADD COLUMN IF NOT EXISTS applied_tags uuid[] NOT NULL DEFAULT '{}';
+ALTER TABLE public.threads ADD COLUMN IF NOT EXISTS pinned boolean NOT NULL DEFAULT false;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint
+                    WHERE conname = 'threads_applied_tags_limit' AND conrelid = 'public.threads'::regclass) THEN
+        ALTER TABLE public.threads
+            ADD CONSTRAINT threads_applied_tags_limit CHECK (cardinality(applied_tags) <= 5);
+    END IF;
+END;
+$$;
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_threads_forum_pinned ON public.threads(channel_id) WHERE pinned;
+
+-- ---------------------------------------------------------------------------
+-- Channel and thread rules
+-- ---------------------------------------------------------------------------
+
+-- A local channel neither becomes nor stops being a forum: its messages are notices of posts, or
+-- messages with no post. A copy follows its host.
+CREATE OR REPLACE FUNCTION public.guard_forum_channel_type()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = public, pg_temp
+AS $$
+BEGIN
+    IF NEW.is_remote IS NOT TRUE
+       AND (OLD.type = 15) IS DISTINCT FROM (NEW.type = 15) THEN
+        RAISE EXCEPTION 'a channel cannot be changed to or from a forum' USING ERRCODE = '22023';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS a_channels_forum_type ON public.channels;
+CREATE TRIGGER a_channels_forum_type
+    BEFORE UPDATE OF type ON public.channels
+    FOR EACH ROW EXECUTE FUNCTION public.guard_forum_channel_type();
+
+CREATE OR REPLACE FUNCTION public.seed_forum_settings()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+BEGIN
+    INSERT INTO public.forum_settings (channel_id) VALUES (NEW.id)
+    ON CONFLICT (channel_id) DO NOTHING;
+    RETURN NULL;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.seed_forum_settings() FROM PUBLIC, anon, authenticated;
+
+DROP TRIGGER IF EXISTS z_channels_forum_settings ON public.channels;
+CREATE TRIGGER z_channels_forum_settings
+    AFTER INSERT OR UPDATE OF type ON public.channels
+    FOR EACH ROW WHEN (NEW.type = 15)
+    EXECUTE FUNCTION public.seed_forum_settings();
+
+INSERT INTO public.forum_settings (channel_id)
+SELECT c.id FROM public.channels c WHERE c.type = 15
+ON CONFLICT (channel_id) DO NOTHING;
+
+-- Threads of a forum open through forum_post_open, through federation (ap_id set), or as
+-- service_role. Runs as the writer: within a definer function current_user is its owner, so
+-- create_thread and create_channel_thread open no thread in a forum. applied_tags keeps tags of the thread's forum, in order, without repeats;
+-- pinned holds only in a forum.
+CREATE OR REPLACE FUNCTION public.apply_forum_thread_rules()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+    v_forum boolean;
+BEGIN
+    SELECT c.type = 15 INTO v_forum FROM public.channels c WHERE c.id = NEW.channel_id;
+
+    IF TG_OP = 'INSERT' AND v_forum IS TRUE AND NEW.ap_id IS NULL
+       AND NOT public.is_history_import()
+       AND COALESCE(current_setting('harmony.forum_post_open', true), '') <> 'on'
+       AND current_user <> 'service_role' THEN
+        RAISE EXCEPTION 'a forum post opens through create_forum_post' USING ERRCODE = '42501';
+    END IF;
+
+    IF v_forum IS NOT TRUE THEN
+        NEW.applied_tags := '{}';
+        NEW.pinned := false;
+        RETURN NEW;
+    END IF;
+
+    IF TG_OP = 'INSERT' OR NEW.applied_tags IS DISTINCT FROM OLD.applied_tags THEN
+        SELECT COALESCE(array_agg(k.id ORDER BY k.first), '{}')
+          INTO NEW.applied_tags
+          FROM (SELECT a.id, min(a.ord) AS first
+                  FROM unnest(COALESCE(NEW.applied_tags, '{}')) WITH ORDINALITY AS a(id, ord)
+                  JOIN public.forum_tags ft ON ft.id = a.id AND ft.channel_id = NEW.channel_id
+                 GROUP BY a.id) k;
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.apply_forum_thread_rules() FROM PUBLIC, anon, authenticated;
+
+DROP TRIGGER IF EXISTS a_threads_forum_rules ON public.threads;
+CREATE TRIGGER a_threads_forum_rules
+    BEFORE INSERT OR UPDATE OF applied_tags, pinned, channel_id ON public.threads
+    FOR EACH ROW EXECUTE FUNCTION public.apply_forum_thread_rules();
+
+-- A deleted tag leaves the posts that carry it. Copies apply the deletion from the forum's own
+-- update, so the cascade queues no thread update (trigger_queue_thread_federation).
+CREATE OR REPLACE FUNCTION public.forum_tag_deleted()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+BEGIN
+    PERFORM set_config('harmony.forum_tag_cascade', 'on', true);
+    UPDATE public.threads
+       SET applied_tags = array_remove(applied_tags, OLD.id)
+     WHERE channel_id = OLD.channel_id
+       AND applied_tags @> ARRAY[OLD.id];
+    PERFORM set_config('harmony.forum_tag_cascade', '', true);
+    RETURN NULL;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.forum_tag_deleted() FROM PUBLIC, anon, authenticated;
+
+DROP TRIGGER IF EXISTS z_forum_tags_deleted ON public.forum_tags;
+CREATE TRIGGER z_forum_tags_deleted
+    AFTER DELETE ON public.forum_tags
+    FOR EACH ROW EXECUTE FUNCTION public.forum_tag_deleted();
+
+-- As 20261109600001's guard. Inserted rows also start untagged and unpinned. Changing the lock,
+-- or anything of a locked thread, needs MANAGE_THREADS.
+CREATE OR REPLACE FUNCTION public.guard_thread_client_write()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+    v_server uuid;
+BEGIN
+    IF current_user NOT IN ('authenticated', 'anon') OR pg_trigger_depth() > 1 THEN
+        RETURN NEW;
+    END IF;
+    IF TG_OP = 'INSERT' THEN
+        IF NOT EXISTS (SELECT 1 FROM public.messages m
+                        WHERE m.id = NEW.parent_message_id AND m.channel_id = NEW.channel_id) THEN
+            RAISE EXCEPTION 'a thread starts from a message of its channel' USING ERRCODE = '42501';
+        END IF;
+        NEW.ap_id := NULL;
+        NEW.federation_status := 'pending';
+        NEW.message_count := 0;
+        NEW.member_count := 0;
+        NEW.last_message_id := NULL;
+        NEW.last_message_at := NULL;
+        NEW.applied_tags := '{}';
+        NEW.pinned := false;
+        RETURN NEW;
+    END IF;
+    IF (to_jsonb(NEW) - ARRAY['name', 'archived', 'archived_at', 'locked', 'auto_archive_duration', 'updated_at'])
+       IS DISTINCT FROM
+       (to_jsonb(OLD) - ARRAY['name', 'archived', 'archived_at', 'locked', 'auto_archive_duration', 'updated_at']) THEN
+        RAISE EXCEPTION 'a client changes only a thread''s name, archive state, lock and archive duration'
+            USING ERRCODE = '42501';
+    END IF;
+    IF NEW.locked IS DISTINCT FROM OLD.locked OR OLD.locked IS TRUE THEN
+        SELECT c.server_id INTO v_server FROM public.channels c WHERE c.id = NEW.channel_id;
+        IF NOT public.has_permission(public.get_current_profile_id(), v_server, 'MANAGE_THREADS', NEW.channel_id) THEN
+            RAISE EXCEPTION 'locking a thread, or changing a locked one, needs MANAGE_THREADS'
+                USING ERRCODE = '42501';
+        END IF;
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+-- Creator, or the owner or a MANAGE_THREADS holder of a server hosted here.
+DO $$
+DECLARE
+    v_threads CONSTANT text := $p$(
+        channel_id IN (SELECT public.current_user_viewable_channel_ids())
+        AND (created_by = (SELECT public.get_current_profile_id())
+             OR EXISTS (SELECT 1 FROM public.servers s
+                         WHERE s.id = (SELECT c.server_id FROM public.channels c WHERE c.id = threads.channel_id)
+                           AND s.is_local_server
+                           AND (s.owner = (SELECT public.get_current_profile_id())
+                                OR public.has_permission((SELECT public.get_current_profile_id()), s.id,
+                                                         'MANAGE_THREADS', threads.channel_id)))))$p$;
+BEGIN
+    DROP POLICY IF EXISTS threads_update_authorized ON public.threads;
+    EXECUTE format('CREATE POLICY threads_update_authorized ON public.threads FOR UPDATE TO authenticated USING %1$s WITH CHECK %1$s', v_threads);
+    DROP POLICY IF EXISTS threads_delete_authorized ON public.threads;
+    EXECUTE format('CREATE POLICY threads_delete_authorized ON public.threads FOR DELETE TO authenticated USING %s', v_threads);
+END;
+$$;
+
+-- ---------------------------------------------------------------------------
+-- Sending
+-- ---------------------------------------------------------------------------
+
+-- A forum's messages are its posts'. A client writes none outside a post; the forum's own rows are
+-- the server's "started a thread" notices. Runs before AutoMod (trg_moderate_message).
+CREATE OR REPLACE FUNCTION public.refuse_forum_top_level_message()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = public, pg_temp
+AS $$
+BEGIN
+    IF current_user IN ('authenticated', 'anon') AND pg_trigger_depth() = 1
+       AND NEW.thread_id IS NULL AND NEW.channel_id IS NOT NULL
+       AND EXISTS (SELECT 1 FROM public.channels c WHERE c.id = NEW.channel_id AND c.type = 15) THEN
+        RAISE EXCEPTION 'a forum takes messages in its posts' USING ERRCODE = '42501';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.refuse_forum_top_level_message() FROM PUBLIC, anon, authenticated;
+
+DROP TRIGGER IF EXISTS a_messages_forum_top_level ON public.messages;
+CREATE TRIGGER a_messages_forum_top_level
+    BEFORE INSERT ON public.messages
+    FOR EACH ROW EXECUTE FUNCTION public.refuse_forum_top_level_message();
+
+-- Permission a message of p_user_id in thread p_thread_id needs (none: a top-level message).
+CREATE OR REPLACE FUNCTION public.channel_send_permission(p_thread_id uuid, p_user_id uuid)
+RETURNS text
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+    SELECT CASE
+        WHEN p_thread_id IS NULL THEN 'SEND_MESSAGES'
+        WHEN t.locked IS TRUE THEN 'MANAGE_THREADS'
+        WHEN c.type = 15 AND t.created_by = p_user_id AND t.message_count = 0 THEN 'SEND_MESSAGES'
+        ELSE 'SEND_MESSAGES_IN_THREADS'
+    END
+      FROM (SELECT 1) one
+      LEFT JOIN public.threads t ON t.id = p_thread_id
+      LEFT JOIN public.channels c ON c.id = t.channel_id
+$$;
+
+REVOKE ALL ON FUNCTION public.channel_send_permission(uuid, uuid) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.channel_send_permission(uuid, uuid) TO authenticated, service_role;
+
+-- As 20261111500001_dm_blocks.sql, with the permission from channel_send_permission.
+DROP POLICY IF EXISTS "messages_insert_member" ON public.messages;
+CREATE POLICY "messages_insert_member" ON public.messages
+    FOR INSERT
+    WITH CHECK (
+        user_id = (SELECT public.get_current_profile_id())
+        AND (
+            (channel_id IS NOT NULL
+             AND conversation_id IS NULL
+             AND channel_id IN (SELECT public.current_user_viewable_channel_ids())
+             AND (thread_id IS NULL OR EXISTS (
+                 SELECT 1 FROM public.threads t
+                  WHERE t.id = messages.thread_id AND t.channel_id = messages.channel_id
+             ))
+             AND public.has_permission(
+                 (SELECT public.get_current_profile_id()),
+                 (SELECT c.server_id FROM public.channels c WHERE c.id = messages.channel_id),
+                 public.channel_send_permission(thread_id, (SELECT public.get_current_profile_id())),
+                 channel_id))
+            OR (conversation_id IS NOT NULL
+                AND channel_id IS NULL
+                AND thread_id IS NULL
+                AND EXISTS (
+                    SELECT 1 FROM public.conversation_participants cp
+                     WHERE cp.conversation_id = messages.conversation_id
+                       AND cp.user_id = (SELECT public.get_current_profile_id())
+                       AND cp.left_at IS NULL
+                ))
+        )
+    );
+
+-- As 20261117900002_matrix_authors.sql, with the mirror of messages_insert_member asking
+-- channel_send_permission.
+CREATE OR REPLACE FUNCTION public.automod_check_message(p_msg public.messages, p_op text, p_invoker text)
+RETURNS boolean
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+    v_internal boolean := p_invoker IN ('postgres', 'supabase_admin');
+    v_client boolean := p_invoker IN ('authenticated', 'anon');
+    v_author uuid := p_msg.user_id;
+    v_channel_id uuid;
+    v_server_id uuid;
+    v_category uuid;
+    v_owner uuid;
+    v_is_local_server boolean;
+    v_enabled boolean;
+    v_compiled jsonb;
+    v_alert_channel uuid;
+    v_timeout_until timestamptz;
+    v_mask bigint := 0;
+    v_role_ids uuid[] := '{}'::uuid[];
+    v_default_role uuid;
+    v_encrypted boolean := p_msg.encrypted IS TRUE;
+    v_content jsonb := CASE WHEN jsonb_typeof(p_msg.content) = 'array' THEN p_msg.content ELSE '[]'::jsonb END;
+    v_raw text;
+    v_urls text[];
+    v_files integer;
+    v_mention_users text[];
+    v_mention_roles text[];
+    v_norm text;
+    v_subject text;
+    v_hosts text[];
+    v_hosts_done boolean := false;
+    v_new_member boolean;
+    v_account_created timestamptz;
+    v_joined timestamptz;
+    v_rule jsonb;
+    v_cfg jsonb;
+    v_type text;
+    v_hit text;
+    v_re text;
+    v_count integer;
+    v_matches jsonb := '[]'::jsonb;
+    v_block jsonb;
+    v_event_type text := CASE WHEN p_op = 'UPDATE' THEN 'edit' ELSE 'message' END;
+    v_mentions integer;
+    v_window integer;
+    v_limit integer;
+    v_host text;
+    v_domain text;
+    v_listed boolean;
+    v_fp bigint;
+    v_track_antispam boolean := false;
+    v_track_server boolean := false;
+    v_bots_exempt boolean;
+    -- 'discord:<id>' or 'matrix:<mxid>', and its name, when a bridge bot relays a remote author.
+    v_relayed text;
+    v_relayed_name text;
+    -- automod_recent_activity.user_id of the author: the profile, or md5(v_relayed) as a uuid.
+    v_counted uuid := p_msg.user_id;
+    -- A slash command follow-up: judged as the invoker's, not counted as a new message of theirs.
+    v_followup boolean := false;
+    v_discord_created timestamptz;
+    m jsonb;
+BEGIN
+    IF pg_trigger_depth() < 1 THEN
+        RAISE EXCEPTION 'automod_check_message runs only from the messages trigger'
+            USING ERRCODE = '42501';
+    END IF;
+
+    IF v_internal AND p_msg.is_system IS TRUE THEN
+        RETURN true;
+    END IF;
+    IF v_author IS NULL AND p_msg.bot_id IS NULL THEN
+        RETURN true;
+    END IF;
+    IF p_op = 'UPDATE' THEN
+        IF p_msg.is_deleted IS TRUE
+           OR current_setting('harmony.silent_content_update', true) = 'true' THEN
+            RETURN true;
+        END IF;
+        -- Moderators editing someone else's row are not evaluated.
+        IF v_client AND v_author IS DISTINCT FROM public.get_current_profile_id() THEN
+            RETURN true;
+        END IF;
+    END IF;
+
+    -- A bot's answer to a slash command is the invoker's message (20261110400001).
+    IF v_author IS NULL AND p_msg.bot_id IS NOT NULL AND NOT v_internal
+       AND (p_msg.metadata #>> '{interaction,user_id}')
+           ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN
+        SELECT p.id INTO v_author
+          FROM public.profiles p
+         WHERE p.id = (p_msg.metadata #>> '{interaction,user_id}')::uuid;
+        v_counted := v_author;
+        v_followup := (p_msg.metadata #>> '{interaction,followup}') IS NOT DISTINCT FROM 'true';
+    END IF;
+
+    IF v_author IS NOT NULL AND NOT v_internal THEN
+        v_track_antispam := public.antispam_check_local_author(v_author, 'message', v_content, p_op);
+    END IF;
+
+    -- EXIT evaluation allows the row; the recent-activity row is written after it.
+    <<evaluation>>
+    BEGIN
+        v_channel_id := p_msg.channel_id;
+        IF v_channel_id IS NULL AND p_msg.thread_id IS NOT NULL THEN
+            SELECT t.channel_id INTO v_channel_id FROM public.threads t WHERE t.id = p_msg.thread_id;
+        END IF;
+        IF v_channel_id IS NULL THEN
+            EXIT evaluation;
+        END IF;
+
+        SELECT c.server_id, c.category, s.owner, s.is_local_server,
+               st.enabled, st.compiled, st.alert_channel_id, t.until
+          INTO v_server_id, v_category, v_owner, v_is_local_server,
+               v_enabled, v_compiled, v_alert_channel, v_timeout_until
+          FROM public.channels c
+          JOIN public.servers s ON s.id = c.server_id
+          LEFT JOIN public.server_automod_settings st ON st.server_id = c.server_id
+          LEFT JOIN public.server_member_timeouts t
+                 ON t.server_id = c.server_id AND t.user_id = v_author AND t.until > now()
+         WHERE c.id = v_channel_id;
+
+        IF NOT FOUND OR v_is_local_server IS NOT TRUE THEN
+            v_server_id := NULL;
+            EXIT evaluation;
+        END IF;
+
+        IF v_timeout_until IS NOT NULL
+           AND (NOT v_client OR v_author = public.get_current_profile_id()) THEN
+            RAISE EXCEPTION 'MEMBER_TIMED_OUT:%', floor(extract(epoch FROM v_timeout_until))::bigint
+                USING ERRCODE = 'P0001',
+                      HINT = format('You are timed out in this server until %s.', v_timeout_until);
+        END IF;
+
+        IF v_enabled IS NOT TRUE OR jsonb_array_length(COALESCE(v_compiled -> 'rules', '[]'::jsonb)) = 0 THEN
+            EXIT evaluation;
+        END IF;
+
+        IF v_author IS NULL THEN
+            v_bots_exempt := COALESCE((v_compiled ->> 'exempt_bots')::boolean, true);
+            IF NOT v_internal
+               AND jsonb_typeof(p_msg.metadata -> 'discord_user') = 'object'
+               AND (p_msg.metadata #>> '{discord_user,id}') ~ '^[0-9]{1,20}$'
+               AND EXISTS (SELECT 1 FROM public.bots b WHERE b.id = p_msg.bot_id AND b.bot_type = 'bridge') THEN
+                v_relayed := 'discord:' || (p_msg.metadata #>> '{discord_user,id}');
+                v_relayed_name := left(regexp_replace(
+                    COALESCE(NULLIF(btrim(p_msg.metadata #>> '{discord_user,username}'), ''),
+                             NULLIF(btrim(p_msg.metadata #>> '{discord_user,display_name}'), ''),
+                             p_msg.metadata #>> '{discord_user,id}'),
+                    '[[:cntrl:]]', ' ', 'g'), 100);
+                v_counted := md5(v_relayed)::uuid;
+            -- A Matrix author of a Matrix bridge bot (20261117900002).
+            ELSIF NOT v_internal
+               AND jsonb_typeof(p_msg.metadata -> 'matrix_user') = 'object'
+               AND (p_msg.metadata #>> '{matrix_user,id}') ~ '^@[^:[:space:][:cntrl:]]+:[^[:space:][:cntrl:]]+$'
+               AND EXISTS (SELECT 1 FROM public.bots b WHERE b.id = p_msg.bot_id AND b.bridge_platform = 'matrix') THEN
+                v_relayed := 'matrix:' || (p_msg.metadata #>> '{matrix_user,id}');
+                v_relayed_name := left(regexp_replace(
+                    COALESCE(NULLIF(btrim(p_msg.metadata #>> '{matrix_user,username}'), ''),
+                             NULLIF(btrim(p_msg.metadata #>> '{matrix_user,display_name}'), ''),
+                             p_msg.metadata #>> '{matrix_user,id}'),
+                    '[[:cntrl:]]', ' ', 'g'), 100);
+                v_counted := md5(v_relayed)::uuid;
+            ELSIF v_bots_exempt THEN
+                EXIT evaluation;
+            END IF;
+        ELSE
+            IF v_author = v_owner THEN
+                EXIT evaluation;
+            END IF;
+            SELECT COALESCE(bit_or(sr.permissions), 0),
+                   COALESCE(array_agg(sr.id), '{}'),
+                   (array_agg(sr.id) FILTER (WHERE sr.is_default))[1]
+              INTO v_mask, v_role_ids, v_default_role
+              FROM public.server_roles sr
+             WHERE sr.server_id = v_server_id
+               AND (sr.is_default
+                    OR sr.id IN (SELECT ur.role_id FROM public.user_roles ur
+                                  WHERE ur.user_id = v_author AND ur.server_id = v_server_id));
+            -- ADMINISTRATOR (bit 0) or MANAGE_SERVER (bit 7).
+            IF (v_mask & 129) <> 0 THEN
+                EXIT evaluation;
+            END IF;
+        END IF;
+
+        v_track_server := p_op = 'INSERT' AND v_counted IS NOT NULL AND NOT v_internal AND NOT v_followup
+                          AND COALESCE((v_compiled ->> 'track')::boolean, false);
+
+        -- A masked link's label is text (20261030900001).
+        SELECT string_agg(CASE WHEN e ->> 'type' = 'text' THEN e ->> 'text' ELSE e ->> 'label' END, E'\n')
+                   FILTER (WHERE (e ->> 'type' = 'text' AND e ->> 'text' IS NOT NULL)
+                              OR (e ->> 'type' = 'url' AND jsonb_typeof(e -> 'label') = 'string')),
+               array_agg(e ->> 'url') FILTER (WHERE e ->> 'type' IN ('url', 'embed') AND e ->> 'url' IS NOT NULL),
+               count(*) FILTER (WHERE e ->> 'type' = 'file'),
+               array_agg(DISTINCT COALESCE(e ->> 'userId', (e ->> 'username') || '@' || COALESCE(e ->> 'domain', '')))
+                   FILTER (WHERE e ->> 'type' = 'mention'),
+               array_agg(DISTINCT e ->> 'roleId') FILTER (WHERE e ->> 'type' = 'role_mention' AND e ->> 'roleId' IS NOT NULL)
+          INTO v_raw, v_urls, v_files, v_mention_users, v_mention_roles
+          FROM jsonb_array_elements(v_content) e;
+
+        v_mentions := COALESCE(cardinality(v_mention_users), 0) + COALESCE(cardinality(v_mention_roles), 0);
+
+        FOR v_rule IN SELECT r FROM jsonb_array_elements(v_compiled -> 'rules') r LOOP
+            v_type := v_rule ->> 'type';
+            v_cfg := v_rule -> 'c';
+            v_hit := NULL;
+
+            IF (v_rule -> 'xc') ? v_channel_id::text
+               OR (v_category IS NOT NULL AND (v_rule -> 'xc') ? v_category::text) THEN
+                CONTINUE;
+            END IF;
+            IF v_author IS NOT NULL AND jsonb_array_length(v_rule -> 'xr') > 0
+               AND (v_rule -> 'xr') ?| v_role_ids::text[] THEN
+                CONTINUE;
+            END IF;
+            IF v_author IS NULL AND v_relayed IS NULL AND v_type IN ('message_flood', 'duplicate_spam', 'new_member') THEN
+                CONTINUE;
+            END IF;
+            -- Under exempt_bots a relayed author meets the author rules alone.
+            IF v_relayed IS NOT NULL AND v_bots_exempt
+               AND v_type NOT IN ('mention_spam', 'message_flood', 'duplicate_spam', 'new_member') THEN
+                CONTINUE;
+            END IF;
+
+            IF v_type IN ('keyword', 'keyword_preset') THEN
+                CONTINUE WHEN v_encrypted OR v_raw IS NULL;
+                IF v_norm IS NULL THEN
+                    v_norm := public.automod_normalize(v_raw);
+                END IF;
+                v_subject := v_norm;
+                IF v_cfg ? 'allow' THEN
+                    v_subject := regexp_replace(v_subject, v_cfg ->> 'allow', ' ', 'g');
+                END IF;
+                IF v_cfg ? 'pattern' AND v_subject ~ (v_cfg ->> 'pattern') THEN
+                    v_hit := (regexp_match(v_subject, v_cfg ->> 'pattern'))[1];
+                    v_hit := COALESCE(v_hit, 'keyword');
+                END IF;
+                IF v_hit IS NULL AND v_cfg ? 'regex' THEN
+                    FOR v_re IN SELECT jsonb_array_elements_text(v_cfg -> 'regex') LOOP
+                        IF v_raw ~* v_re THEN
+                            v_hit := COALESCE((regexp_match(v_raw, v_re, 'i'))[1], 'regex');
+                        ELSIF v_subject ~* v_re THEN
+                            v_hit := COALESCE((regexp_match(v_subject, v_re, 'i'))[1], 'regex');
+                        END IF;
+                        EXIT WHEN v_hit IS NOT NULL;
+                    END LOOP;
+                END IF;
+
+            ELSIF v_type = 'mention_spam' THEN
+                CONTINUE WHEN v_mentions = 0;
+                IF v_mentions > (v_cfg ->> 'max_mentions')::integer THEN
+                    v_hit := v_mentions || ' mentions';
+                ELSIF (v_cfg ->> 'block_everyone_without_permission')::boolean
+                      AND (v_default_role::text = ANY (COALESCE(v_mention_roles, '{}'))
+                           OR 'here' = ANY (COALESCE(v_mention_roles, '{}')))
+                      AND v_author IS NOT NULL
+                      AND NOT public.has_permission(v_author, v_server_id, 'MENTION_EVERYONE', v_channel_id) THEN
+                    v_hit := CASE WHEN v_default_role::text = ANY (COALESCE(v_mention_roles, '{}'))
+                                  THEN '@everyone' ELSE '@here' END;
+                ELSIF p_op = 'INSERT' AND v_counted IS NOT NULL AND NOT v_internal
+                      AND (v_cfg ->> 'window_mentions')::integer > 0 THEN
+                    v_window := (v_cfg ->> 'window_seconds')::integer;
+                    SELECT COALESCE(sum(ra.mentions), 0) INTO v_count
+                      FROM public.automod_recent_activity ra
+                     WHERE ra.user_id = v_counted
+                       AND ra.created_at > now() - make_interval(secs => v_window)
+                       AND ra.server_id = v_server_id;
+                    IF v_count + v_mentions > (v_cfg ->> 'window_mentions')::integer THEN
+                        v_hit := (v_count + v_mentions) || ' mentions in ' || v_window || ' s';
+                    END IF;
+                END IF;
+
+            ELSIF v_type = 'message_flood' THEN
+                CONTINUE WHEN p_op <> 'INSERT' OR v_internal OR v_followup;
+                v_limit := (v_cfg ->> 'max_messages')::integer;
+                v_window := (v_cfg ->> 'window_seconds')::integer;
+                SELECT count(*) INTO v_count
+                  FROM (SELECT 1
+                          FROM public.automod_recent_activity ra
+                         WHERE ra.user_id = v_counted
+                           AND ra.created_at > now() - make_interval(secs => v_window)
+                           AND ra.server_id = v_server_id
+                         LIMIT v_limit) r;
+                IF v_count >= v_limit THEN
+                    v_hit := v_limit || ' messages in ' || v_window || ' s';
+                END IF;
+
+            ELSIF v_type = 'duplicate_spam' THEN
+                CONTINUE WHEN p_op <> 'INSERT' OR v_internal OR v_followup OR v_encrypted OR v_raw IS NULL
+                           OR char_length(btrim(v_raw)) < (v_cfg ->> 'min_length')::integer;
+                IF v_norm IS NULL THEN
+                    v_norm := public.automod_normalize(v_raw);
+                END IF;
+                v_fp := hashtextextended(v_norm, 0);
+                SELECT count(DISTINCT f.channel_id) INTO v_count
+                  FROM (SELECT ra.channel_id
+                          FROM public.automod_recent_activity ra
+                         WHERE ra.user_id = v_counted
+                           AND ra.created_at > now() - make_interval(secs => (v_cfg ->> 'window_seconds')::integer)
+                           AND ra.server_id = v_server_id
+                           AND ra.fp = v_fp
+                           AND ra.channel_id <> v_channel_id
+                         LIMIT 100) f;
+                IF v_count >= (v_cfg ->> 'max_channels')::integer THEN
+                    v_hit := 'same message in ' || (v_count + 1) || ' channels';
+                END IF;
+
+            ELSIF v_type = 'invites' THEN
+                CONTINUE WHEN v_encrypted OR (v_raw IS NULL AND v_urls IS NULL);
+                v_hit := public.automod_foreign_invite(v_raw, v_urls, v_server_id);
+
+            ELSIF v_type = 'links' THEN
+                CONTINUE WHEN v_encrypted OR (v_raw IS NULL AND v_urls IS NULL);
+                IF NOT v_hosts_done THEN
+                    v_hosts := public.automod_link_hosts(v_raw, v_urls);
+                    v_hosts_done := true;
+                END IF;
+                FOREACH v_host IN ARRAY v_hosts LOOP
+                    v_listed := false;
+                    FOR v_domain IN SELECT jsonb_array_elements_text(v_cfg -> 'domains') LOOP
+                        IF v_host = v_domain OR right(v_host, char_length(v_domain) + 1) = '.' || v_domain THEN
+                            v_listed := true;
+                            EXIT;
+                        END IF;
+                    END LOOP;
+                    IF (v_cfg ->> 'mode' = 'allow_list' AND NOT v_listed)
+                       OR (v_cfg ->> 'mode' = 'block_list' AND v_listed) THEN
+                        v_hit := v_host;
+                        EXIT;
+                    END IF;
+                END LOOP;
+
+            ELSIF v_type = 'new_member' THEN
+                IF v_new_member IS NULL AND v_relayed LIKE 'matrix:%' THEN
+                    -- Matrix carries no account or membership age: the rule does not apply.
+                    v_new_member := false;
+                ELSIF v_new_member IS NULL AND v_relayed IS NOT NULL THEN
+                    -- Membership age from discord_user.joined_at; without one the rule does
+                    -- not apply. Account age from the Discord id: snowflake bits 63..22 are
+                    -- milliseconds since 2015-01-01T00:00:00Z (1420070400000 Unix ms).
+                    BEGIN
+                        v_joined := (p_msg.metadata #>> '{discord_user,joined_at}')::timestamptz;
+                    EXCEPTION WHEN data_exception THEN
+                        v_joined := NULL;
+                    END;
+                    v_discord_created := to_timestamp(((floor(
+                        (p_msg.metadata #>> '{discord_user,id}')::numeric / 4194304) + 1420070400000) / 1000)::double precision);
+                    v_new_member := COALESCE(v_joined IS NOT NULL AND (
+                        ((v_cfg ->> 'min_account_age_minutes')::integer > 0
+                         AND v_discord_created > now() - make_interval(mins => (v_cfg ->> 'min_account_age_minutes')::integer))
+                        OR ((v_cfg ->> 'min_membership_minutes')::integer > 0
+                            AND v_joined > now() - make_interval(mins => (v_cfg ->> 'min_membership_minutes')::integer))), false);
+                ELSIF v_new_member IS NULL THEN
+                    SELECT p.created_at INTO v_account_created FROM public.profiles p WHERE p.id = v_author;
+                    SELECT us.created_at INTO v_joined
+                      FROM public.user_servers us
+                     WHERE us.user_id = v_author AND us.server_id = v_server_id;
+                    v_new_member :=
+                        ((v_cfg ->> 'min_account_age_minutes')::integer > 0
+                         AND v_account_created > now() - make_interval(mins => (v_cfg ->> 'min_account_age_minutes')::integer))
+                        OR ((v_cfg ->> 'min_membership_minutes')::integer > 0
+                            AND v_joined > now() - make_interval(mins => (v_cfg ->> 'min_membership_minutes')::integer));
+                    v_new_member := COALESCE(v_new_member, false);
+                END IF;
+                CONTINUE WHEN NOT v_new_member;
+                IF (v_cfg ->> 'restrict_attachments')::boolean AND v_files > 0 THEN
+                    v_hit := 'attachment';
+                ELSIF (v_cfg ->> 'restrict_mentions')::boolean AND v_mentions > 0 THEN
+                    v_hit := 'mention';
+                ELSIF (v_cfg ->> 'restrict_links')::boolean AND NOT v_encrypted
+                      AND (v_raw IS NOT NULL OR v_urls IS NOT NULL) THEN
+                    IF NOT v_hosts_done THEN
+                        v_hosts := public.automod_link_hosts(v_raw, v_urls);
+                        v_hosts_done := true;
+                    END IF;
+                    IF cardinality(v_hosts) > 0 THEN
+                        v_hit := v_hosts[1];
+                    END IF;
+                END IF;
+            END IF;
+
+            CONTINUE WHEN v_hit IS NULL;
+
+            v_matches := v_matches || jsonb_build_array(jsonb_build_object('rule', v_rule, 'hit', v_hit));
+            IF COALESCE((v_rule -> 'a' ->> 'block')::boolean, false) THEN
+                v_block := v_rule;
+                EXIT;
+            END IF;
+        END LOOP;
+
+        IF jsonb_array_length(v_matches) = 0 THEN
+            EXIT evaluation;
+        END IF;
+
+        IF v_block IS NOT NULL THEN
+            -- The row must pass messages_insert_member before anything persists for it.
+            IF v_client THEN
+                IF v_author IS NULL OR v_author IS DISTINCT FROM public.get_current_profile_id() THEN
+                    RETURN true;
+                END IF;
+                IF p_op = 'INSERT' AND NOT (
+                       p_msg.channel_id IS NOT NULL
+                       AND v_channel_id IN (SELECT public.current_user_viewable_channel_ids())
+                       AND public.has_permission(v_author, v_server_id,
+                               public.channel_send_permission(p_msg.thread_id, v_author),
+                               v_channel_id)) THEN
+                    RETURN true;
+                END IF;
+            END IF;
+
+            IF public.automod_singular_request() THEN
+                RAISE EXCEPTION 'AUTOMOD_BLOCKED:%', v_block ->> 'type'
+                    USING ERRCODE = 'P0001',
+                          DETAIL = jsonb_build_object('rule_type', v_block ->> 'type',
+                                                      'rule_name', v_block ->> 'name',
+                                                      'message', v_block -> 'a' ->> 'block_message')::text,
+                          HINT = COALESCE(v_block -> 'a' ->> 'block_message',
+                                          'This message was blocked by the server''s AutoMod.');
+            END IF;
+        END IF;
+
+        FOR m IN SELECT x FROM jsonb_array_elements(v_matches) x LOOP
+            PERFORM public.automod_record_match(
+                v_server_id, v_channel_id, v_author, p_msg.bot_id,
+                CASE WHEN v_block IS NULL OR p_op = 'UPDATE' THEN p_msg.id END,
+                v_event_type, m -> 'rule', m ->> 'hit',
+                v_block IS NOT NULL AND (m -> 'rule' ->> 'id') = (v_block ->> 'id'),
+                v_content, v_alert_channel, v_relayed, v_relayed_name);
+        END LOOP;
+
+        IF v_block IS NOT NULL THEN
+            RETURN false;
+        END IF;
+    END evaluation;
+
+    IF p_op = 'INSERT' AND (v_track_antispam OR v_track_server) THEN
+        INSERT INTO public.automod_recent_activity (user_id, kind, server_id, channel_id, fp, mentions)
+        VALUES (v_counted, 'message', v_server_id, v_channel_id, v_fp, COALESCE(v_mentions, 0));
+    END IF;
+    RETURN true;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.automod_check_message(public.messages, text, text) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.automod_check_message(public.messages, text, text) TO authenticated, service_role;
+
+-- ---------------------------------------------------------------------------
+-- Federation of thread changes
+-- ---------------------------------------------------------------------------
+
+-- As 20261110900004_history_import_quiet.sql, plus:
+--   - applied_tags and pinned changes federate, except the removal of a deleted tag;
+--   - the host of a server federates changes to any of its threads, also those opened by a
+--     member of another instance (signed by the server's Group), and relays a thread opened
+--     on a copy to the other copies ('relay').
+CREATE OR REPLACE FUNCTION public.trigger_queue_thread_federation()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+    v_server_id uuid;
+    v_server_is_local boolean;
+    v_creator_is_local boolean;
+BEGIN
+    IF public.is_history_import() THEN
+        IF TG_OP = 'INSERT' THEN
+            NEW.federation_status := 'skipped';
+        END IF;
+        RETURN NEW;
+    END IF;
+
+    SELECT c.server_id, s.is_local_server INTO v_server_id, v_server_is_local
+      FROM public.channels c JOIN public.servers s ON c.server_id = s.id
+     WHERE c.id = NEW.channel_id;
+    SELECT is_local INTO v_creator_is_local FROM public.profiles WHERE id = NEW.created_by;
+
+    IF TG_OP = 'INSERT' THEN
+        -- Threads with ap_id already set came from federation (stub or ChatThread).
+        IF NEW.ap_id IS NOT NULL THEN
+            NEW.federation_status := CASE WHEN NEW.federation_status = 'stub' THEN 'stub' ELSE 'synced' END;
+            IF NEW.federation_status = 'synced' AND v_server_is_local IS TRUE
+               AND v_creator_is_local IS NOT TRUE THEN
+                PERFORM public.queue_federation_job(
+                    'federate-thread',
+                    jsonb_build_object(
+                        'type', 'create', 'relay', true, 'thread_id', NEW.id, 'channel_id', NEW.channel_id,
+                        'server_id', v_server_id, 'server_is_local', true,
+                        'created_by', NEW.created_by, 'created_at', NEW.created_at
+                    ), 5, 5, 900
+                );
+            END IF;
+            RETURN NEW;
+        END IF;
+
+        IF v_creator_is_local IS NOT TRUE THEN
+            NEW.federation_status := 'skipped';
+            RETURN NEW;
+        END IF;
+
+        NEW.federation_status := 'queued';
+        PERFORM public.queue_federation_job(
+            'federate-thread',
+            jsonb_build_object(
+                'type', 'create', 'thread_id', NEW.id, 'channel_id', NEW.channel_id,
+                'server_id', v_server_id, 'server_is_local', COALESCE(v_server_is_local, true),
+                'created_by', NEW.created_by, 'created_at', NEW.created_at
+            ), 5, 5, 900
+        );
+    ELSIF TG_OP = 'UPDATE' THEN
+        IF NEW.federation_status = 'stub' AND OLD.federation_status IS DISTINCT FROM 'stub' THEN
+            NEW.federation_status := OLD.federation_status;
+        END IF;
+
+        IF OLD.name IS NOT DISTINCT FROM NEW.name
+           AND OLD.archived IS NOT DISTINCT FROM NEW.archived
+           AND OLD.locked IS NOT DISTINCT FROM NEW.locked
+           AND OLD.pinned IS NOT DISTINCT FROM NEW.pinned
+           AND (OLD.applied_tags IS NOT DISTINCT FROM NEW.applied_tags
+                OR current_setting('harmony.forum_tag_cascade', true) = 'on') THEN
+            RETURN NEW;
+        END IF;
+
+        IF v_creator_is_local IS NOT TRUE AND v_server_is_local IS NOT TRUE THEN
+            RETURN NEW;
+        END IF;
+        IF NEW.federation_status = 'stub' THEN
+            RETURN NEW;
+        END IF;
+
+        IF NEW.federation_status = 'local' OR NEW.federation_status IS NULL THEN
+            NEW.federation_status := 'queued';
+        END IF;
+
+        PERFORM public.queue_federation_job(
+            'federate-thread',
+            jsonb_build_object(
+                'type', 'update', 'thread_id', NEW.id, 'channel_id', NEW.channel_id,
+                'server_id', v_server_id, 'server_is_local', COALESCE(v_server_is_local, true),
+                'created_by', NEW.created_by
+            ), 5, 5, 900
+        );
+    END IF;
+
+    RETURN NEW;
+EXCEPTION
+    WHEN undefined_table THEN RETURN NEW;
+    WHEN OTHERS THEN
+        RAISE WARNING 'trigger_queue_thread_federation error: %', SQLERRM;
+        RETURN NEW;
+END;
+$$;
+
+-- Copies hear of a forum's settings and tags through the channel's update.
+CREATE OR REPLACE FUNCTION public.forum_changed(p_channel_id uuid)
+RETURNS void
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+    v_server uuid;
+    v_federated boolean;
+BEGIN
+    SELECT c.server_id, s.is_local_server AND s.federation_enabled IS TRUE
+      INTO v_server, v_federated
+      FROM public.channels c JOIN public.servers s ON s.id = c.server_id
+     WHERE c.id = p_channel_id;
+    IF v_server IS NULL THEN
+        RETURN;
+    END IF;
+    IF v_federated THEN
+        PERFORM public.queue_federation_job(
+            'federate-channel-crud',
+            jsonb_build_object('type', 'update', 'channel_id', p_channel_id, 'server_id', v_server),
+            5, 5, 900);
+    END IF;
+    BEGIN
+        PERFORM realtime.send(
+            jsonb_build_object('type', 'forum:update', 'new', jsonb_build_object('channel_id', p_channel_id)),
+            'server_event',
+            'server-structure:' || v_server::text,
+            true);
+    EXCEPTION WHEN OTHERS THEN
+        NULL;
+    END;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.forum_changed(uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.forum_changed(uuid) TO service_role;
+
+-- ---------------------------------------------------------------------------
+-- Posts
+-- ---------------------------------------------------------------------------
+
+-- Tags p_tag_ids for a post of p_channel_id by p_caller, replacing p_old: of this forum, at most
+-- 5, no repeats; a moderated tag added or removed needs MANAGE_THREADS; a forum that requires
+-- tags and has any requires one.
+CREATE OR REPLACE FUNCTION public.forum_post_tags_checked(
+    p_channel_id uuid, p_caller uuid, p_server_id uuid, p_tag_ids uuid[], p_old uuid[])
+RETURNS uuid[]
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+    v_tags uuid[];
+    v_require boolean;
+BEGIN
+    SELECT COALESCE(array_agg(a.id ORDER BY a.first), '{}') INTO v_tags
+      FROM (SELECT x.id, min(x.ord) AS first
+              FROM unnest(COALESCE(p_tag_ids, '{}')) WITH ORDINALITY AS x(id, ord)
+             WHERE x.id IS NOT NULL
+             GROUP BY x.id) a;
+
+    IF cardinality(v_tags) > 5 THEN
+        RAISE EXCEPTION 'FORUM_TAG_LIMIT' USING ERRCODE = '22023', HINT = 'A post has at most 5 tags.';
+    END IF;
+    IF EXISTS (SELECT 1 FROM unnest(v_tags) t(id)
+                WHERE NOT EXISTS (SELECT 1 FROM public.forum_tags ft
+                                   WHERE ft.id = t.id AND ft.channel_id = p_channel_id)) THEN
+        RAISE EXCEPTION 'FORUM_TAG_UNKNOWN' USING ERRCODE = '22023', HINT = 'A tag is not a tag of this forum.';
+    END IF;
+    IF EXISTS (SELECT 1 FROM public.forum_tags ft
+                WHERE ft.channel_id = p_channel_id AND ft.moderated
+                  AND ((ft.id = ANY (v_tags)) IS DISTINCT FROM (ft.id = ANY (COALESCE(p_old, '{}')))))
+       AND NOT public.has_permission(p_caller, p_server_id, 'MANAGE_THREADS', p_channel_id) THEN
+        RAISE EXCEPTION 'FORUM_TAG_MODERATED' USING ERRCODE = '42501',
+            HINT = 'Only members who can manage threads apply or remove this tag.';
+    END IF;
+
+    SELECT fs.require_tag INTO v_require FROM public.forum_settings fs WHERE fs.channel_id = p_channel_id;
+    IF v_require IS TRUE AND cardinality(v_tags) = 0
+       AND EXISTS (SELECT 1 FROM public.forum_tags ft WHERE ft.channel_id = p_channel_id) THEN
+        RAISE EXCEPTION 'FORUM_TAG_REQUIRED' USING ERRCODE = '22023', HINT = 'This forum requires a tag.';
+    END IF;
+    RETURN v_tags;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.forum_post_tags_checked(uuid, uuid, uuid, uuid[], uuid[]) FROM PUBLIC, anon, authenticated;
+
+-- The notice and thread of a new post; only within create_forum_post.
+CREATE OR REPLACE FUNCTION public.forum_post_open(p_channel_id uuid, p_title text, p_tag_ids uuid[])
+RETURNS uuid
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+    v_caller uuid := public.get_current_profile_id();
+    v_server_id uuid;
+    v_type smallint;
+    v_title text := btrim(coalesce(p_title, ''));
+    v_tags uuid[];
+    v_thread_id uuid := gen_random_uuid();
+    v_notice_id uuid;
+BEGIN
+    IF COALESCE(current_setting('harmony.forum_post_open', true), '') <> 'on' THEN
+        RAISE EXCEPTION 'a forum post opens through create_forum_post' USING ERRCODE = '42501';
+    END IF;
+    IF v_caller IS NULL THEN
+        RAISE EXCEPTION 'Not authenticated' USING ERRCODE = '42501';
+    END IF;
+
+    SELECT c.server_id, c.type INTO v_server_id, v_type
+      FROM public.channels c
+     WHERE c.id = p_channel_id;
+
+    -- A channel the caller cannot view reads as absent.
+    IF v_server_id IS NULL OR NOT public.can_view_channel(v_caller, p_channel_id) THEN
+        RAISE EXCEPTION 'Channel not found' USING ERRCODE = 'P0002';
+    END IF;
+    IF v_type IS DISTINCT FROM 15 THEN
+        RAISE EXCEPTION 'Channel is not a forum' USING ERRCODE = '22023';
+    END IF;
+    IF NOT public.has_permission(v_caller, v_server_id, 'SEND_MESSAGES', p_channel_id) THEN
+        RAISE EXCEPTION 'Unauthorized: SEND_MESSAGES required' USING ERRCODE = '42501';
+    END IF;
+    PERFORM public.refuse_timed_out_caller(v_server_id);
+
+    IF char_length(v_title) NOT BETWEEN 1 AND 100 THEN
+        RAISE EXCEPTION 'Post title must be 1 to 100 characters' USING ERRCODE = '22023';
+    END IF;
+    v_tags := public.forum_post_tags_checked(p_channel_id, v_caller, v_server_id, p_tag_ids, '{}');
+
+    INSERT INTO public.messages (channel_id, content, is_system, metadata)
+    VALUES (p_channel_id,
+            '[{"type": "text", "text": "started a thread"}]'::jsonb, true,
+            jsonb_build_object('type', 'thread_created', 'actor_id', v_caller, 'thread_id', v_thread_id,
+                               'thread_name', v_title, 'standalone', true))
+    RETURNING id INTO v_notice_id;
+
+    INSERT INTO public.threads (id, channel_id, parent_message_id, name, created_by, applied_tags)
+    VALUES (v_thread_id, p_channel_id, v_notice_id, v_title, v_caller, v_tags);
+
+    INSERT INTO public.thread_members (thread_id, user_id)
+    VALUES (v_thread_id, v_caller)
+    ON CONFLICT (thread_id, user_id) DO NOTHING;
+
+    UPDATE public.threads SET member_count = 1 WHERE id = v_thread_id;
+
+    RETURN v_thread_id;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.forum_post_open(uuid, text, uuid[]) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.forum_post_open(uuid, text, uuid[]) TO authenticated, service_role;
+
+-- p_message: content, encrypted, encryption_metadata, megolm_session_id, megolm_message_index,
+-- metadata and media_paths of the starter, as a client inserts a thread message.
+CREATE OR REPLACE FUNCTION public.create_forum_post(
+    p_channel_id uuid, p_title text, p_tag_ids uuid[] DEFAULT '{}', p_message jsonb DEFAULT '{}')
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY INVOKER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+    v_thread uuid;
+    v_row jsonb;
+    v_notice jsonb;
+BEGIN
+    IF jsonb_typeof(COALESCE(p_message, '{}'::jsonb)) <> 'object' THEN
+        RAISE EXCEPTION 'p_message must be an object' USING ERRCODE = '22023';
+    END IF;
+
+    PERFORM set_config('harmony.forum_post_open', 'on', true);
+    v_thread := public.forum_post_open(p_channel_id, p_title, p_tag_ids);
+    PERFORM set_config('harmony.forum_post_open', '', true);
+
+    INSERT INTO public.messages AS m
+           (channel_id, thread_id, user_id, content, encrypted, encryption_metadata,
+            megolm_session_id, megolm_message_index, metadata, media_paths)
+    SELECT p_channel_id, v_thread, public.get_current_profile_id(), r.content, COALESCE(r.encrypted, false),
+           r.encryption_metadata, r.megolm_session_id, r.megolm_message_index,
+           COALESCE(r.metadata, '{}'::jsonb), r.media_paths
+      FROM jsonb_populate_record(NULL::public.messages, p_message) r
+    RETURNING to_jsonb(m.*) INTO v_row;
+
+    -- AutoMod drops a blocked row; the post goes with it.
+    IF v_row IS NULL THEN
+        v_notice := public.get_automod_block_notice(p_channel_id);
+        RAISE EXCEPTION 'AUTOMOD_BLOCKED:%', COALESCE(v_notice ->> 'rule_type', '')
+            USING ERRCODE = 'P0001',
+                  DETAIL = COALESCE(v_notice, '{}'::jsonb)::text,
+                  HINT = COALESCE(v_notice ->> 'message', 'This message was blocked by the server''s AutoMod.');
+    END IF;
+
+    RETURN jsonb_build_object('thread_id', v_thread, 'message', v_row);
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.create_forum_post(uuid, text, uuid[], jsonb) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.create_forum_post(uuid, text, uuid[], jsonb) TO authenticated, service_role;
+
+-- The post's author while it is unlocked, or MANAGE_THREADS.
+CREATE OR REPLACE FUNCTION public.set_forum_post_tags(p_thread_id uuid, p_tag_ids uuid[])
+RETURNS uuid[]
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+    v_caller uuid := public.get_current_profile_id();
+    v_thread public.threads%ROWTYPE;
+    v_server_id uuid;
+    v_type smallint;
+    v_moderator boolean;
+    v_tags uuid[];
+BEGIN
+    IF v_caller IS NULL THEN
+        RAISE EXCEPTION 'Not authenticated' USING ERRCODE = '42501';
+    END IF;
+    SELECT * INTO v_thread FROM public.threads WHERE id = p_thread_id FOR UPDATE;
+    SELECT c.server_id, c.type INTO v_server_id, v_type FROM public.channels c WHERE c.id = v_thread.channel_id;
+    IF v_thread.id IS NULL OR NOT public.can_view_channel(v_caller, v_thread.channel_id) THEN
+        RAISE EXCEPTION 'Thread not found' USING ERRCODE = 'P0002';
+    END IF;
+    IF v_type IS DISTINCT FROM 15 THEN
+        RAISE EXCEPTION 'Thread is not a forum post' USING ERRCODE = '22023';
+    END IF;
+
+    v_moderator := public.has_permission(v_caller, v_server_id, 'MANAGE_THREADS', v_thread.channel_id);
+    IF NOT v_moderator AND (v_thread.created_by IS DISTINCT FROM v_caller OR v_thread.locked IS TRUE) THEN
+        RAISE EXCEPTION 'Unauthorized: MANAGE_THREADS required' USING ERRCODE = '42501';
+    END IF;
+    PERFORM public.refuse_timed_out_caller(v_server_id);
+
+    v_tags := public.forum_post_tags_checked(v_thread.channel_id, v_caller, v_server_id, p_tag_ids,
+                                             v_thread.applied_tags);
+    UPDATE public.threads SET applied_tags = v_tags WHERE id = p_thread_id
+    RETURNING applied_tags INTO v_tags;
+    RETURN v_tags;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.set_forum_post_tags(uuid, uuid[]) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.set_forum_post_tags(uuid, uuid[]) TO authenticated, service_role;
+
+-- MANAGE_THREADS. Pinning a post unpins the forum's other one.
+CREATE OR REPLACE FUNCTION public.set_forum_post_pinned(p_thread_id uuid, p_pinned boolean)
+RETURNS boolean
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+    v_caller uuid := public.get_current_profile_id();
+    v_channel uuid;
+    v_server_id uuid;
+    v_type smallint;
+BEGIN
+    IF v_caller IS NULL THEN
+        RAISE EXCEPTION 'Not authenticated' USING ERRCODE = '42501';
+    END IF;
+    SELECT t.channel_id, c.server_id, c.type INTO v_channel, v_server_id, v_type
+      FROM public.threads t JOIN public.channels c ON c.id = t.channel_id
+     WHERE t.id = p_thread_id;
+    IF v_channel IS NULL OR NOT public.can_view_channel(v_caller, v_channel) THEN
+        RAISE EXCEPTION 'Thread not found' USING ERRCODE = 'P0002';
+    END IF;
+    IF v_type IS DISTINCT FROM 15 THEN
+        RAISE EXCEPTION 'Thread is not a forum post' USING ERRCODE = '22023';
+    END IF;
+    IF NOT public.has_permission(v_caller, v_server_id, 'MANAGE_THREADS', v_channel) THEN
+        RAISE EXCEPTION 'Unauthorized: MANAGE_THREADS required' USING ERRCODE = '42501';
+    END IF;
+
+    IF p_pinned IS TRUE THEN
+        UPDATE public.threads SET pinned = false
+         WHERE channel_id = v_channel AND pinned AND id <> p_thread_id;
+    END IF;
+    UPDATE public.threads SET pinned = COALESCE(p_pinned, false) WHERE id = p_thread_id;
+    RETURN COALESCE(p_pinned, false);
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.set_forum_post_pinned(uuid, boolean) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.set_forum_post_pinned(uuid, boolean) TO authenticated, service_role;
+
+-- One page of a forum's posts. Open posts (p_archived false) put the pinned post first on the
+-- first page; later pages continue from (p_before_at, p_before_id) of the last row's sort_at and
+-- id. 'activity' sorts by the latest message, 'creation' by the post's creation. Tags match any.
+-- p_query matches the title, and the starter's text when it is not encrypted.
+CREATE OR REPLACE FUNCTION public.list_forum_posts(
+    p_channel_id uuid,
+    p_sort text DEFAULT 'activity',
+    p_tag_ids uuid[] DEFAULT NULL,
+    p_query text DEFAULT NULL,
+    p_archived boolean DEFAULT false,
+    p_limit integer DEFAULT 30,
+    p_before_at timestamptz DEFAULT NULL,
+    p_before_id uuid DEFAULT NULL)
+RETURNS TABLE (
+    id uuid,
+    channel_id uuid,
+    name text,
+    created_by uuid,
+    created_at timestamptz,
+    archived boolean,
+    locked boolean,
+    pinned boolean,
+    applied_tags uuid[],
+    message_count integer,
+    member_count integer,
+    last_message_at timestamptz,
+    sort_at timestamptz,
+    is_member boolean,
+    starter jsonb,
+    reaction_count integer,
+    reacted boolean)
+LANGUAGE sql
+STABLE
+SECURITY INVOKER
+SET search_path = public, pg_temp
+AS $$
+    WITH me AS (SELECT public.get_current_profile_id() AS id),
+    q AS (SELECT NULLIF(lower(btrim(COALESCE(p_query, ''))), '') AS text),
+    fs AS (SELECT s.default_reaction_emoji, s.default_reaction_emoji_id
+             FROM public.forum_settings s WHERE s.channel_id = p_channel_id),
+    posts AS (
+        SELECT t.*,
+               CASE WHEN p_sort = 'creation' THEN t.created_at
+                    ELSE COALESCE(t.last_message_at, t.created_at) END AS sort_key
+          FROM public.threads t
+         WHERE t.channel_id = p_channel_id
+           AND COALESCE(t.archived, false) = COALESCE(p_archived, false)
+           AND (p_tag_ids IS NULL OR cardinality(p_tag_ids) = 0 OR t.applied_tags && p_tag_ids)
+    )
+    SELECT p.id, p.channel_id, p.name, p.created_by, p.created_at, COALESCE(p.archived, false),
+           COALESCE(p.locked, false), p.pinned, p.applied_tags, COALESCE(p.message_count, 0),
+           COALESCE(p.member_count, 0), p.last_message_at, p.sort_key,
+           EXISTS (SELECT 1 FROM public.thread_members tm, me
+                    WHERE tm.thread_id = p.id AND tm.user_id = me.id),
+           CASE WHEN s.id IS NULL THEN NULL ELSE jsonb_build_object(
+               'id', s.id, 'user_id', s.user_id, 'bot_id', s.bot_id, 'content', s.content,
+               'encrypted', s.encrypted, 'encryption_metadata', s.encryption_metadata,
+               'megolm_session_id', s.megolm_session_id, 'megolm_message_index', s.megolm_message_index,
+               'metadata', s.metadata, 'is_deleted', s.is_deleted, 'created_at', s.created_at) END,
+           COALESCE(r.n, 0)::integer,
+           COALESCE(r.mine, false)
+      FROM posts p
+      CROSS JOIN q
+      LEFT JOIN LATERAL (
+          SELECT m.* FROM public.messages m
+           WHERE m.thread_id = p.id AND m.is_system IS NOT TRUE
+           ORDER BY m.created_at, m.id
+           LIMIT 1) s ON true
+      LEFT JOIN LATERAL (
+          SELECT count(*) AS n, bool_or(x.user_id = (SELECT me.id FROM me)) AS mine
+            FROM public.reactions x, fs
+           WHERE s.id IS NOT NULL AND x.message_id = s.id
+             AND ((fs.default_reaction_emoji_id IS NOT NULL AND x.emoji_id = fs.default_reaction_emoji_id)
+                  OR (fs.default_reaction_emoji IS NOT NULL AND x.emoji_id IS NULL
+                      AND x.custom_emoji_content = fs.default_reaction_emoji))) r ON true
+     WHERE (q.text IS NULL
+            OR strpos(lower(p.name), q.text) > 0
+            OR (s.id IS NOT NULL AND s.encrypted IS NOT TRUE
+                AND strpos(lower(jsonb_path_query_array(s.content, '$[*] ? (@.type == "text").text')::text),
+                           q.text) > 0))
+       AND (p_before_at IS NULL
+            OR (NOT (p.pinned AND NOT COALESCE(p_archived, false))
+                AND (p.sort_key, p.id) < (p_before_at, COALESCE(p_before_id, 'ffffffff-ffff-ffff-ffff-ffffffffffff'::uuid))))
+     ORDER BY (p.pinned AND NOT COALESCE(p_archived, false)) DESC, p.sort_key DESC, p.id DESC
+     LIMIT LEAST(GREATEST(COALESCE(p_limit, 30), 1), 100)
+$$;
+
+REVOKE ALL ON FUNCTION public.list_forum_posts(uuid, text, uuid[], text, boolean, integer, timestamptz, uuid) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.list_forum_posts(uuid, text, uuid[], text, boolean, integer, timestamptz, uuid) TO authenticated, service_role;
+
+-- ---------------------------------------------------------------------------
+-- Forum settings and tags
+-- ---------------------------------------------------------------------------
+
+-- Server of p_channel_id when it is a forum of a server hosted here whose caller owns it or
+-- holds MANAGE_CHANNELS in the forum.
+CREATE OR REPLACE FUNCTION public.forum_manager_server(p_channel_id uuid)
+RETURNS uuid
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+    v_caller uuid := public.get_current_profile_id();
+    v_server uuid;
+    v_type smallint;
+    v_local boolean;
+    v_owner uuid;
+BEGIN
+    IF v_caller IS NULL THEN
+        RAISE EXCEPTION 'Not authenticated' USING ERRCODE = '42501';
+    END IF;
+    SELECT c.server_id, c.type, s.is_local_server, s.owner INTO v_server, v_type, v_local, v_owner
+      FROM public.channels c JOIN public.servers s ON s.id = c.server_id
+     WHERE c.id = p_channel_id;
+    IF v_server IS NULL OR NOT public.can_view_channel(v_caller, p_channel_id) THEN
+        RAISE EXCEPTION 'Channel not found' USING ERRCODE = 'P0002';
+    END IF;
+    IF v_type IS DISTINCT FROM 15 THEN
+        RAISE EXCEPTION 'Channel is not a forum' USING ERRCODE = '22023';
+    END IF;
+    IF v_local IS NOT TRUE
+       OR NOT (v_owner = v_caller OR public.has_permission(v_caller, v_server, 'MANAGE_CHANNELS', p_channel_id)) THEN
+        RAISE EXCEPTION 'Unauthorized: MANAGE_CHANNELS required' USING ERRCODE = '42501';
+    END IF;
+    RETURN v_server;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.forum_manager_server(uuid) FROM PUBLIC, anon, authenticated;
+
+CREATE OR REPLACE FUNCTION public.update_forum_settings(
+    p_channel_id uuid,
+    p_default_sort text,
+    p_default_layout text,
+    p_require_tag boolean,
+    p_default_reaction_emoji text DEFAULT NULL,
+    p_default_reaction_emoji_id uuid DEFAULT NULL)
+RETURNS public.forum_settings
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+    v_server uuid := public.forum_manager_server(p_channel_id);
+    v_emoji text := NULLIF(btrim(COALESCE(p_default_reaction_emoji, '')), '');
+    v_row public.forum_settings%ROWTYPE;
+BEGIN
+    IF p_default_reaction_emoji_id IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM public.emojis e
+         WHERE e.id = p_default_reaction_emoji_id AND e.server_id = v_server AND e.deleted_at IS NULL) THEN
+        RAISE EXCEPTION 'FORUM_EMOJI_UNKNOWN' USING ERRCODE = '22023',
+            HINT = 'The emoji is not an emoji of this server.';
+    END IF;
+    IF p_default_reaction_emoji_id IS NOT NULL THEN
+        v_emoji := NULL;
+    END IF;
+
+    INSERT INTO public.forum_settings AS fs
+           (channel_id, default_sort, default_layout, require_tag,
+            default_reaction_emoji, default_reaction_emoji_id, updated_at)
+    VALUES (p_channel_id, COALESCE(p_default_sort, 'activity'), COALESCE(p_default_layout, 'list'),
+            COALESCE(p_require_tag, false), v_emoji, p_default_reaction_emoji_id, now())
+    ON CONFLICT (channel_id) DO UPDATE
+       SET default_sort = EXCLUDED.default_sort,
+           default_layout = EXCLUDED.default_layout,
+           require_tag = EXCLUDED.require_tag,
+           default_reaction_emoji = EXCLUDED.default_reaction_emoji,
+           default_reaction_emoji_id = EXCLUDED.default_reaction_emoji_id,
+           updated_at = now()
+    RETURNING * INTO v_row;
+
+    PERFORM public.forum_changed(p_channel_id);
+    RETURN v_row;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.update_forum_settings(uuid, text, text, boolean, text, uuid) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.update_forum_settings(uuid, text, text, boolean, text, uuid) TO authenticated, service_role;
+
+-- p_tags: the forum's whole tag list, in order, [{id?, name, emoji?, emoji_id?, moderated?}].
+-- Tags left out are deleted; an item without a known id of this forum is added.
+CREATE OR REPLACE FUNCTION public.save_forum_tags(p_channel_id uuid, p_tags jsonb)
+RETURNS SETOF public.forum_tags
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+    v_server uuid := public.forum_manager_server(p_channel_id);
+    v_item jsonb;
+    v_pos integer := 0;
+    v_id uuid;
+    v_name text;
+    v_emoji text;
+    v_emoji_id uuid;
+    v_keep uuid[] := '{}';
+    v_names text[] := '{}';
+BEGIN
+    IF jsonb_typeof(COALESCE(p_tags, '[]'::jsonb)) <> 'array' THEN
+        RAISE EXCEPTION 'p_tags must be an array' USING ERRCODE = '22023';
+    END IF;
+    IF jsonb_array_length(COALESCE(p_tags, '[]'::jsonb)) > 20 THEN
+        RAISE EXCEPTION 'FORUM_TAGS_LIMIT' USING ERRCODE = '22023', HINT = 'A forum has at most 20 tags.';
+    END IF;
+
+    -- Ids of this forum the list keeps.
+    SELECT COALESCE(array_agg(ft.id), '{}') INTO v_keep
+      FROM public.forum_tags ft
+     WHERE ft.channel_id = p_channel_id
+       AND ft.id IN (SELECT (e ->> 'id')::uuid
+                       FROM jsonb_array_elements(COALESCE(p_tags, '[]'::jsonb)) e
+                      WHERE (e ->> 'id') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$');
+
+    DELETE FROM public.forum_tags ft
+     WHERE ft.channel_id = p_channel_id AND NOT (ft.id = ANY (v_keep));
+
+    FOR v_item IN SELECT e FROM jsonb_array_elements(COALESCE(p_tags, '[]'::jsonb)) e LOOP
+        IF jsonb_typeof(v_item) <> 'object' THEN
+            RAISE EXCEPTION 'each tag is an object' USING ERRCODE = '22023';
+        END IF;
+        v_name := public.sanitize_profile_string(v_item ->> 'name', 20, false);
+        IF COALESCE(v_name, '') = '' THEN
+            RAISE EXCEPTION 'FORUM_TAG_NAME' USING ERRCODE = '22023', HINT = 'A tag name is 1 to 20 characters.';
+        END IF;
+        IF lower(v_name) = ANY (v_names) THEN
+            RAISE EXCEPTION 'FORUM_TAG_DUPLICATE' USING ERRCODE = '22023', HINT = 'Two tags have the same name.';
+        END IF;
+        v_names := v_names || lower(v_name);
+
+        v_emoji := NULLIF(btrim(COALESCE(v_item ->> 'emoji', '')), '');
+        v_emoji_id := CASE WHEN (v_item ->> 'emoji_id') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+                           THEN (v_item ->> 'emoji_id')::uuid END;
+        IF v_emoji_id IS NOT NULL THEN
+            IF NOT EXISTS (SELECT 1 FROM public.emojis e
+                            WHERE e.id = v_emoji_id AND e.server_id = v_server AND e.deleted_at IS NULL) THEN
+                RAISE EXCEPTION 'FORUM_EMOJI_UNKNOWN' USING ERRCODE = '22023',
+                    HINT = 'The emoji is not an emoji of this server.';
+            END IF;
+            v_emoji := NULL;
+        END IF;
+
+        v_id := CASE WHEN (v_item ->> 'id') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+                       AND (v_item ->> 'id')::uuid = ANY (v_keep)
+                     THEN (v_item ->> 'id')::uuid END;
+        IF v_id IS NULL THEN
+            INSERT INTO public.forum_tags (channel_id, name, emoji, emoji_id, moderated, position)
+            VALUES (p_channel_id, v_name, v_emoji, v_emoji_id,
+                    COALESCE((v_item ->> 'moderated')::boolean, false), v_pos);
+        ELSE
+            UPDATE public.forum_tags
+               SET name = v_name, emoji = v_emoji, emoji_id = v_emoji_id,
+                   moderated = COALESCE((v_item ->> 'moderated')::boolean, false), position = v_pos
+             WHERE id = v_id;
+        END IF;
+        v_pos := v_pos + 1;
+    END LOOP;
+
+    PERFORM public.forum_changed(p_channel_id);
+    RETURN QUERY SELECT * FROM public.forum_tags WHERE channel_id = p_channel_id ORDER BY position, created_at;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.save_forum_tags(uuid, jsonb) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.save_forum_tags(uuid, jsonb) TO authenticated, service_role;
+
+COMMIT;

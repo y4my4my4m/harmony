@@ -391,6 +391,8 @@ interface Props {
   threadId?: string;
   /** The thread's channel; SEND_MESSAGES_IN_THREADS there gates the thread composer. */
   threadChannelId?: string;
+  /** The thread is locked: MANAGE_THREADS gates the composer (channel_send_permission). */
+  threadLocked?: boolean;
   conversationId?: string;
   /** Room of uploaded attachments ('c/<channel id>' or 'd/<conversation id>'); derived from
       channelId or conversationId when absent. */
@@ -589,7 +591,9 @@ async function refreshSendPermission() {
   const request = ++sendPermissionRequest;
   // A thread message needs SEND_MESSAGES_IN_THREADS, as messages_insert_member.
   const channelId = props.threadId ? props.threadChannelId : props.channelId;
-  const sendPermission = props.threadId ? Permission.SEND_MESSAGES_IN_THREADS : Permission.SEND_MESSAGES;
+  const sendPermission = props.threadId
+    ? (props.threadLocked ? Permission.MANAGE_THREADS : Permission.SEND_MESSAGES_IN_THREADS)
+    : Permission.SEND_MESSAGES;
   if (!channelId || props.conversationId) {
     isResolvingPermissions.value = false;
     canSendMessages.value = true;
@@ -623,7 +627,7 @@ async function refreshSendPermission() {
 }
 
 watch(
-  () => [props.channelId, props.threadId, props.threadChannelId, authStore.session?.user?.id, sendPermissionServerId.value],
+  () => [props.channelId, props.threadId, props.threadChannelId, props.threadLocked, authStore.session?.user?.id, sendPermissionServerId.value],
   () => { void refreshSendPermission(); },
   { immediate: true },
 );
@@ -647,6 +651,7 @@ const encryptedOnHome = computed(() => {
 
 const readOnlyPlaceholder = computed(() => {
   if (isResolvingPermissions.value) return t('message.composer.checkingPermissions');
+  if (props.threadId && props.threadLocked) return t('message.composer.threadLocked');
   if (props.threadId) return t('message.composer.noPermissionThread');
   return t('message.composer.noPermissionChannel');
 });
@@ -1727,7 +1732,8 @@ const inlineMediaType = computed<GifMediaType | null>(() => {
       restoreAttachments,
       focusEditor,
       insertAtCaret,
-      clearText
+      clearText,
+      send
     });
 
 

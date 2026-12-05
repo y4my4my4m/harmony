@@ -139,7 +139,7 @@ describe('POST /channels/:id/threads', () => {
       expect(args).toEqual({
         p_bot_id: BOT_ID, p_channel_id: PAIRED, p_name: 'From Discord',
         p_parent_message_id: STARTER, p_discord_thread_id: '1234567890123', p_discord_user: null,
-        p_created_at: null, p_starter_discord_user_id: null,
+        p_created_at: null, p_starter_discord_user_id: null, p_applied_tags: null, p_auto_archive_duration: null,
       })
       db.rows('discord_bridge_threads').push({ thread_id: THREAD, bridge_id: BRIDGE_ID, discord_thread_id: '1234567890123' })
       return { data: THREAD, error: null }
@@ -149,6 +149,21 @@ describe('POST /channels/:id/threads', () => {
       .send({ name: 'From Discord', message_id: STARTER, discord_thread_id: '1234567890123' })
     expect(res.status).toBe(201)
     expect(res.body).toMatchObject({ id: THREAD, channel_id: PAIRED, parent_message_id: STARTER, discord_thread_id: '1234567890123' })
+  })
+
+  it("passes the Discord thread's auto-archive duration and refuses one Discord does not use", async () => {
+    seed()
+    const calls: Record<string, unknown>[] = []
+    rpcs(async (_fn, args) => {
+      calls.push(args)
+      return { data: THREAD, error: null }
+    })
+    const create = (auto_archive_duration: unknown) => supertest(app()).post(`/api/v1/channels/${PAIRED}/threads`)
+      .send({ name: 'x', discord_thread_id: '1234567890123', auto_archive_duration })
+    expect((await create(10080)).status).toBe(201)
+    expect((await create(30)).status).toBe(400)
+    expect((await create('1440')).status).toBe(400)
+    expect(calls.map(c => c.p_auto_archive_duration)).toEqual([10080])
   })
 
   it('names the notice after the Discord member who started the thread, only for a paired thread', async () => {
@@ -206,7 +221,34 @@ describe('POST /channels/:id/threads', () => {
     expect((await post({ name: 'x', discord_thread_id: 'abc' })).status).toBe(400)
     expect((await post({ name: 'x', discord_thread_id: '1234567890123', created_at: 'yesterday' })).status).toBe(400)
     expect((await post({ name: 'x', discord_thread_id: '1234567890123', starter_discord_user_id: 'dana' })).status).toBe(400)
+    expect((await post({ name: 'x', applied_tags: 'question' })).status).toBe(400)
+    expect((await post({ name: 'x', applied_tags: ['question'] })).status).toBe(400)
+    expect((await post({ name: 'x', applied_tags: Array.from({ length: 6 }, () => STARTER) })).status).toBe(400)
     expect(mocks.rpc).not.toHaveBeenCalled()
+  })
+
+  it('opens a forum post with its tags and answers them', async () => {
+    seed()
+    const tag = '00000000-0000-0000-0000-0000000000f1'
+    rpcs(async (fn, args) => {
+      expect(fn).toBe('bot_create_thread')
+      expect(args).toMatchObject({ p_parent_message_id: null, p_applied_tags: [tag] })
+      db.rows('threads').push({ id: '00000000-0000-0000-0000-0000000000f7', channel_id: PAIRED, parent_message_id: STARTER,
+        name: 'Release 2.0', archived: false, locked: false, created_at: '2026-12-03T00:00:00Z', applied_tags: [tag] })
+      return { data: '00000000-0000-0000-0000-0000000000f7', error: null }
+    })
+    const res = await supertest(app()).post(`/api/v1/channels/${PAIRED}/threads`).send({ name: 'Release 2.0', applied_tags: [tag] })
+    expect(res.status).toBe(201)
+    expect(res.body.applied_tags).toEqual([tag])
+  })
+
+  it('answers a refused tag with its sentence and code', async () => {
+    seed()
+    mocks.rpc.mockResolvedValue({ data: null, error: { code: '42501', message: 'FORUM_TAG_MODERATED', hint: 'Only members who can manage threads apply or remove this tag.' } })
+    const res = await supertest(app()).post(`/api/v1/channels/${PAIRED}/threads`)
+      .send({ name: 'x', applied_tags: ['00000000-0000-0000-0000-0000000000f2'] })
+    expect(res.status).toBe(403)
+    expect(res.body).toEqual({ error: 'Only members who can manage threads apply or remove this tag.', code: 'FORUM_TAG_MODERATED' })
   })
 
   it('maps rpc refusals to statuses', async () => {

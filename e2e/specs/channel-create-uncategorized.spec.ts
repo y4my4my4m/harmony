@@ -24,6 +24,7 @@ test.afterAll(async () => {
 async function createIn(page: Page, name: string, priv: boolean) {
   const modal = page.getByRole('dialog', { name: 'Create channel' })
   await expect(modal).toBeVisible({ timeout: 15000 })
+  await expect(modal).toHaveAccessibleDescription('Add a new place for your community to gather')
   await modal.locator('input.modern-input').fill(name)
   if (priv) await modal.getByRole('switch').last().click()
   const created = page.waitForResponse((r) => r.url().includes('/rpc/create_channel'))

@@ -10,10 +10,11 @@
           loading="lazy"
         />
         <div v-else class="fedi-post__avatar fedi-post__avatar--placeholder">
+          <!-- eslint-disable-next-line vue/no-restricted-syntax -- the initial of an avatar placeholder -->
           {{ fediverse.authorName.charAt(0).toUpperCase() }}
         </div>
         <div class="fedi-post__author-info">
-          <span class="fedi-post__display-name">{{ fediverse.authorName }}</span>
+          <span class="fedi-post__display-name"><DisplayName :fallback="fediverse.authorName" /></span>
           <span class="fedi-post__handle">{{ fediverse.authorHandle }}</span>
         </div>
       </a>
@@ -99,6 +100,7 @@
 
 <script setup lang="ts">
 import { safeHref } from '@/utils/sanitize';
+import DisplayName from '@/components/DisplayName.vue'
 import Icon from '@/components/common/Icon.vue';
 import { softwareDisplayName } from '@/utils/fediverseSoftware';
 import { computed, ref } from 'vue';

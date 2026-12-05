@@ -86,7 +86,9 @@ vi.mock('@/services/UserEventChannel', () => ({
     on: (type: string, cb: (p: any) => void) => { userEvents.handlers[type] = cb; return () => { delete userEvents.handlers[type] } },
   },
 }))
-vi.mock('@/services/ActivityTracker', () => ({ activityTracker: new EventTarget() }))
+vi.mock('@/services/ActivityTracker', () => ({
+  activityTracker: Object.assign(new EventTarget(), { startTracking: () => {}, stopTracking: () => {} }),
+}))
 vi.mock('@/services/unifiedEmojiService', () => ({ loadEmojiData: vi.fn(), isLoaded: { value: true } }))
 vi.mock('@/utils/clientDeviceId', () => ({ getClientDeviceId: () => 'tab-1' }))
 const tokens = vi.hoisted(() => ({ current: 'member-1', listeners: new Set<(token: string) => void>() }))
@@ -103,8 +105,13 @@ const handOut = (token: string) => {
   for (const listener of [...tokens.listeners]) listener(token)
 }
 vi.mock('@/utils/debug', () => ({ debug: { log: vi.fn(), warn: vi.fn(), error: vi.fn() } }))
+const caps = vi.hoisted(() => ({ presencePlatforms: true }))
+vi.mock('@/services/instanceCapabilities', () => ({
+  hasCapability: (name: string) => name !== 'presence-platforms' || caps.presencePlatforms,
+}))
 
 import { userDataService } from '@/services/userDataService'
+import { activityTracker } from '@/services/ActivityTracker'
 import { UserStatus } from '@/types'
 
 const user = (id: string) => userDataService.getUser(id)
@@ -122,9 +129,68 @@ describe('presence', () => {
   it('heartbeats this tab and opens no Realtime Presence topic', () => {
     expect(db.calls).toContainEqual({
       fn: 'presence_heartbeat',
-      args: { p_device_id: 'tab-1', p_status: UserStatus.Online, p_is_mobile: false },
+      args: { p_device_id: 'tab-1', p_status: UserStatus.Online, p_is_mobile: false, p_platform: 'web', p_idle: false },
     })
     expect(db.channels.map((c) => c.topic)).not.toContain('harmony-global-presence')
+  })
+
+  it('a profile read keeps the presence already cached: profiles.status is the manual choice', async () => {
+    db.setRows([{ profile_id: FRIEND, status: UserStatus.Away, online: true, is_mobile: false }])
+    await userDataService.subscribeToContext('server-1', 'server', [FRIEND])
+    expect(user(FRIEND)?.status).toBe(UserStatus.Away)
+    await (userDataService as any).loadProfileRows([FRIEND])
+    expect(user(FRIEND)).toMatchObject({ status: UserStatus.Away, isOnline: true })
+  })
+
+  describe('idle', () => {
+    const lastHeartbeat = () => db.calls.filter((c) => c.fn === 'presence_heartbeat').at(-1)?.args
+    const idle = async (value: boolean) => {
+      activityTracker.dispatchEvent(new CustomEvent('idle-change', { detail: { idle: value } }))
+      await vi.waitFor(() => expect(lastHeartbeat()?.p_idle ?? (lastHeartbeat()?.p_status === UserStatus.Away)).toBe(value))
+    }
+
+    it('marks this device idle and keeps the chosen status, at once and without a status write', async () => {
+      await userDataService.initializeBackgroundFeatures()
+      db.calls.length = 0
+      await idle(true)
+      expect(lastHeartbeat()).toMatchObject({ p_status: UserStatus.Online, p_idle: true })
+      expect(user(ME)).toMatchObject({ status: UserStatus.Online, isIdle: true })
+      expect(db.updates).toEqual([])
+      await idle(false)
+      expect(lastHeartbeat()).toMatchObject({ p_status: UserStatus.Online, p_idle: false })
+      expect(user(ME)?.isIdle).toBe(false)
+    })
+
+    it('an idle device keeps checking in as idle, never offline', async () => {
+      await userDataService.cleanup()
+      vi.useFakeTimers()
+      try {
+        await userDataService.initialize(ME, 'me')
+        await userDataService.initializeBackgroundFeatures()
+        activityTracker.dispatchEvent(new CustomEvent('idle-change', { detail: { idle: true } }))
+        db.calls.length = 0
+        await vi.advanceTimersByTimeAsync(60 * 60_000)
+      } finally {
+        vi.useRealTimers()
+      }
+      expect(db.calls.some((c) => c.fn === 'presence_offline')).toBe(false)
+      const beats = db.calls.filter((c) => c.fn === 'presence_heartbeat')
+      expect(beats.length).toBeGreaterThanOrEqual(59)
+      expect(beats.every((c) => c.args.p_idle === true && c.args.p_status === UserStatus.Online)).toBe(true)
+    })
+
+    it('an instance without presence-platforms takes the three-argument call, idle as away', async () => {
+      caps.presencePlatforms = false
+      try {
+        await userDataService.initializeBackgroundFeatures()
+        await idle(true)
+        expect(lastHeartbeat()).toEqual({ p_device_id: 'tab-1', p_status: UserStatus.Away, p_is_mobile: false })
+        await idle(false)
+        expect(lastHeartbeat()).toEqual({ p_device_id: 'tab-1', p_status: UserStatus.Online, p_is_mobile: false })
+      } finally {
+        caps.presencePlatforms = true
+      }
+    })
   })
 
   it('reads a context through get_presence: a returned profile is online, any other offline', async () => {
@@ -442,10 +508,10 @@ describe('presence requests over time', () => {
     db.calls.length = 0
   }
 
-  it('an idle tab gone Offline sends presence_offline once, and again after it was back', async () => {
+  it('a tab gone Offline sends presence_offline once, and again after it was back', async () => {
     try {
       await startWithFakeTimers()
-      await (userDataService as any).handleAutomaticStatusChange({ status: UserStatus.Offline, reason: 'inactivity', inactiveTime: 15 * MINUTE })
+      await userDataService.updateCurrentUserStatus(UserStatus.Offline, false)
       await vi.advanceTimersByTimeAsync(3 * MINUTE)
       expect(count('presence_offline')).toBe(1)
       expect(count('presence_heartbeat')).toBe(0)

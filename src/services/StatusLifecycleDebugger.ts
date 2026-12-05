@@ -16,8 +16,7 @@ class StatusLifecycleDebugger {
   // Anonymous callbacks leak one listener per start/stop pair on
   // userDataService + activityTracker.
   private statusChangedListener: ((event: any) => void) | null = null
-  private activityResumedListener: ((event: any) => void) | null = null
-  private statusShouldChangeListener: ((event: any) => void) | null = null
+  private idleChangeListener: ((event: any) => void) | null = null
 
   /**
    * Start debug monitoring
@@ -36,19 +35,12 @@ class StatusLifecycleDebugger {
     }
     userDataService.addEventListener('status-changed', this.statusChangedListener)
 
-    this.activityResumedListener = (event: any) => {
-      const log = `👋 Activity resumed at ${new Date(event.detail.timestamp).toLocaleTimeString()}`
+    this.idleChangeListener = (event: any) => {
+      const log = event.detail.idle ? 'Device idle' : 'Device active'
       debug.log(log)
       this.logHistory.push(`${new Date().toLocaleTimeString()} - ${log}`)
     }
-    activityTracker.addEventListener('activity-resumed', this.activityResumedListener)
-
-    this.statusShouldChangeListener = (event: any) => {
-      const log = `😴 Auto status change suggested: ${UserStatus[event.detail.status]} (${event.detail.reason})`
-      debug.log(log)
-      this.logHistory.push(`${new Date().toLocaleTimeString()} - ${log}`)
-    }
-    activityTracker.addEventListener('status-should-change', this.statusShouldChangeListener)
+    activityTracker.addEventListener('idle-change', this.idleChangeListener)
   }
 
   /**
@@ -63,14 +55,9 @@ class StatusLifecycleDebugger {
       this.statusChangedListener = null
     }
 
-    if (this.activityResumedListener) {
-      activityTracker.removeEventListener('activity-resumed', this.activityResumedListener)
-      this.activityResumedListener = null
-    }
-
-    if (this.statusShouldChangeListener) {
-      activityTracker.removeEventListener('status-should-change', this.statusShouldChangeListener)
-      this.statusShouldChangeListener = null
+    if (this.idleChangeListener) {
+      activityTracker.removeEventListener('idle-change', this.idleChangeListener)
+      this.idleChangeListener = null
     }
   }
 
@@ -79,7 +66,6 @@ class StatusLifecycleDebugger {
    */
   getCurrentStatusInfo(): any {
     const currentUser = userDataService.getCurrentUser()
-    const activityState = activityTracker.getActivityState()
     
     return {
       user: currentUser ? {
@@ -90,10 +76,9 @@ class StatusLifecycleDebugger {
         isOnline: currentUser.isOnline
       } : null,
       activity: {
-        lastActivity: new Date(activityState.lastActivity).toLocaleTimeString(),
-        timeSinceLastActivity: `${Math.round(activityTracker.getTimeSinceLastActivity() / 1000)}s`,
-        isIdle: activityState.isIdle,
-        isAway: activityState.isAway
+        lastActivity: new Date(activityTracker.lastActivityAt()).toLocaleTimeString(),
+        timeSinceLastActivity: `${Math.round((Date.now() - activityTracker.lastActivityAt()) / 1000)}s`,
+        isIdle: activityTracker.isIdle(),
       },
       logHistory: this.logHistory.slice(-10) // Last 10 entries
     }
@@ -118,9 +103,7 @@ class StatusLifecycleDebugger {
   simulateInactivity(minutes: number): void {
     debug.log(`Simulating ${minutes} minutes of inactivity...`)
     
-    // Rewind the activity tracker's last-activity timestamp.
-    const millisecondsAgo = minutes * 60 * 1000
-    ;(activityTracker as any).lastActivity = Date.now() - millisecondsAgo
+    activityTracker.rewind(minutes * 60 * 1000)
     
     debug.log(`⏰ Last activity set to ${minutes} minutes ago`)
   }
@@ -168,8 +151,7 @@ if (typeof window !== 'undefined') {
   
   // Additional helpful functions
   ;(window as any).resetActivity = () => {
-    ;(activityTracker as any).lastActivity = Date.now()
-    activityTracker.resetStatusTracking()
+    activityTracker.rewind(0)
     return '🔄 Activity reset to now'
   }
   

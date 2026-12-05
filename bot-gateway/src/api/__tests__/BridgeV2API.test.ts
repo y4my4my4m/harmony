@@ -540,6 +540,21 @@ describe('POST /bridge/v2/status', () => {
     ])
   })
 
+  it('keeps the features it knows in the snapshot (2.9.0) and drops the rest', async () => {
+    const res = await supertest(makeApp()).post('/bridge/v2/status').set(auth).send({
+      version: '2.9.0',
+      discord: { connected: true },
+      guilds: [],
+      features: ['forums', 'forums', 'teleport', 7],
+    })
+    expect(res.status).toBe(200)
+    const [args] = rpcCalls('discord_bridge_report_status')
+    expect(args.p_snapshot).toEqual({ guilds: [], features: ['forums'] })
+
+    await supertest(makeApp()).post('/bridge/v2/status').set(auth).send({ version: '2.8.0', discord: { connected: true }, guilds: [] })
+    expect(rpcCalls('discord_bridge_report_status')[1].p_snapshot).toEqual({ guilds: [] })
+  })
+
   // discord_bridge_report_status stores the snapshot and selects a guild only from a connected report.
   it('passes a disconnected report on marked disconnected, with the guilds it carries', async () => {
     const res = await supertest(makeApp()).post('/bridge/v2/status').set(auth).send({

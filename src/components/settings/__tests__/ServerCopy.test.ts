@@ -27,6 +27,16 @@ vi.mock('@/services/emojiService', () => ({ uploadEmoji: vi.fn(), deleteEmoji: v
 vi.mock('@/stores/useInstanceSettings', () => ({ useInstanceSettingsStore: () => ({ settings: { maxCustomEmojisPerServer: 50 } }) }))
 vi.mock('@/stores/useProfile', () => ({ useProfileStore: () => ({ profile: { id: 'me' } }) }))
 vi.mock('@/composables/useConfirmDialog', () => ({ useConfirmDialog: () => ({ confirm: vi.fn(async () => true) }) }))
+vi.mock('@/components/DisplayName.vue', async () => {
+  const { defineComponent, h } = await import('vue')
+  return {
+    default: defineComponent({
+      name: 'DisplayName',
+      props: { userId: String, fallback: String },
+      setup: (props) => () => h('span', props.fallback),
+    }),
+  }
+})
 vi.mock('@/components/common/ServerIcon.vue', async () => {
   const { defineComponent, h } = await import('vue')
   return { default: defineComponent({ name: 'ServerIcon', setup: () => () => h('img') }) }

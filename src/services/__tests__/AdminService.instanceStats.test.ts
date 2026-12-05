@@ -17,7 +17,7 @@ const ADMIN_ROW = {
   age_seconds: 130,
   refreshing_elsewhere: false,
   approximate: ['posts_total'],
-  users_total: 16004, users_local: 1204, users_federated: 14800, users_suspended: 32, users_new_24h: 44,
+  users_total: 16004, users_local: 1204, users_federated: 14800, users_suspended: 32, users_new_24h: 44, users_local_new_24h: 6,
   servers_total: 301, servers_active_30d: 31,
   posts_total: 82800, posts_24h: 135,
   instances_total: 2000, instances_blocked: 50, instances_trusted: 80, instances_active_7d: 468, instances_new_24h: 5,
@@ -62,7 +62,7 @@ describe('mapInstanceStats', () => {
       ageSeconds: 130,
       refreshingElsewhere: false,
       approximate: ['posts_total'],
-      users: { total: 16004, local: 1204, federated: 14800, suspended: 32, new24h: 44 },
+      users: { total: 16004, local: 1204, federated: 14800, suspended: 32, new24h: 44, localNew24h: 6 },
       servers: { total: 301, active30d: 31 },
       posts: { total: 82800, last24h: 135 },
       instances: { total: 2000, blocked: 50, trusted: 80, active7d: 468, new24h: 5 },
@@ -88,9 +88,14 @@ describe('mapInstanceStats', () => {
     expect(stats.ageSeconds).toBeNull()
     expect(stats.refreshingElsewhere).toBe(true)
     expect(stats.approximate).toEqual([])
-    expect(stats.users).toEqual({ total: 0, local: 0, federated: 0, suspended: 0, new24h: 0 })
+    expect(stats.users).toEqual({ total: 0, local: 0, federated: 0, suspended: 0, new24h: 0, localNew24h: 0 })
     expect(stats.endpoints.successRate).toBe(100)
     expect(stats.database).toEqual({ sizeBytes: 0, connections: 3 })
+  })
+
+  it('reads local signups as unknown from a server without users_local_new_24h', () => {
+    const { users_local_new_24h: _, ...older } = ADMIN_ROW
+    expect(mapInstanceStats(older, 1).users.localNew24h).toBeNull()
   })
 })
 

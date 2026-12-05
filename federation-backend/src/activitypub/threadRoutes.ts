@@ -41,12 +41,14 @@ const CONTEXT = [
     serverId: 'harmony:serverId',
     channelName: 'harmony:channelName',
     channelId: 'harmony:channelId',
+    appliedTags: 'harmony:appliedTags',
+    pinned: 'harmony:pinned',
   },
 ];
 
 const THREAD_COLUMNS = `
   id, channel_id, parent_message_id, name, created_by, created_at, updated_at, archived, locked,
-  auto_archive_duration, message_count, member_count, last_message_at, ap_id,
+  auto_archive_duration, message_count, member_count, last_message_at, ap_id, applied_tags, pinned,
   parent:messages!threads_parent_message_id_fkey(id, metadata),
   creator:profiles!threads_created_by_fkey(username, federated_id)
 `;

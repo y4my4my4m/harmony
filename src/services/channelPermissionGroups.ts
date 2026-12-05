@@ -6,7 +6,7 @@ import { Permission } from '@/services/RoleService'
 // moderation bits, and CREATE_INVITE (an invite names no channel).
 // CREATE_PRIVATE_THREADS grants nothing and is absent. MANAGE_ROLES here is
 // Discord's Manage Permissions: the channel's overrides. MANAGE_WEBHOOKS
-// applies to text channels alone. Editing another user's messages is
+// applies to text and forum channels. Editing another user's messages is
 // owner/admin-only and lives outside the channel-override surface.
 // Group names are channel.edit.groups.<id>; labels and descriptions
 // channel.edit.perms.<KEY>.{label,description}.
@@ -45,11 +45,12 @@ const SHARED_GROUPS: PermissionGroup[] = [
     permissions: [
       { key: Permission.CREATE_PUBLIC_THREADS },
       { key: Permission.SEND_MESSAGES_IN_THREADS },
+      { key: Permission.MANAGE_THREADS },
     ],
   },
 ]
 
-// Webhooks post to text channels (assert_webhook_channel).
+// Webhooks post to text and forum channels (assert_webhook_channel).
 const TEXT_ONLY: ReadonlySet<Permission> = new Set([Permission.MANAGE_WEBHOOKS])
 
 const VOICE_GROUP: PermissionGroup = {
@@ -71,9 +72,10 @@ const VOICE_CHANNEL_GROUPS: PermissionGroup[] = [
   VOICE_GROUP,
 ]
 
-/** The groups a channel of `type` (0 text, 1 voice) offers. */
+/** The groups a channel of `type` (0 text, 1 voice, 15 forum) offers. */
 export function channelPermissionGroups(type: number | undefined): PermissionGroup[] {
-  return type === 1 ? VOICE_CHANNEL_GROUPS : SHARED_GROUPS
+  if (type === 1) return VOICE_CHANNEL_GROUPS
+  return SHARED_GROUPS
 }
 
 /** A category holds text and voice channels: every group, as Discord's category settings. */

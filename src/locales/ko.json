@@ -1197,6 +1197,10 @@
           "label": "스레드에서 메시지 보내기",
           "description": "스레드에서 답장합니다"
         },
+        "MANAGE_THREADS": {
+          "label": "스레드 관리",
+          "description": "스레드와 포럼 게시물 잠금, 고정, 닫기, 삭제 및 관리자 전용 태그 지정"
+        },
         "CONNECT": {
           "label": "연결",
           "description": "음성 채널에 참여합니다"
@@ -1304,13 +1308,15 @@
   "channel": {
     "create": "채널 만들기",
     "createNew": "커뮤니티가 모일 새로운 장소 추가",
+    "createIn": "{category} 카테고리",
     "channelName": "채널 이름",
     "channelType": "채널 유형",
     "text": "텍스트",
     "voice": "음성",
     "textDesc": "메시지, 이미지, GIF, 이모지, 의견, 농담 보내기",
     "voiceDesc": "음성, 비디오, 화면 공유로 함께 모이기",
-    "willBeAddedToCategory": "카테고리에 추가됩니다",
+    "forum": "포럼",
+    "forumDesc": "제목과 태그가 있는 게시물, 게시물마다 답글",
     "createButton": "채널 만들기",
     "delete": "채널 삭제",
     "settings": "채널 설정",
@@ -1360,6 +1366,7 @@
       },
       "textChannel": "텍스트 채널",
       "voiceChannel": "음성 채널",
+      "forumChannel": "포럼 채널",
       "typeHint": "채널 유형은 만든 후 변경할 수 없습니다",
       "noRoles": "역할 없음",
       "loadingRoles": "역할 불러오는 중...",
@@ -1444,6 +1451,10 @@
         "SEND_MESSAGES_IN_THREADS": {
           "label": "스레드에서 보내기",
           "description": "스레드 안에 메시지를 게시합니다."
+        },
+        "MANAGE_THREADS": {
+          "label": "스레드 관리",
+          "description": "여기서 스레드와 게시물을 잠그고, 고정하고, 닫고, 삭제하고 관리자 전용 태그를 지정합니다."
         },
         "CONNECT": {
           "label": "연결",
@@ -1606,6 +1617,7 @@
       "slowmodeOn": "슬로우 모드 켜짐: {seconds}초마다 메시지 1개",
       "checkingPermissions": "권한 확인 중...",
       "noPermissionThread": "이 스레드에서 메시지를 보낼 권한이 없습니다.",
+      "threadLocked": "이 스레드는 잠겼습니다. 스레드를 관리할 수 있는 멤버만 답글을 달 수 있습니다.",
       "noPermissionChannel": "이 채널에서 메시지를 보낼 권한이 없습니다.",
       "tooLongCount": "메시지가 너무 깁니다 ({count} / {max})",
       "tooLongToast": "메시지가 너무 깁니다 ({count} / {max}). 줄인 후 다시 시도하세요.",
@@ -2308,6 +2320,7 @@
     "status": "상태",
     "customStatus": "사용자 지정 상태",
     "online": "온라인",
+    "onlineMobile": "모바일에서 온라인",
     "idle": "자리 비움",
     "away": "자리 비움",
     "dnd": "방해 금지",
@@ -3587,6 +3600,12 @@
       "known": "서버 멤버와 내가 팔로우하는 사람",
       "following": "내가 팔로우하는 사람만",
       "failed": "설정을 저장하지 못했습니다"
+    },
+    "presencePhone": {
+      "title": "접속 상태",
+      "label": "휴대폰 사용 중임을 표시",
+      "description": "휴대폰이나 태블릿으로만 온라인일 때 다른 사람에게 상태 점 대신 휴대폰이 표시됩니다.",
+      "failed": "휴대폰 표시 설정을 저장하지 못했습니다"
     },
     "privacyPage": {
       "description": "나와 상호작용할 수 있는 사람을 정하고, 계정 보안을 관리하며, 데이터 사용 방식을 제어합니다.",
@@ -5460,7 +5479,8 @@
       "permission": "웹후크 관리 권한이 필요합니다.",
       "saveFailed": "웹후크를 저장하지 못했습니다"
     },
-    "disabledHere": "이 인스턴스에서 웹훅이 꺼져 있습니다."
+    "disabledHere": "이 인스턴스에서 웹훅이 꺼져 있습니다.",
+    "forumHint": "포럼에서 웹후크가 thread_name을 보내면 게시물을 만들고(applied_tags에 태그 ID 최대 5개), URL 끝에 ?thread_id=와 게시물 ID를 붙이면 그 게시물에 씁니다."
   },
   "floatingVideo": {
     "region": "비디오 플레이어",
@@ -6278,10 +6298,12 @@
     "smallCohort": "가입자 {n}명 미만",
     "noteSmall": "작은 코호트는 변동이 큽니다. {n}명 코호트에서는 계정 하나가 비율을 {points}%p 움직입니다.",
     "noteWindows": "비율은 기간이 끝난 계정만 집계합니다. 대시(-)는 아직 해당 계정이 없다는 뜻입니다. 서버, 푸시, 팔로우 수치는 현재 상태입니다.",
+    "noteSuspended": "정지된 계정은 가입과 정지됨에만 집계됩니다. 모든 비율은 정지되지 않은 계정을 기준으로 합니다.",
     "legend": "열 설명",
     "columns": {
       "cohort": "코호트",
       "signups": "가입",
+      "suspended": "정지됨",
       "joinedServer": "서버 참여",
       "joinedOther": "다른 사람의 서버 참여",
       "wroteDay1": "1일차 작성",
@@ -6295,6 +6317,7 @@
     },
     "help": {
       "signups": "기간 중 생성된 로컬 계정입니다.",
+      "suspended": "현재 정지된 코호트 계정입니다. 어떤 비율에도 포함되지 않습니다.",
       "joinedServer": "현재 하나 이상의 서버 멤버입니다.",
       "joinedOther": "현재 자신이 소유하지 않은 서버의 멤버입니다.",
       "wroteDay1": "가입 후 24시간 이내에 메시지나 게시물을 보냈습니다.",
@@ -7777,7 +7800,8 @@
       "databaseSize": "데이터베이스 크기",
       "totalSize": "전체 크기",
       "stats": {
-        "users": "전체 사용자",
+        "users": "로컬 사용자",
+        "federatedAccounts": "연합 계정 {count}개",
         "servers": "채팅 서버",
         "instances": "연합 인스턴스",
         "posts": "전체 게시물",
@@ -8143,9 +8167,11 @@
       "discordChannel": "Discord 채널",
       "choose": "선택…",
       "optionWithIssue": "#{name} ({issue})",
+      "forumName": "{name} (포럼)",
       "noHarmonyLeft": "이 서버의 모든 텍스트 채널이 이미 연결되어 있습니다.",
       "noDiscordLeft": "봇이 {guild}에서 연결되지 않은 텍스트 채널을 찾지 못했습니다. Discord에서 봇에게 다른 채널의 접근 권한을 주세요. 이 목록은 자동으로 업데이트됩니다.",
       "validation": {
+        "forum": "Harmony 포럼은 Discord 포럼과만 연결할 수 있습니다.",
         "both": "Harmony 채널과 Discord 채널을 선택하세요.",
         "blocked": "봇이 아직 {channel}을 사용할 수 없습니다. 위의 설명대로 먼저 Discord에서 권한을 고치세요."
       },
@@ -8762,7 +8788,8 @@
       "thread": "스레드",
       "dropHere": "여기에 채널을 놓으세요",
       "moved": "{name}을(를) {total}개 중 {position}번째로 옮겼습니다",
-      "moveFailed": "{name}을(를) 옮기지 못했습니다"
+      "moveFailed": "{name}을(를) 옮기지 못했습니다",
+      "forum": "포럼 채널"
     },
     "menu": {
       "editChannel": "채널 편집",
@@ -10607,13 +10634,17 @@
   },
   "adminSignupProviders": {
     "title": "로그인 서비스를 통한 새 계정",
-    "intro": "각 서비스로 처음 로그인할 때 누구에게 계정을 만들어 줄지 정합니다. 이미 계정이 있는 사람은 어느 설정이든 로그인할 수 있습니다.",
-    "follow": "가입 설정과 같음",
-    "open": "로그인한 모든 사람",
-    "domains": "이 도메인의 확인된 주소",
+    "intro": "각 제공자로 처음 로그인할 때 새 계정을 받을 사람을 선택하세요. 이미 계정이 있는 사람은 어느 경우든 로그인할 수 있습니다.",
+    "follow": "가입 설정을 따름",
+    "open": "{provider} 계정이 있는 누구나",
+    "domains": "지정한 도메인의 인증된 주소",
     "domainsLabel": "{provider}의 이메일 도메인",
     "domainsHint": "한 줄에 하나씩, 예: myschool.edu. 하위 도메인도 포함됩니다. 서비스가 주소를 확인된 것으로 알려야 합니다.",
-    "publicOpen": "{provider} 계정이 있는 누구나 여기에서 계정을 만들 수 있게 됩니다.",
+    "followOpenHint": "가입이 열려 있습니다. {provider} 계정이 있는 누구나 여기에서 계정을 만들 수 있습니다.",
+    "followInviteHint": "가입이 초대 전용입니다. {provider}(으)로 로그인해도 새 계정이 만들어지지 않습니다.",
+    "followClosedHint": "가입이 닫혀 있습니다. {provider}(으)로 로그인해도 새 계정이 만들어지지 않습니다.",
+    "followHint": "가입 페이지에서 계정을 만들 수 있을 때 {provider} 로그인으로도 계정이 만들어집니다.",
+    "openHint": "가입이 닫혀 있거나 초대 전용이어도 {provider} 계정이 있는 누구나 여기에서 계정을 만들 수 있습니다.",
     "switchOn": "인증 서비스가 아직 모든 새 계정을 거부합니다. 이 설정이 적용되도록 서버에서 harmony registration을 실행하세요.",
     "save": "저장",
     "saved": "로그인 서비스 가입 설정을 저장했습니다",
@@ -11300,7 +11331,6 @@
     "activity": "활동",
     "messages": "메시지",
     "voiceTime": "음성 시간",
-    "interactions": "상호작용",
     "chooseServer": "서버 선택:",
     "activeNow": "최근 1시간 내 활동",
     "activeToday": "오늘 활동",
@@ -11500,6 +11530,111 @@
       "apReaction": "내 게시물에 반응함",
       "apFavorite": "내 게시물을 좋아함",
       "apReblog": "내 게시물을 부스트함"
+    }
+  },
+  "forum": {
+    "newPost": {
+      "button": "새 게시물",
+      "heading": "새 게시물",
+      "titleLabel": "게시물 제목",
+      "titlePlaceholder": "제목",
+      "messageLabel": "메시지",
+      "submit": "게시",
+      "posting": "게시하는 중…",
+      "failed": "게시물을 만들 수 없습니다.",
+      "titleRequired": "게시물 제목을 입력하세요.",
+      "messageRequired": "메시지를 쓰거나 파일을 추가하세요."
+    },
+    "search": {
+      "placeholder": "검색하거나 게시물 시작…",
+      "label": "게시물 검색"
+    },
+    "sort": {
+      "label": "게시물 정렬",
+      "activity": "최근 활동",
+      "creation": "게시일"
+    },
+    "layout": {
+      "label": "레이아웃",
+      "list": "목록",
+      "gallery": "갤러리"
+    },
+    "tags": {
+      "pick": "태그",
+      "required": "필수",
+      "pickHint": "{max}개 중 {count}개 선택됨",
+      "moderated": "관리자 전용",
+      "filterLabel": "태그로 게시물 필터",
+      "clear": "지우기"
+    },
+    "guidelines": {
+      "title": "게시 가이드라인",
+      "label": "게시 가이드라인"
+    },
+    "list": {
+      "label": "게시물",
+      "loading": "게시물을 불러오는 중…",
+      "failed": "게시물을 불러올 수 없습니다.",
+      "more": "더 보기",
+      "emptyTitle": "아직 게시물이 없습니다",
+      "empty": "첫 게시물을 작성해 보세요.",
+      "noMatchTitle": "일치하는 게시물이 없습니다",
+      "noMatch": "다른 단어나 태그를 시도해 보세요."
+    },
+    "closed": {
+      "title": "닫힌 게시물",
+      "empty": "닫힌 게시물이 없습니다."
+    },
+    "post": {
+      "pinned": "고정됨",
+      "locked": "잠김",
+      "closed": "닫힘",
+      "starterDeleted": "원본 메시지가 삭제되었습니다",
+      "starterEncrypted": "암호화된 메시지",
+      "replies": "답글 {count}개",
+      "reactLabel": "포럼 반응으로 반응하기, 현재 {count}개",
+      "editTags": "태그 편집",
+      "pin": "게시물 고정",
+      "unpin": "게시물 고정 해제",
+      "tagsFailed": "태그를 저장할 수 없습니다.",
+      "pinFailed": "게시물을 고정할 수 없습니다."
+    },
+    "errors": {
+      "FORUM_TAG_LIMIT": "게시물에는 태그를 최대 5개까지 붙일 수 있습니다.",
+      "FORUM_TAG_UNKNOWN": "이 포럼에 더 이상 없는 태그가 있습니다.",
+      "FORUM_TAG_MODERATED": "스레드를 관리할 수 있는 멤버만 이 태그를 붙이거나 뗄 수 있습니다.",
+      "FORUM_TAG_REQUIRED": "이 포럼은 태그가 필요합니다.",
+      "FORUM_TAGS_LIMIT": "포럼에는 태그를 최대 20개까지 만들 수 있습니다.",
+      "FORUM_TAG_NAME": "태그 이름은 1~20자여야 합니다.",
+      "FORUM_TAG_DUPLICATE": "이름이 같은 태그가 두 개 있습니다.",
+      "FORUM_EMOJI_UNKNOWN": "이 서버의 이모지를 선택하세요."
+    },
+    "settings": {
+      "tab": "포럼",
+      "tagsTitle": "태그",
+      "tagsHint": "멤버는 게시물에 태그를 붙이고 태그로 필터링합니다. 최대 {max}개.",
+      "tagEmoji": "{name}의 이모지",
+      "tagUnnamed": "새 태그",
+      "tagName": "태그 이름",
+      "tagNamePlaceholder": "태그 이름",
+      "moveUp": "위로 이동",
+      "moveDown": "아래로 이동",
+      "clearEmoji": "이모지 제거",
+      "removeTag": "태그 삭제",
+      "addTag": "태그 추가",
+      "requireTag": "새 게시물에 태그 필수",
+      "reactionTitle": "기본 반응",
+      "reactionHint": "모든 게시물에 표시되며, 클릭하면 첫 메시지에 반응합니다.",
+      "reactionPick": "기본 반응 선택",
+      "reactionNone": "기본 반응 없음",
+      "sortTitle": "기본 정렬",
+      "layoutTitle": "기본 레이아웃",
+      "save": "포럼 설정 저장",
+      "saved": "포럼 설정을 저장했습니다",
+      "failed": "포럼 설정을 저장할 수 없습니다.",
+      "copyTagId": "태그 ID 복사",
+      "tagIdCopied": "태그 ID를 복사했습니다",
+      "tagIdCopyFailed": "태그 ID를 복사하지 못했습니다"
     }
   }
 }

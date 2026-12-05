@@ -44,9 +44,19 @@ The body is JSON (`application/json`) or form-encoded (`application/x-www-form-u
 | `avatar_url` | string | Avatar shown on this message instead of the webhook's avatar. |
 | `embeds` | object[] | Discord embeds, turned into text; see below. |
 | `flags` | integer | `4` (Discord's `SUPPRESS_EMBEDS`) posts the message without link previews. Other bits are ignored. |
+| `thread_name` | string | In a forum: opens a post with this title, 1 to 100 characters, whose first message is this one. |
+| `applied_tags` | string[] | With `thread_name`: up to 5 of the forum's tag IDs. |
 | `payload_json` | string | The other fields as a JSON string, for form-encoded bodies. |
 
-`allowed_mentions`, `tts`, `components`, `attachments`, `poll` and `thread_name` are ignored. A webhook always posts to the channel itself, never in a thread.
+`allowed_mentions`, `tts`, `components`, `attachments` and `poll` are ignored.
+
+### Threads and forum posts
+
+Add `?thread_id=<thread id>` to the URL to post in a thread of the webhook's channel, or in a post of its forum. The GitHub route takes it too.
+
+A webhook in a [forum](/use/forums) posts in posts only: each message carries `thread_name`, which opens a new post, or `?thread_id=`, which posts in an existing one, never both. `applied_tags` takes tag IDs (**Edit channel** → **Forum** → the copy button beside a tag); a moderated tag, an unknown tag or more than five are refused, and so is a post without a tag in a forum that requires one. The post is listed under the name the message was sent with. When the server's AutoMod blocks the first message, no post is opened.
+
+A locked thread or post refuses webhook messages.
 
 ### How the message is built
 
@@ -90,7 +100,7 @@ Add `?wait=true` to the URL to receive `200` and the message as a Discord messag
 }
 ```
 
-`id` and `channel_id` are Harmony UUIDs. `webhook_id` and `author.id` are the webhook's ID. `content` is the text as built above. `flags` is `4` when link previews were suppressed.
+`id` and `channel_id` are Harmony UUIDs. `channel_id` is the thread's or post's ID when the message is in one, as on Discord: a new post's ID for later `?thread_id=` messages. `webhook_id` and `author.id` are the webhook's ID. `content` is the text as built above. `flags` is `4` when link previews were suppressed.
 
 ## GitHub deliveries
 
@@ -112,7 +122,7 @@ Other events and actions answer `204` and post nothing. The token in the URL aut
 
 ## Where a webhook can post
 
-A webhook posts to a text channel of a server on this instance. It cannot post to an end-to-end encrypted channel. A channel holds at most 10 webhooks and a server at most 50.
+A webhook posts to a text channel or a forum of a server on this instance. It cannot post to an end-to-end encrypted channel. A channel holds at most 10 webhooks and a server at most 50.
 
 The server's AutoMod applies to webhook messages as to a bot's. A webhook stops working when its creator's account is suspended or deleted.
 
@@ -128,11 +138,18 @@ Error bodies follow Discord's format, `{ "message", "code" }`.
 |---|---|---|---|
 | `400` | `50006` | `Cannot send an empty message` | No text, or the body is not an object. |
 | `400` | `50035` | varies | `content`, `username` or `avatar_url` is not a string, `embeds` is not an array, `payload_json` is not a JSON object, the text is over the length limit, or an override breaks its rule. |
+| `400` | `50035` | varies | `thread_name` is not a string or not 1 to 100 characters, `applied_tags` is not a list of at most 5 tag IDs, `?thread_id=` is not an ID; or a tag is not the forum's, or the forum requires one. |
 | `400` | `50109` | `The request body contains invalid JSON.` | |
+| `400` | `220001` | `Webhooks posted to forum channels must have a thread_name or thread_id` | |
+| `400` | `220002` | `Webhooks posted to forum channels cannot have both a thread_name and thread_id` | |
+| `400` | `220003` | `Webhooks can only create threads in forum channels` | `thread_name` outside a forum. |
 | `401` | `50027` | `Invalid Webhook Token` | The ID or token is malformed, unknown, wrong or deactivated. All look alike. |
 | `403` | `CHANNEL_ENCRYPTED` | `This channel is end-to-end encrypted; webhooks cannot post to it` | |
-| `403` | `CHANNEL_UNSUPPORTED` | varies | The channel is not a text channel of a server on this instance. |
+| `403` | `CHANNEL_UNSUPPORTED` | varies | The channel is not a text channel or a forum of a server on this instance. |
 | `403` | `AUTOMOD_BLOCKED` | `Blocked by the server's AutoMod` | |
+| `403` | `50013` | `Only members who can manage threads apply this tag` | A moderated tag in `applied_tags`. |
+| `403` | `160005` | `Thread is locked` | |
+| `404` | `10003` | `Unknown Channel` | `?thread_id=` names no thread of the webhook's channel. |
 | `404` | `0` | `404: Not Found` | Another path under `/webhooks/channels/`. |
 | `405` | `0` | `405: Method Not Allowed` | A method other than `POST`. |
 | `413` | `40005` | `Request entity too large` | Over 64 KB, or 1 MB on the GitHub route. |

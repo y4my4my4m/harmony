@@ -30,6 +30,7 @@
             size="sm"
             style="width:32px;height:32px;"
             :status="otherUserStatus"
+            :is-mobile="!!conversation.other_user?.id && isOnPhone(conversation.other_user.id).value"
           />
           <div 
             v-if="isFederatedUser" 
@@ -60,7 +61,7 @@
           <template v-else>
             <h2 class="conversation-name">
               <DisplayName v-if="conversation.other_user?.id" :user-id="conversation.other_user.id" :fallback="conversation.other_user?.display_name || conversation.other_user?.username || t('common.loading')" />
-              <template v-else>{{ conversation.other_user?.display_name || conversation.other_user?.username || t('common.loading') }}</template>
+              <DisplayName v-else :fallback="conversation.other_user?.display_name || conversation.other_user?.username || t('common.loading')" />
             </h2>
             <div class="conversation-status">
               <span v-if="hasActiveCallNotJoined" class="call-status">
@@ -395,7 +396,8 @@ const {
   getUserDisplayName,
   subscribeToProfilePresence,
   unsubscribeFromProfilePresence,
-  getPresenceAwareStatus
+  getPresenceAwareStatus,
+  isOnPhone
 } = useUserData()
 
 const showSearchModal = ref(false)

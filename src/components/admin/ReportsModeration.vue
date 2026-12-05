@@ -48,8 +48,7 @@
             <template v-else-if="report.reporter_id || report.reporter_username">
               <Avatar :src="report.reporter_avatar_url" :alt="report.reporter_username ?? undefined" size="xs" />
               <span class="report-user-link" @click.stop="navigateToReportUser(report, 'reporter')">
-                <DisplayName v-if="report.reporter_id" :user-id="report.reporter_id" :fallback="(report.reporter_display_name || report.reporter_username) ?? undefined" />
-                <template v-else>{{ report.reporter_display_name || report.reporter_username }}</template>
+                <DisplayName :user-id="report.reporter_id" :fallback="(report.reporter_display_name || report.reporter_username) ?? undefined" />
               </span>
             </template>
             <span v-else class="report-anonymous">{{ t('admin.reports.anonymousReporter') }}</span>
@@ -58,8 +57,7 @@
           <div class="report-reported" v-if="report.reported_user_id || report.reported_user_username">
             <Avatar :src="report.reported_user_avatar_url" :alt="report.reported_user_username ?? undefined" size="xs" />
             <span class="report-user-link" @click.stop="navigateToReportUser(report, 'reported')">
-              <DisplayName v-if="report.reported_user_id" :user-id="report.reported_user_id" :fallback="(report.reported_user_display_name || report.reported_user_username) ?? undefined" />
-              <template v-else>{{ report.reported_user_display_name || report.reported_user_username }}</template>
+              <DisplayName :user-id="report.reported_user_id" :fallback="(report.reported_user_display_name || report.reported_user_username) ?? undefined" />
               <span v-if="!report.reported_user_is_local && report.reported_user_domain" class="federation-badge" :title="t('federation.federatedUser')">
                 @{{ report.reported_user_domain }}
               </span>

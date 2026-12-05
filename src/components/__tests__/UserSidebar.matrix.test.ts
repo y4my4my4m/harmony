@@ -51,11 +51,12 @@ vi.mock('@tanstack/vue-virtual', async () => {
   })) }
 })
 import UserSidebar from '../UserSidebar.vue'
+import { DisplayNameStub } from '../../../tests/helpers/displayNameStub'
 
 let wrapper: VueWrapper
 async function mountSidebar(windowed: boolean) {
   state.windowed = windowed
-  wrapper = shallowMount(UserSidebar, { global: { mocks: { $t: (key: string) => key }, stubs: { 'i18n-t': true } } })
+  wrapper = shallowMount(UserSidebar, { global: { mocks: { $t: (key: string) => key }, stubs: { 'i18n-t': true, DisplayName: DisplayNameStub } } })
   await flushPromises()
 }
 const row = (name: string) => wrapper.findAll('.bridged-user').find(item => item.text().includes(name))!

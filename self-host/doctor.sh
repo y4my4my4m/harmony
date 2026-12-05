@@ -307,6 +307,39 @@ check_activity_purge() {
 	fi
 }
 
+# pg_cron connects to each job's recorded nodename:nodeport. A restore from an install on another
+# port keeps that port and every run fails with "connection failed". Fields: active jobs on this
+# server with another port | active jobs | active jobs whose latest run in a day failed, with the
+# start of its message.
+check_scheduled_jobs() {
+	local row wrong active failing
+	row="$(db_sql <<'SQL' 2>/dev/null
+SELECT count(*) FILTER (WHERE j.nodeport <> current_setting('port')::integer
+                          AND (j.nodename IN (coalesce(nullif(current_setting('cron.host', true), ''), 'localhost'),
+                                              'localhost', '127.0.0.1', '::1', '')
+                               OR j.nodename LIKE '/%')),
+       count(*),
+       coalesce(string_agg(j.jobname || ' (' || last.msg || ')', ', ' ORDER BY j.jobname)
+                  FILTER (WHERE last.status = 'failed'), '')
+  FROM cron.job j
+  LEFT JOIN LATERAL (
+        SELECT d.status, left(regexp_replace(coalesce(d.return_message, ''), '[|\s]+', ' ', 'g'), 40) AS msg
+          FROM cron.job_run_details d
+         WHERE d.jobid = j.jobid AND d.start_time > now() - interval '1 day'
+         ORDER BY d.start_time DESC LIMIT 1) last ON true
+ WHERE j.active;
+SQL
+)" || { report WARN "scheduled jobs" "could not read cron.job: is pg_cron installed?" "harmony logs db"; return; }
+	IFS='|' read -r wrong active failing <<<"$row"
+	if [[ "${wrong:-0}" != 0 ]]; then
+		report FAIL "scheduled jobs" "$wrong of $active connect to another port than this database's ($(db_sql -c 'SHOW port' 2>/dev/null)): every run fails, and presence never times out, voice rosters keep people who left, purges stop" "harmony repair"
+	elif [[ -n "$failing" ]]; then
+		report WARN "scheduled jobs" "latest run failed: $failing" "harmony logs db"
+	else
+		report OK "scheduled jobs" "$active active, none failing in the last day"
+	fi
+}
+
 # --- database ------------------------------------------------------------------
 # supabase/volumes/db/roles.sql sets authenticator's password when Postgres creates the database;
 # the image skips its init scripts on every later start.
@@ -448,6 +481,7 @@ check_database() {
 
 	check_storage_origin
 	check_activity_purge
+	check_scheduled_jobs
 
 	local cfg_domain
 	cfg_domain="$(db_sql -c "SELECT config_value #>> '{}' FROM public.instance_config WHERE config_key = 'domain'" 2>/dev/null)"

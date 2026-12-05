@@ -12,7 +12,8 @@
 # E2E_PAIR_STACK_PORT (default 54490) is the second stack's gateway port and E2E_PAIR_STACK_SUBNET
 # its network's subnet (unset: one from Docker's pools; E2E_SUBNET is the first's); E2E_PAIR_PORT_A and
 # E2E_PAIR_PORT_B (54701, 54702) the backends' on 127.0.0.1; E2E_PAIR_SUBNET (198.51.100.0/24)
-# the network the backends federate over.
+# the network the backends federate over. E2E_PAIR_JOBS=1 makes each backend run its instance's
+# federation jobs (queue_federation_job notifications), as an instance's worker does.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -72,6 +73,8 @@ E2E_PAIR_GATEWAY_IP=$GATEWAY_IP
 E2E_PAIR_PORT_A=$PORT_A
 E2E_PAIR_PORT_B=$PORT_B
 E2E_PAIR_APP_URL=${BASE_URL:-http://localhost:5173}
+E2E_PAIR_JOBS=${E2E_PAIR_JOBS:-0}
+E2E_PAIR_JOB_DATABASE_URL=$([ "${E2E_PAIR_JOBS:-0}" = 1 ] && printf 'postgresql://postgres:%s@db:5432/postgres' "$(value "$a" E2E_DB_PASSWORD)" || true)
 E2E_UID=$(id -u)
 E2E_GID=$(id -g)
 

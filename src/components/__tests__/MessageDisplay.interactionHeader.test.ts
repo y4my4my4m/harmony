@@ -2,17 +2,19 @@
  * A bot reply to a slash command carries metadata.interaction: a line above it names the member
  * who used the command, and the name opens their profile. An invoker missing from the user cache
  * reads "Someone". Follow-ups carry the line too, and the reply always shows its header.
- * A bot the bots table hides is named from get_bot_profile; a bot neither returns is looked up once.
+ * A bot author reads from the user cache (userDataService.ensureBotsLoaded, getUser); a bridged
+ * person or a webhook speaking through a bot never looks the bot up.
  */
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, shallowMount, type VueWrapper } from '@vue/test-utils'
-import { computed, ref } from 'vue'
+import { computed, defineComponent, h, ref } from 'vue'
 import type { Message } from '@/types'
 
 const users = vi.hoisted(() => ({
   'a1111111-1111-4111-8111-111111111111': { id: 'a1111111-1111-4111-8111-111111111111', displayName: 'Alice', username: 'alice', isLocal: true, domain: 'home.test' },
-} as Record<string, { id: string; displayName: string; username: string; isLocal: boolean; domain: string }>))
+  'bot-1': { id: 'bot-1', displayName: 'Botty', username: 'botty', isLocal: true, domain: 'home.test', isBot: true },
+} as Record<string, { id: string; displayName: string; username: string; isLocal: boolean; domain: string; isBot?: boolean }>))
 
 const fetchUserProfile = vi.hoisted(() => vi.fn(async (id: string) => ({ id, username: id })))
 
@@ -29,32 +31,19 @@ function loose<T extends object>(fields: T): T {
   })
 }
 
-const botLookups = vi.hoisted(() => vi.fn())
-const botFailures = vi.hoisted(() => new Set<string>())
-const fetchBotProfile = vi.hoisted(() => vi.fn(async (_id: string): Promise<object | null> => null))
+const ensureBotsLoaded = vi.hoisted(() => vi.fn(async (_ids: string[]) => {}))
 
-// Answers the bot lookup of a bot row. Every other call resolves to no data.
+// Every supabase call resolves to no data.
 vi.mock('@/supabase', () => {
-  const bots: Record<string, object> = { 'bot-1': { id: 'bot-1', username: 'botty', display_name: 'Botty', avatar_url: '' } }
   const empty = (): unknown => new Proxy(function () {}, {
     get: (_t, key) => key === 'then'
       ? (resolve: (v: unknown) => unknown) => Promise.resolve({ data: null, error: null }).then(resolve)
       : empty(),
     apply: () => empty(),
   })
-  const botQuery = {
-    select: () => botQuery,
-    eq: (_column: string, id: string) => ({
-      maybeSingle: async () => {
-        botLookups(id)
-        if (botFailures.has(id)) return { data: null, error: { message: 'Failed to fetch' } }
-        return { data: bots[id] ?? null, error: null }
-      },
-    }),
-  }
-  return { supabase: new Proxy({}, { get: (_t, key) => key === 'from' ? (table: string) => (table === 'bots' ? botQuery : empty()) : empty() }) }
+  return { supabase: empty() }
 })
-vi.mock('@/services/botProfileService', () => ({ fetchBotProfile }))
+vi.mock('@/services/userDataService', () => ({ userDataService: loose({ ensureBotsLoaded }) }))
 vi.mock('@/composables/useT', async () => {
   const { createI18n } = await import('vue-i18n')
   const en = (await import('@/locales/en.json')).default
@@ -67,6 +56,14 @@ vi.mock('@/stores/useServerChannel', () => ({
   useServerChannelStore: () => loose({ currentServerId: null, currentServer: null, channels: [], servers: [] }),
 }))
 vi.mock('@/stores/useServerRoles', () => ({ useServerRolesStore: () => loose({ getUserRoleColor: () => null }) }))
+// The viewer's slash command lines: rows as given, placed by first reply or invocation time.
+const interactionRows = vi.hoisted(() => ({ value: [] as Array<{ id: string; at: number; replies: Array<{ created_at: string }> }> }))
+const interactionStore = vi.hoisted(() => ({ listen: vi.fn(), resync: vi.fn(async () => {}), noteMessage: vi.fn(), dismiss: vi.fn() }))
+vi.mock('@/stores/useBotInteractions', () => ({
+  useBotInteractionsStore: () => ({ ...interactionStore, rowsFor: () => interactionRows.value }),
+  interactionTime: (row: { at: number; replies: Array<{ created_at: string }> }) =>
+    row.replies[0] ? Date.parse(row.replies[0].created_at) : row.at,
+}))
 vi.mock('@/stores/useChat', () => ({
   useChatStore: () => loose({ hasNewerMessages: false, allMessagesLoaded: true, loadingOlderMessages: false }),
 }))
@@ -177,17 +174,27 @@ let wrapper: VueWrapper | null = null
 afterEach(() => {
   wrapper?.unmount()
   wrapper = null
-  botLookups.mockClear()
-  botFailures.clear()
+  ensureBotsLoaded.mockClear()
   vi.useRealTimers()
-  fetchBotProfile.mockReset()
-  fetchBotProfile.mockResolvedValue(null)
+  interactionRows.value = []
+  interactionStore.resync.mockClear()
+  interactionStore.noteMessage.mockClear()
+})
+
+// DisplayName as its props: the name the user cache gives, the server and colour it was asked for.
+const DisplayNameStub = defineComponent({
+  props: { userId: String, fallback: String, serverId: { type: String, default: null }, colored: Boolean },
+  setup: (p) => () => h('span', {
+    class: 'display-name-stub',
+    'data-server-id': String(p.serverId),
+    'data-colored': String(p.colored),
+  }, users[p.userId ?? '']?.displayName ?? p.fallback ?? p.userId),
 })
 
 async function mountList(messages: Message[]) {
   wrapper = shallowMount(MessageDisplay, {
     props: { messages, currentUserId: 'me', channelId: 'chan-1' },
-    global: { mocks: { $t: (key: string) => key } },
+    global: { mocks: { $t: (key: string) => key }, stubs: { DisplayName: DisplayNameStub } },
     attachTo: document.body,
   })
   await flushPromises()
@@ -238,49 +245,80 @@ describe('MessageDisplay interaction header', () => {
     expect(wrapper!.find('#message-m3 .message-header').exists()).toBe(false)
   })
 
-  it('ends a channel list with the slash command lines', async () => {
-    await mountList([message('m1', 0)])
-    const end = wrapper!.find('[data-testid="message-list-end"]')
-    expect(end.exists()).toBe(true)
-    expect(end.findComponent({ name: 'BotInteractionNotice' }).props()).toMatchObject({ channelId: 'chan-1', threadId: null })
+  it('draws the invoker through DisplayName, in the colour of their role', async () => {
+    await mountList([
+      message('m1', 0, { metadata: { interaction: { id: 'i1', name: 'weather', user_id: 'a1111111-1111-4111-8111-111111111111' } } }),
+    ])
+    const name = headerOf('m1').get('.display-name-stub')
+    expect(name.attributes('data-colored')).toBe('true')
+    expect(headerOf('m1').get('button.interaction-user').attributes('style')).toBeUndefined()
+  })
+})
+
+describe('MessageDisplay slash command lines', () => {
+  const line = (id: string, minutes: number, replyMinutes?: number) => ({
+    id,
+    at: at(minutes).getTime(),
+    replies: replyMinutes === undefined ? [] : [{ created_at: at(replyMinutes).toISOString() }],
+  })
+  const rowKeys = () => wrapper!.findAll('[data-row-key]').map((row) => row.attributes('data-row-key'))
+
+  it('places a line among the messages at its reply\'s time, as Discord places an ephemeral reply', async () => {
+    interactionRows.value = [line('r1', 1, 5)]
+    await mountList([message('m1', 0), message('m2', 10)])
+    expect(rowKeys()).toEqual(['msg-m1', 'interaction-r1', 'msg-m2'])
+  })
+
+  it('places a line still waiting for its reply at its invocation, after the newest message', async () => {
+    interactionRows.value = [line('r1', 20)]
+    await mountList([message('m1', 0), message('m2', 10)])
+    expect(rowKeys()).toEqual(['msg-m1', 'msg-m2', 'interaction-r1'])
+  })
+
+  it('heads the message after a line, which stands between it and the one before', async () => {
+    interactionRows.value = [line('r1', 1, 1)]
+    await mountList([message('m1', 0), message('m2', 2)])
+    expect(wrapper!.find('#message-m2 .message-header').exists()).toBe(true)
+  })
+
+  it('re-reads the lines of the list it opens, and notes the public replies in it', async () => {
+    interactionRows.value = [line('i1', 0)]
+    await mountList([
+      message('m1', 1, { metadata: { interaction: { id: 'i1', name: 'weather', user_id: 'a1111111-1111-4111-8111-111111111111' } } }),
+    ])
+    expect(interactionStore.resync).toHaveBeenCalledWith({ channelId: 'chan-1', threadId: null })
+    expect(interactionStore.noteMessage).toHaveBeenCalledWith(expect.objectContaining({ id: 'm1' }))
   })
 })
 
 describe('MessageDisplay bot author', () => {
-  it('names a bot the bots table hides from its profile', async () => {
-    fetchBotProfile.mockResolvedValue({ id: 'bot-private', username: 'weatherbot', displayName: 'Weatherbot', avatarUrl: '' })
-    await mountList([message('m1', 0, { bot_id: 'bot-private' })])
-    expect(fetchBotProfile).toHaveBeenCalledWith('bot-private')
-    expect(wrapper!.get('#message-m1 .username-text').text()).toBe('Weatherbot')
-  })
-
-  it('looks up a bot neither source returns once, however often its rows render', async () => {
-    await mountList([message('m1', 0, { bot_id: 'bot-gone' }), message('m2', 10, { bot_id: 'bot-gone' })])
-    await flushPromises()
-    expect(botLookups.mock.calls.filter(([id]) => id === 'bot-gone')).toHaveLength(1)
-    expect(fetchBotProfile).toHaveBeenCalledTimes(1)
-    expect(wrapper!.get('#message-m1 .username-text').text()).toBe('Bot-bot-gone')
-  })
-
-  it('asks again for a bot whose lookup failed, after 30 s and not before', async () => {
-    vi.useFakeTimers({ toFake: ['Date'] })
-    const lookups = () => botLookups.mock.calls.filter(([id]) => id === BOT_ID).length
-    botFailures.add(BOT_ID)
+  it('names a bot from the user cache and asks the cache for it', async () => {
     await mountList([message('m1', 0)])
-    await flushPromises()
-    expect(lookups()).toBe(1)
-    expect(fetchBotProfile).not.toHaveBeenCalled()
-    expect(wrapper!.get('#message-m1 .username-text').text()).not.toBe('Botty')
-
-    botFailures.clear()
-    await wrapper!.setProps({ messages: [message('m1', 0), message('m2', 10)] })
-    await flushPromises()
-    expect(lookups()).toBe(1)
-
-    vi.setSystemTime(Date.now() + 30_001)
-    await wrapper!.setProps({ messages: [message('m1', 0), message('m2', 10), message('m3', 20)] })
-    await flushPromises()
-    expect(lookups()).toBe(2)
+    expect(ensureBotsLoaded).toHaveBeenCalledWith([BOT_ID])
     expect(wrapper!.get('#message-m1 .username-text').text()).toBe('Botty')
+  })
+
+  it('draws no placeholder for a bot the cache does not hold yet', async () => {
+    await mountList([message('m1', 0, { bot_id: 'bot-gone' })])
+    expect(ensureBotsLoaded).toHaveBeenCalledWith(['bot-gone'])
+    expect(wrapper!.get('#message-m1 .username-text').text()).toBe('')
+  })
+
+  it('names a bridged person and never looks up the relay bot behind them', async () => {
+    await mountList([message('m1', 0, {
+      bot_id: 'relay-bot',
+      metadata: { discord_user: { id: '42', username: 'gus', display_name: 'Gus', avatar_url: null } },
+    } as Partial<Message>)])
+    expect(ensureBotsLoaded).not.toHaveBeenCalledWith(['relay-bot'])
+    expect(wrapper!.get('#message-m1 .username-text').text()).toBe('Gus')
+  })
+
+  it('names a webhook and never looks up the bot behind it', async () => {
+    await mountList([message('m1', 0, {
+      bot_id: 'hook-bot',
+      metadata: { webhook: { id: 'w1', name: 'Deploys', avatar_url: null } },
+    } as Partial<Message>)])
+    expect(ensureBotsLoaded).not.toHaveBeenCalledWith(['hook-bot'])
+    expect(wrapper!.get('#message-m1 .username-text').text()).toBe('Deploys')
   })
 })

@@ -53,7 +53,9 @@ vi.mock('@/supabase', () => {
   }
 })
 vi.mock('@/services/UserEventChannel', () => ({ userEventChannel: { on: () => () => {} } }))
-vi.mock('@/services/ActivityTracker', () => ({ activityTracker: new EventTarget() }))
+vi.mock('@/services/ActivityTracker', () => ({
+  activityTracker: Object.assign(new EventTarget(), { startTracking: () => {}, stopTracking: () => {} }),
+}))
 vi.mock('@/services/unifiedEmojiService', () => ({ loadEmojiData: vi.fn(), isLoaded: { value: true } }))
 vi.mock('@/utils/clientDeviceId', () => ({ getClientDeviceId: () => 'tab-1' }))
 vi.mock('@/services/realtimeMemberToken', () => ({ currentRealtimeToken: () => 'member-1', onMemberToken: () => () => {} }))

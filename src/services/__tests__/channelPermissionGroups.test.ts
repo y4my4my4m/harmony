@@ -15,6 +15,13 @@ describe('channelPermissionGroups', () => {
     expect(channelPermissionGroups(1).map(g => g.id)).toEqual(['general', 'messages', 'threads', 'voice'])
   })
 
+  it('a forum offers a text channel\'s groups, Manage Webhooks and Manage Threads included', () => {
+    const forum = keys(channelPermissionGroups(15))
+    expect(forum).toEqual(keys(channelPermissionGroups(0)))
+    expect(forum).toContain(Permission.MANAGE_WEBHOOKS)
+    expect(forum).toContain(Permission.MANAGE_THREADS)
+  })
+
   it('a category offers every permission of either channel type, once', () => {
     const category = keys(CATEGORY_PERMISSION_GROUPS)
     expect(new Set(category).size).toBe(category.length)

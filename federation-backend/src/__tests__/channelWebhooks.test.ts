@@ -205,7 +205,63 @@ describe('POST /webhooks/channels/:id/:token', () => {
       p_username: 'CI',
       p_avatar_url: 'https://cdn.example/a.png',
       p_suppress_embeds: false,
+      p_thread_id: null,
+      p_thread_name: null,
+      p_applied_tags: null,
     })
+  })
+
+  it('opens a forum post with thread_name and its tags, and names the thread with ?wait=true', async () => {
+    const h = hook()
+    const tag = randomUUID()
+    const thread = randomUUID()
+    rpc.mockResolvedValueOnce(posted({ id: 'm-2', channel_id: CHANNEL, thread_id: thread }))
+    const res = await post(`${h.id}/${h.token}?wait=true`, { content: 'Build 42 failed', thread_name: 'Build 42', applied_tags: [tag.toUpperCase()] })
+    expect(res.status).toBe(200)
+    expect(rpc.mock.calls[0][1]).toMatchObject({ p_thread_name: 'Build 42', p_applied_tags: [tag], p_thread_id: null })
+    expect(res.body.channel_id).toBe(thread)
+  })
+
+  it('posts in a thread named by ?thread_id on both routes', async () => {
+    const h = hook()
+    const thread = randomUUID()
+    expect((await post(`${h.id}/${h.token}?thread_id=${thread}`, { content: 'Build 43 passed' })).status).toBe(204)
+    expect(rpc.mock.calls[0][1]).toMatchObject({ p_thread_id: thread, p_thread_name: null })
+    const github = await supertest(app).post(`/webhooks/channels/${h.id}/${h.token}/github?thread_id=${thread}`)
+      .set('X-Real-IP', freshIp()).set('X-GitHub-Event', 'star')
+      .send({ action: 'created', repository: { full_name: 'o/r', html_url: 'https://github.com/o/r' }, sender: { login: 'x' } })
+    expect(github.status).toBe(204)
+    expect(rpc.mock.calls[1][1]).toMatchObject({ p_thread_id: thread })
+  })
+
+  it('refuses a malformed thread_id, thread_name or applied_tags before the database', async () => {
+    const h = hook()
+    expect((await post(`${h.id}/${h.token}?thread_id=12`, { content: 'x' })).body).toEqual({ message: 'thread_id is not a thread id', code: 50035 })
+    expect((await post(`${h.id}/${h.token}`, { content: 'x', thread_name: 7 })).status).toBe(400)
+    expect((await post(`${h.id}/${h.token}`, { content: 'x', thread_name: 'T', applied_tags: ['1234'] })).status).toBe(400)
+    const six = Array.from({ length: 6 }, () => randomUUID())
+    expect((await post(`${h.id}/${h.token}`, { content: 'x', thread_name: 'T', applied_tags: six })).status).toBe(400)
+    expect(rpc).not.toHaveBeenCalled()
+  })
+
+  it('maps forum refusals to Discord\'s codes', async () => {
+    const cases: Array<[string, number, number | string]> = [
+      ['WEBHOOK_FORUM_THREAD_REQUIRED: a forum takes a thread_name or a thread_id', 400, 220001],
+      ['WEBHOOK_FORUM_THREAD_CONFLICT: a forum takes a thread_name or a thread_id, not both', 400, 220002],
+      ['WEBHOOK_THREAD_NAME_FORUM_ONLY: webhooks open threads in forum channels only', 400, 220003],
+      ['WEBHOOK_UNKNOWN_THREAD: no such thread in this channel', 404, 10003],
+      ['WEBHOOK_THREAD_LOCKED: the thread is locked', 403, 160005],
+      ['WEBHOOK_INVALID_THREAD_NAME: thread_name must be 1 to 100 characters', 400, 50035],
+      ['FORUM_TAG_REQUIRED', 400, 50035],
+      ['FORUM_TAG_MODERATED', 403, 50013],
+      ['AUTOMOD_BLOCKED:keyword', 403, 'AUTOMOD_BLOCKED'],
+    ]
+    for (const [message, status, code] of cases) {
+      rpc.mockResolvedValueOnce({ data: null, error: { message } })
+      const h = hook()
+      const res = await post(`${h.id}/${h.token}`, { content: 'x', thread_name: 'T' })
+      expect([message, res.status, res.body.code]).toEqual([message, status, code])
+    }
   })
 
   it('returns the message with ?wait=true', async () => {

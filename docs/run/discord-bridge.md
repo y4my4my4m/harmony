@@ -126,7 +126,7 @@ Once channels are paired, the choice is locked: to bridge a different Discord se
 
 ## Pair channels
 
-Each pair links one Harmony text channel with one Discord text or announcement channel. On **Pair channels** (or **Paired channels** on the status page):
+Each pair links one Harmony text channel with one Discord text or announcement channel, or a Discord forum with a Harmony forum or text channel (see [Forums](#forums)). On **Pair channels** (or **Paired channels** on the status page):
 
 1. Under **Add a pair**, choose a **Harmony channel** and a **Discord channel**.
 2. Choose a **Direction**.
@@ -138,11 +138,11 @@ Each pair links one Harmony text channel with one Discord text or announcement c
 | **Discord → Harmony only** | Discord messages appear on Harmony; Harmony messages stay on Harmony |
 | **Harmony → Discord only** | Harmony messages appear on Discord; Discord messages stay on Discord |
 
-When channels have the same name on both sides (ignoring case, emoji and punctuation), **Channels with the same name** offers to pair them all at once, both ways.
+When channels have the same name on both sides (ignoring case, emoji and punctuation), **Channels with the same name** offers to pair them all at once, both ways. A forum matches only a forum.
 
 The Discord channel list marks channels the bot cannot use. A pair cannot be added while the bot **can't see** the Discord channel or, for a direction that posts to Discord, **can't post** there. **No webhook permission** does not block the pair, but Harmony messages then arrive under the bot's name with the author's name in bold instead of each sender's own name and picture.
 
-You can also pair from Discord: run `/bridge link` in the Discord channel and choose the Harmony channel from the list. `/bridge unlink` removes the pair of the channel it runs in. `/bridge clone-server` creates a Harmony channel for every Discord channel, voice channels included unless `include_voice` is false, and pairs them all (see [Discord commands](#discord-commands)).
+You can also pair from Discord: run `/bridge link` in the Discord channel and choose the Harmony channel from the list. `/bridge unlink` removes the pair of the channel it runs in. `/bridge clone-server` creates a Harmony channel for every Discord channel, voice channels included unless `include_voice` is false, and pairs them all; a Discord forum becomes a Harmony forum with its tags, guidelines and settings (see [Discord commands](#discord-commands)). `/bridge link` cannot run in a Discord forum, which has no channel chat: pair a forum here.
 
 ::: tip Private and read-only Harmony channels
 The bridge's Harmony bot follows its channel access. By default it sees only channels `@everyone` can view and posts only where `@everyone` can post. To bridge a channel hidden from `@everyone`, or one where `@everyone` cannot post, open **Server settings** → **Advanced settings** → **Server bots**, click **Channels** on the **Discord Bridge** bot, choose **Selected channels** and tick the channel.
@@ -201,12 +201,23 @@ Deletion notes:
 
 To mention a Harmony member from Discord, use the `/mention` (or `/m`) command; it autocompletes Harmony users.
 
+### Forums
+
+A Discord forum pairs with a Harmony forum on Harmony 1.9.10 or later with bridge 2.9.0 or later; the lists offer forums once the bridge reports it carries them. Forum names in the lists end in *(forum)*.
+
+- A post on either side becomes a post on the other, with its title and first message; replies, edits, deletions and reactions cross as in threads.
+- Tags pair by name. Each forum gets the tag names the other has; a tag on both sides takes Harmony's **Moderated** setting.
+- Locking, closing and pinning a post cross both ways. Closing an idle post on its own, which each side does after the post's auto-archive time without a message, closes nothing on the other side.
+- A Discord forum paired with a Harmony text channel carries its posts as threads, without tags. A Harmony forum pairs only with a Discord forum: a Discord channel's messages outside threads would have nowhere to go.
+- The bot needs **Manage Threads** to lock, close, pin and tag posts it did not start, and **Manage Channels** to change the forum's tag list on Discord.
+- [Import history](#import-history) brings in a paired forum's existing posts, as for a channel.
+
 ### What does not cross
 
 - Messages sent while the bridge is offline, or before the channels were paired. The bridge copies messages as they arrive and does not replay missed ones; [Import history](#import-history) brings the older Discord messages in.
 - Messages posted by Discord bots, and by Harmony bots other than the bridge itself.
 - Harmony's join, leave, kick and ban notices.
-- Renaming, archiving or deleting a thread.
+- Renaming, archiving or deleting a thread outside a forum, and deleting a forum post.
 - Audio and video in voice channels.
 - Games, music and other Discord activities in presence.
 - Channels with end-to-end encryption.
@@ -250,7 +261,8 @@ A pair's progress line says how many messages were skipped for their author.
 ### What is imported
 
 - Messages from the channel's newest back to its first, with their original dates, their Discord authors' names and pictures, files, embeds, stickers, mentions, emoji and replies. A message edited on Discord reads as edited.
-- Threads: active threads and archived public threads. Each becomes a Harmony thread dated from the Discord thread. Discord's private threads are left out: Harmony has no private threads yet, so everyone in the channel could read them. The bridge page reports how many were left out.
+- Threads: active threads and archived public threads. Each becomes a Harmony thread dated from the Discord thread, with its auto-archive time: a thread open on Discord stays open on Harmony until it has gone that long without activity (Harmony 1.9.10). Discord's private threads are left out: Harmony has no private threads yet, so everyone in the channel could read them. The bridge page reports how many were left out.
+- Forum posts (Harmony 1.9.10, bridge 2.9.0): a paired forum has no messages of its own, so its import brings its posts, open and closed, each with its title, first message and replies, its tags (by name, onto the Harmony forum's), and whether it is locked, closed or pinned. A forum paired with a Harmony text channel imports its posts as threads. Instead of a pinned message, the bridge opens a post titled *Bridged to Harmony* in the forum, without a push notification.
 - Pins: Discord's pinned messages are pinned in Harmony, up to Harmony's limit of 50 per channel; the rest are skipped.
 - Replies: a reply links to the message it answers once that message is in Harmony. A reply whose original is gone from Discord stays as a plain reply.
 
@@ -258,7 +270,7 @@ Not imported: reactions, messages posted by Discord bots and webhooks (which als
 
 ### Quiet by design
 
-Imported messages notify no one: no push, mention or unread badge, and the channel's last activity and order do not move. A mention in an imported message is plain text. They are not sent to other instances, bots or outgoing webhooks, and slowmode does not apply. Bots and apps see them only when they read the channel's history; an edit or a deletion of an imported message is not sent to them either. Apart from the pinned notice, nothing is posted to Discord.
+Imported messages notify no one: no push, mention or unread badge, and the channel's last activity and order do not move. A mention in an imported message is plain text. They are not sent to other instances, bots or outgoing webhooks, and slowmode does not apply. Bots and apps see them only when they read the channel's history; an edit or a deletion of an imported message is not sent to them either. Apart from the pinned notice, or the notice post in a forum, nothing is posted to Discord.
 
 AutoMod treats imported messages as it treats live bridged ones. With **Exempt bots** off, a rule for keywords, invites or links that blocks messages also keeps a matching old message out, and the pair's progress line counts those. Rules about how fast or how often someone posts do not apply to history.
 
@@ -326,21 +338,22 @@ The invite links and **Add to Discord** request these Discord permissions:
 | Manage Messages | Deleting a Discord member's message that was deleted on Harmony |
 | Create Public Threads | Starting the Discord side of a Harmony thread |
 | Send Messages in Threads | Posting into bridged threads |
+| Manage Threads | Locking, closing, pinning and tagging bridged forum posts it did not start |
 | Pin Messages | Pinning the notice that a channel's history is being imported. Your own bot only |
 | Use External Emojis | Instance bot only |
 
 | Bot | Permission integer |
 |---|---|
-| Your own bot (run yourself, or on the instance) | `2252109588327488` |
-| The instance's bot | `309774904384` |
+| Your own bot (run yourself, or on the instance) | `2252126768196672` |
+| The instance's bot | `326954773568` |
 
 Both invites use the scopes `bot` and `applications.commands`. To build the invite for your own bot by hand, replace `APPLICATION_ID` with the **Application ID** from **General Information**:
 
 ```text
-https://discord.com/oauth2/authorize?client_id=APPLICATION_ID&permissions=2252109588327488&scope=bot+applications.commands
+https://discord.com/oauth2/authorize?client_id=APPLICATION_ID&permissions=2252126768196672&scope=bot+applications.commands
 ```
 
-A bot invited before Harmony 1.9.7 lacks Pin Messages: its history import notice stays unpinned until you invite it again with this link.
+A bot invited before Harmony 1.9.7 lacks Pin Messages: its history import notice stays unpinned until you invite it again with this link. One invited before Harmony 1.9.10 lacks Manage Threads: posts in a paired forum still cross, but their lock, close, pin and tags made on Harmony stay on Harmony until you invite it again.
 
 In Discord, a channel's own permission settings can take these away again. The bridge page lists each channel where the bot cannot see, post or manage webhooks, with the fix.
 
@@ -364,7 +377,7 @@ The bridge registers these commands in the bridged Discord server. `/bridge` is 
 | `/bridge status` | Paired channels and current problems, in plain language |
 | `/bridge link` | Pair this Discord channel with a Harmony channel chosen from the list; optional direction |
 | `/bridge unlink` | Remove this channel's pair |
-| `/bridge clone-server` | Create a Harmony channel for every Discord channel and pair them; never overwrites; `dry_run`, `include_voice` and `clone_roles` options |
+| `/bridge clone-server` | Create a Harmony channel for every Discord channel and pair them, a Harmony forum for a Discord forum; never overwrites; `dry_run`, `include_voice` and `clone_roles` options |
 | `/bridge sync-order` | Copy Discord's channel and category order to Harmony |
 | `/bridge sync-perms` | Copy Discord roles and the permissions of every paired channel to Harmony |
 | `/bridge import-history` | Import the channel's past Discord messages into its Harmony channel, after a confirmation; Administrator only; on bridges the instance's admin allows to import; options `action` (`start`, `status` or `cancel`) and `scope` (`channel`, the default, or `all`) (bridge 2.6.0 or later); see [Import history](#import-history) |

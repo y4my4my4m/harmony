@@ -18,7 +18,10 @@
  *     list is a partial mirror;
  *   - on a local server, VIEW_CHANNEL and the kind's permission through
  *     has_permission, and ATTACH_FILES for a message or edit carrying new
- *     uploads (federatedUploadUrls);
+ *     uploads (federatedUploadUrls). In a forum (channels.type 15) a post opens
+ *     with SEND_MESSAGES and a top-level message is refused; a message in a known
+ *     thread needs what channel_send_permission names (MANAGE_THREADS in a locked
+ *     thread, SEND_MESSAGES for the author's first message of a new post);
  *   - on a remote server's local copy, a signer on the server's host, or a relay
  *     by the server's Group (`relayedBy`, groupRelay.ts) for an actor elsewhere,
  *     and no block of the copy on this instance (instanceServerBlocks.ts).
@@ -31,6 +34,7 @@ import { logger } from '../utils/logger.js';
 import { sameUrl } from '../utils/apOrigin.js';
 import { isServerBlockedHere } from './instanceServerBlocks.js';
 import type { RelayServer } from './groupRelay.js';
+import { FORUM_CHANNEL_TYPE } from './forumFederation.js';
 
 type Supabase = ReturnType<typeof getSupabaseClient>;
 
@@ -182,6 +186,8 @@ export async function authorizeChannelWrite(
     newUploads?: number;
     /** Group whose verified Announce carried the write; only a remote server's own Group passes. */
     relayedBy?: string;
+    /** Thread of a 'thread_message' already held here. */
+    threadId?: string | null;
   },
 ): Promise<ChannelWriteDecision> {
   const { actorUrl, serverId, channelId, kind } = target;
@@ -200,11 +206,12 @@ export async function authorizeChannelWrite(
 
   const { data: channel } = await supabase
     .from('channels')
-    .select('id, server_id')
+    .select('id, server_id, type')
     .eq('id', channelId)
     .eq('server_id', serverId)
     .maybeSingle();
   if (!channel) return { ok: false, reason: 'channel is not in the server' };
+  const forum = Number(channel.type) === FORUM_CHANNEL_TYPE;
 
   const { data: author } = await supabase
     .from('profiles')
@@ -264,7 +271,18 @@ export async function authorizeChannelWrite(
   if (timeout) return { ok: false, reason: 'timed out' };
 
   if (isLocal) {
-    const groups = [['VIEW_CHANNEL'], ...KIND_PERMISSIONS[kind]];
+    if (forum && kind === 'message') return { ok: false, reason: 'a forum takes posts, not messages' };
+    let kindGroups = KIND_PERMISSIONS[kind];
+    if (forum && kind === 'thread_create') kindGroups = [['SEND_MESSAGES']];
+    if (kind === 'thread_message' && target.threadId) {
+      const { data: needed, error: neededError } = await supabase.rpc('channel_send_permission', {
+        p_thread_id: target.threadId,
+        p_user_id: author.id,
+      });
+      if (neededError || typeof needed !== 'string') return { ok: false, reason: 'thread permission lookup failed' };
+      kindGroups = [[needed]];
+    }
+    const groups = [['VIEW_CHANNEL'], ...kindGroups];
     if (!(await hasChannelPermissions(supabase, author.id, serverId, channelId, groups))) {
       return { ok: false, reason: `missing permission for ${kind}` };
     }

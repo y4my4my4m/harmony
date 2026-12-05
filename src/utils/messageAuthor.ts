@@ -131,6 +131,15 @@ export function getWebhookAuthor(message: Message | null | undefined): MessageWe
 }
 
 /**
+ * The bot a message is drawn as: its bot_id, unless a bridged person or a webhook speaks through
+ * that bot. Only such an id is looked up as a bot (userDataService.ensureBotsLoaded).
+ */
+export function botAuthorId(message: Message | null | undefined): string | null {
+  if (!message?.bot_id || isBridgedAuthorMessage(message) || getWebhookAuthor(message)) return null
+  return message.bot_id
+}
+
+/**
  * Name and avatar of an author with no Harmony profile: a bridged person, a channel
  * webhook, a remote bot (getRemoteAuthor), or a bot (joined as `bot`). Null for a message a
  * profile wrote.

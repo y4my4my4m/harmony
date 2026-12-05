@@ -2,7 +2,7 @@
   <BaseModal 
     :show="show"
     :title="$t('channel.create')"
-    :subtitle="$t('channel.createNew')"
+    :subtitle="subtitle"
     icon="hash"
     @close="closeForm"
   >
@@ -76,6 +76,31 @@
               </svg>
             </span>
           </label>
+
+          <label class="channel-type-option" :class="{ active: channelType === FORUM_CHANNEL_TYPE }">
+            <input
+              v-model="channelType"
+              type="radio"
+              class="channel-type-radio sr-only"
+              :name="typeGroupName"
+              :value="FORUM_CHANNEL_TYPE"
+              :aria-labelledby="`${typeGroupName}-forum`"
+              :aria-describedby="`${typeGroupName}-forum-desc`"
+              data-testid="channel-type-forum"
+            />
+            <span class="option-icon forum-channel" aria-hidden="true">
+              <Icon name="forum" :size="24" />
+            </span>
+            <span class="option-content">
+              <span :id="`${typeGroupName}-forum`" class="option-title">{{ $t('channel.forum') }}</span>
+              <span :id="`${typeGroupName}-forum-desc`" class="option-description">{{ $t('channel.forumDesc') }}</span>
+            </span>
+            <span v-if="channelType === FORUM_CHANNEL_TYPE" class="option-check" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="currentColor">
+                <path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/>
+              </svg>
+            </span>
+          </label>
         </div>
       </fieldset>
       
@@ -83,6 +108,9 @@
         <div class="encryption-option-text">
           <span class="section-label">{{ $t('channel.private.label') }}</span>
           <span class="encryption-option-hint">{{ $t('channel.private.hint') }}</span>
+          <span v-if="privateCategoryName" class="encryption-option-hint" data-testid="create-channel-private-category">
+            {{ $t('category.private.channelFollows', { category: privateCategoryName }) }}
+          </span>
         </div>
         <ToggleSwitch
           :model-value="isPrivate"
@@ -169,7 +197,7 @@
         </button>
         <div v-show="moreOpen" :id="`${optionsId}-more`" class="more-options-body">
           <div class="option-field">
-            <label :for="`${optionsId}-description`" class="section-label">{{ $t('channel.edit.description') }}</label>
+            <label :for="`${optionsId}-description`" class="section-label">{{ channelType === FORUM_CHANNEL_TYPE ? $t('forum.guidelines.label') : $t('channel.edit.description') }}</label>
             <textarea
               :id="`${optionsId}-description`"
               v-model="description"
@@ -179,7 +207,7 @@
               rows="2"
             />
           </div>
-          <div v-if="channelType === 0" class="option-field">
+          <div v-if="channelType === 0 || channelType === FORUM_CHANNEL_TYPE" class="option-field">
             <label :for="`${optionsId}-slowmode`" class="section-label">{{ $t('channel.edit.slowmode') }}</label>
             <div class="slowmode-control">
               <input
@@ -197,15 +225,6 @@
             </div>
             <span :id="`${optionsId}-slowmode-hint`" class="encryption-option-hint">{{ $t('channel.edit.slowmodeHint') }}</span>
           </div>
-        </div>
-      </div>
-
-      <div v-if="categoryId" class="category-info">
-        <div class="info-badge">
-          <svg class="info-icon" viewBox="0 0 24 24" fill="currentColor">
-            <path d="M3 4C3 3.44772 3.44772 3 4 3H20C20.5523 3 21 3.44772 21 4V6C21 6.55228 20.5523 7 20 7H4C3.44772 7 3 6.55228 3 6V4Z"/>
-          </svg>
-          <span>{{ privateCategoryName ? $t('category.private.channelFollows', { category: privateCategoryName }) : $t('channel.willBeAddedToCategory') }}</span>
         </div>
       </div>
 
@@ -257,6 +276,7 @@ import {
 import { NAME_MAX_LENGTH, finalizeChannelNameFor, formatChannelNameFor, nameLength, namesKeepSpaces } from '@/utils/channelName'
 import { SLOWMODE_STEPS, formatSlowmode } from '@/utils/slowmode'
 import { hasCapability } from '@/services/instanceCapabilities'
+import { FORUM_CHANNEL_TYPE } from '@/utils/forumChannel'
 import type { HistoryVisibility } from '@/utils/channelEncryption'
 import { uid } from '@/utils/a11y/focus'
 
@@ -302,10 +322,13 @@ const serverRoles = ref<ServerRole[]>([])
 const assignableRoles = computed(() => serverRoles.value.filter(r => !r.is_default))
 
 // A channel in a private category starts with the category's permissions (create_channel).
-const privateCategoryName = computed(() => {
-  if (!props.categoryId || !serverChannelStore.isPrivateCategory(props.categoryId)) return null
-  return serverChannelStore.categories.find(c => c.id === props.categoryId)?.name ?? null
-})
+const categoryName = computed(() =>
+  props.categoryId ? serverChannelStore.categories.find(c => c.id === props.categoryId)?.name ?? null : null)
+const privateCategoryName = computed(() =>
+  props.categoryId && serverChannelStore.isPrivateCategory(props.categoryId) ? categoryName.value : null)
+// Discord's "Create Channel / in <category>".
+const subtitle = computed(() =>
+  categoryName.value ? t('channel.createIn', { category: categoryName.value }) : t('channel.createNew'))
 const loadRoles = async () => {
   if (!props.serverId) return
   const roles = await roleService.getRolesForServer(props.serverId)
@@ -509,7 +532,7 @@ const createChannel = async () => {
     if (createOptions.value) {
       Object.assign(args, {
         p_description: description.value.trim() || null,
-        p_slowmode_seconds: channelType.value === 0 && slowmodeSeconds.value > 0 ? slowmodeSeconds.value : null,
+        p_slowmode_seconds: channelType.value !== 1 && slowmodeSeconds.value > 0 ? slowmodeSeconds.value : null,
         p_messages_encrypted: encryption.messagesEncrypted ?? null,
         p_voice_encrypted: encryption.voiceEncrypted ?? null,
         p_history_visibility: encryption.historyVisibility ?? null,
@@ -851,31 +874,6 @@ const closeForm = () => {
   font-size: var(--font-size-sm);
   color: var(--text-danger);
   line-height: 1.45;
-}
-
-.category-info {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.info-badge {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 12px;
-  background: color-mix(in srgb, var(--harmony-primary) 10%, transparent);
-  border: 1px solid color-mix(in srgb, var(--harmony-primary) 30%, transparent);
-  border-radius: 16px;
-  font-size: 12px;
-  /* --text-link is checked against plain surfaces, not this tint. */
-  color: var(--text-primary);
-  font-weight: 500;
-}
-
-.info-icon {
-  width: 16px;
-  height: 16px;
 }
 
 .modal-actions {

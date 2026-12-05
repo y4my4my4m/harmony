@@ -242,6 +242,12 @@ class BullMQManagerService {
     logger.info(`BullMQManager ready (${JOB_TYPES.length} queues, concurrency=${CONCURRENCY_PER_QUEUE})`);
   }
 
+  /** The handler of a job type, without Redis or workers. */
+  handlerFor(jobType: string): HandlerFn | undefined {
+    if (this.handlerMap.size === 0) this.buildHandlerMap();
+    return this.handlerMap.get(jobType);
+  }
+
   private buildHandlerMap(): void {
     this.handlerMap.set('federate-post', handlePostJob);
     this.handlerMap.set('federate-reaction', handleReactionJob);

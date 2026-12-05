@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { parseSignupProviders, serializeSignupProviders } from '@/services/SignupProvidersService'
+import { parseSignupProviders, readRegistrationPolicy, serializeSignupProviders } from '@/services/SignupProvidersService'
 
 // The hook's reading of instance_config.signup_providers (20261126500001): an object of objects,
 // mode read without case; anything else follows registration.
@@ -38,5 +38,25 @@ describe('serializeSignupProviders', () => {
   it('reads back what it stores', () => {
     const entries = { x: { mode: 'domains' as const, domains: ['a.example'] }, y: { mode: 'open' as const, domains: [] } }
     expect(parseSignupProviders(serializeSignupProviders(entries))).toEqual(entries)
+  })
+})
+
+// registration_policy as signup_registration_refusal reads it: trimmed, lower case, and any value
+// other than open or invite refusing.
+describe('readRegistrationPolicy', () => {
+  it('reads the three policies without case or surrounding space', () => {
+    expect(readRegistrationPolicy('open')).toBe('open')
+    expect(readRegistrationPolicy(' Invite ')).toBe('invite')
+    expect(readRegistrationPolicy('CLOSED')).toBe('closed')
+  })
+
+  it('is null when absent, where the auth service alone decides', () => {
+    expect(readRegistrationPolicy(null)).toBeNull()
+    expect(readRegistrationPolicy(undefined)).toBeNull()
+  })
+
+  it('reads any other value as closed, as the hook refuses it', () => {
+    expect(readRegistrationPolicy('approval')).toBe('closed')
+    expect(readRegistrationPolicy(5)).toBe('closed')
   })
 })

@@ -54,6 +54,16 @@ vi.mock('@/components/common/Avatar.vue', async () => {
   const { defineComponent, h } = await import('vue')
   return { default: defineComponent({ name: 'AvatarStub', render: () => h('span') }) }
 })
+vi.mock('@/components/DisplayName.vue', async () => {
+  const { defineComponent, h } = await import('vue')
+  return {
+    default: defineComponent({
+      name: 'DisplayName',
+      props: { userId: String, fallback: String },
+      setup: (props) => () => h('span', props.fallback),
+    }),
+  }
+})
 
 const OLD_ALIAS = {
   id: 'p-old', uri: 'https://old.test/users/me', handle: '@me@old.test', routeHandle: 'me@old.test',
