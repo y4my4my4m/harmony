@@ -278,3 +278,31 @@ staging image remains available.
 
 This remains a v1.9.4 backport for staging, not a build of the current branch, and not a physical
 cold-start or iOS measurement.
+
+## Physical Android manual close/reopen validation
+
+On the same physical Android phone and Brave-installed standalone PWA, the owner dismissed only
+Harmony's Recents card and reopened its home-screen icon. No force-stop, cache clearing, or sign-out
+was used. Every accepted launch created a new document; Brave's browser process may have stayed
+alive. These are normal close/reopen measurements, not process-cold or first-install timings.
+
+The metric starts at Android's observed activity-start event and ends when a message item becomes
+visible. The readiness observer attached before messages appeared in all six accepted samples.
+Both builds were warmed before their samples, with no synthetic network or CPU throttling.
+
+| Build | Individual launch-to-message samples | Median | Range |
+| --- | --- | --- | --- |
+| Reviewed staging candidate | 1648.2 / 1647.8 / 1623.8 ms | 1647.8 ms | 1623.8–1648.2 ms |
+| Stock staging baseline | 1790.9 / 1693.2 / 1874.3 ms | 1790.9 ms | 1693.2–1874.3 ms |
+
+The candidate median was 143.1 ms (about 8%) lower, with non-overlapping observed ranges. This is
+supporting evidence only: three samples per build, candidate first and baseline second, no
+reversed-order control, and possible device/network drift. The candidate included both the startup
+changes and the separate async-favicon change, so this comparison does not attribute the difference
+to an individual fix or establish a favicon speedup. Both builds were v1.9.4 staging backports,
+not the newly rebased v1.9.9 branches.
+
+Earlier incomplete recorder attempts are excluded: one stopped during a transient document change,
+and another expired before any reopen was captured. Their data was not pooled with this comparison.
+The reviewed candidate was restored afterward, its bundle and visible messages verified, and the
+owned ADB forward removed. Backend container identities were unchanged.
