@@ -306,3 +306,22 @@ Earlier incomplete recorder attempts are excluded: one stopped during a transien
 and another expired before any reopen was captured. Their data was not pooled with this comparison.
 The reviewed candidate was restored afterward, its bundle and visible messages verified, and the
 owned ADB forward removed. Backend container identities were unchanged.
+
+## Current v1.9.9 production-build acceptance smoke
+
+On 2026-12-06 a disposable copy of the startup branch (`3e31e0fc`) was validated against a
+schema-correct ephemeral stack (`harmony_v199_acceptance`, API port 54961) with the built `dist/`
+served by `vite preview` on port 54962. The stack was created, seeded and torn down only from that
+copy; no other checkout state was touched.
+
+- `e2e/specs/startup-perf.spec.ts` with `STARTUP_PERF=1`: three fresh contexts, an uncached server
+  switch and a cached return, with all three seeded lines visible and one full-profile read per
+  sample. Medians: 1024 ms fresh navigation, 199 ms uncached switch, 100 ms cached return.
+- `playwright.mobile-perf.config.ts` (150 ms RTT, 1.6 Mbps, 4x CPU): medians 12 655 ms fresh,
+  1783 ms switch, 168 ms cached return, 5524 ms warm relaunch.
+- `dm-blocks`, both `message-content-permissions` cases and `server-last-channel` journeys passed.
+
+The frontend used `get_message_page`, not the legacy multi-query fallback. These are loopback
+HTTP/1.1 measurements of the current bundle: a functional smoke, not production or HTTP/3 latency,
+and no production deployment is claimed. The e2e stack has no push service, so the preview logged
+refused `/push` proxy requests; they caused no startup or journey failure.
