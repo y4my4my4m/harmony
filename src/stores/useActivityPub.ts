@@ -41,6 +41,10 @@ import { runtimeConfig } from '@/services/runtimeConfig';
 // realtime setup.
 let _apInitPromise: Promise<void> | null = null
 let _apInitializedProfileId: string | null = null
+// Bumped by resetUserRelationshipState(). A relationship read or initialization
+// started under an older value drops its writes, so an account switch cannot
+// resurrect the previous account's sets, counts or subscriptions.
+let _relationshipEpoch = 0
 
 export interface UserList {
   id: string;
@@ -382,7 +386,8 @@ export const useActivityPubStore = defineStore('activitypub', {
     },
 
     /** Loads blocking/muting data alone; independent of full store initialization. */
-    async loadBlockingData() {
+    async loadBlockingData(profileIdOverride?: string) {
+      const epoch = _relationshipEpoch;
       debug.log('Loading blocking/muting data...');
 
       // `user_blocks.blocker_id` / `user_mutes.muter_id`
@@ -398,11 +403,14 @@ export const useActivityPubStore = defineStore('activitypub', {
       let profileId: string;
       try {
         const { authContextService } = await import('@/services/AuthContextService');
-        profileId = await authContextService.getCurrentProfileId();
+        profileId = profileIdOverride ?? await authContextService.getCurrentProfileId();
       } catch (err) {
         debug.warn('Could not resolve profile id for blocking data load:', err);
         return;
       }
+
+      // Reset since this call started: its rows belong to the account that left.
+      if (epoch !== _relationshipEpoch) return;
 
       // Reset Sets first so account switches don't leak the previous
       // user's relationships into the new user's load.
@@ -423,6 +431,7 @@ export const useActivityPubStore = defineStore('activitypub', {
      * userDataService being initialized.
      */
     async initialize() {
+      const epoch = _relationshipEpoch;
       let profileId: string;
       try {
         profileId = await authContextService.getCurrentProfileId();
@@ -430,6 +439,9 @@ export const useActivityPubStore = defineStore('activitypub', {
         debug.warn('ActivityPub initialize: no profile id (not authenticated)');
         return;
       }
+
+      // Reset while the profile id was resolving: this is the account that left.
+      if (epoch !== _relationshipEpoch) return;
 
       // Already initialized for this profile - nothing to do. (Cleared by
       // resetUserRelationshipState() on logout / user change.)
@@ -446,19 +458,27 @@ export const useActivityPubStore = defineStore('activitypub', {
       _apInitPromise = (async () => {
         try {
           debug.log('Initializing ActivityPub store for profile', profileId);
-          await this.loadBlockingData();
+          // The block/mute snapshot and the follow reads share no state, so
+          // start them in one wave; subscriptions still come after the
+          // snapshot so a live block event cannot be overwritten by it.
           await Promise.all([
+            this.loadBlockingData(profileId),
             this.loadFollowCounts(true, profileId),
             this.loadFollowedUsers(true, profileId),
-            this.setupRealtimeSubscriptions(profileId),
           ]);
+          // Reset during the wave: the sets now belong to the next account, so
+          // do not subscribe or mark this profile initialized.
+          if (epoch !== _relationshipEpoch) return;
+          await this.setupRealtimeSubscriptions(profileId);
+          if (epoch !== _relationshipEpoch) return;
           _apInitializedProfileId = profileId;
           debug.log(`Relationships loaded: ${this.followedUsers.size} following, ${this.blockedUsers.size} blocked, ${this.mutedUsers.size} muted`);
         } catch (error) {
           debug.error('Failed to initialize ActivityPub store:', error);
           throw error;
         } finally {
-          _apInitPromise = null;
+          // A reset started a newer initialization; that promise owns the guard.
+          if (epoch === _relationshipEpoch) _apInitPromise = null;
         }
       })();
 
@@ -630,6 +650,9 @@ export const useActivityPubStore = defineStore('activitypub', {
      * `TimelinePost[]`, not `{ posts: [] }`.
      */
     resetUserRelationshipState() {
+      // Any read or initialization already in flight belongs to the account
+      // that is leaving; its writes and completion are dropped.
+      _relationshipEpoch++;
       _apInitPromise = null;
       _apInitializedProfileId = null;
       this.followedUsers.clear();
@@ -713,6 +736,7 @@ export const useActivityPubStore = defineStore('activitypub', {
      * HEAD query would be a second round-trip and could drift from that Set.
      */
     async loadFollowCounts(force = false, profileIdOverride?: string) {
+      const epoch = _relationshipEpoch;
       if (this.followCountsLoaded && !force) return;
 
       try {
@@ -730,6 +754,7 @@ export const useActivityPubStore = defineStore('activitypub', {
           .eq('following_id', profileId)
           .eq('status', 'accepted');
 
+        if (epoch !== _relationshipEpoch) return;
         this.followersCount = followersCount || 0;
         this.followCountsLoaded = true;
 
@@ -741,6 +766,7 @@ export const useActivityPubStore = defineStore('activitypub', {
 
 
     async setupRealtimeSubscriptions(profileIdOverride?: string) {
+      const epoch = _relationshipEpoch;
       const profileId = profileIdOverride
         ?? userDataService.getCurrentUser()?.id
         ?? await authContextService.getCurrentProfileId().catch(() => null);
@@ -750,6 +776,8 @@ export const useActivityPubStore = defineStore('activitypub', {
       }
 
       const { userEventChannel } = await import('@/services/UserEventChannel');
+      // Reset while the module was loading: the next account owns the channel.
+      if (epoch !== _relationshipEpoch) return;
 
       // Idempotent: with handlers already registered, reconnect the channel
       // only. Covers a profile id change.
@@ -3168,6 +3196,7 @@ export const useActivityPubStore = defineStore('activitypub', {
 
          /** Skips the query when already loaded, unless `force` is set. */
      async loadFollowedUsers(force = false, profileIdOverride?: string) {
+       const epoch = _relationshipEpoch;
        if (this.followsLoaded && !force) {
          debug.log('Followed users already loaded, skipping');
          return;
@@ -3191,6 +3220,7 @@ export const useActivityPubStore = defineStore('activitypub', {
         // so it must hold every followed id; with a paged list any user past
         // page 1 renders as "not followed".
         const followingIds = await services.interactions.getFollowingIds(profileId);
+         if (epoch !== _relationshipEpoch) return;
          this.followedUsers = new Set(followingIds);
          // followingCount is derived from the Set, not a count query, so the
          // two cannot diverge.
@@ -3200,11 +3230,13 @@ export const useActivityPubStore = defineStore('activitypub', {
          debug.log(`Loaded ${this.followedUsers.size} followed users via service layer`);
        } catch (error) {
          debug.error('Failed to load followed users via service:', error);
+         if (epoch !== _relationshipEpoch) return;
          
          // Fall back to a direct query.
          try {
            debug.log('Trying fallback method...');
-           await this._loadFollowedUsersFallback();
+           await this._loadFollowedUsersFallback(epoch);
+           if (epoch !== _relationshipEpoch) return;
            this.followsLoaded = true;
            debug.log(`Fallback loaded ${this.followedUsers.size} followed users`);
            debug.log('Fallback followedUsers Set contents:', Array.from(this.followedUsers));
@@ -3214,7 +3246,7 @@ export const useActivityPubStore = defineStore('activitypub', {
        }
      },
 
-    async _loadFollowedUsersFallback() {
+    async _loadFollowedUsersFallback(epoch = _relationshipEpoch) {
       const profileId = userDataService.getCurrentUser()?.id
         ?? await authContextService.getCurrentProfileId().catch(() => null);
       if (!profileId) return;
@@ -3226,6 +3258,7 @@ export const useActivityPubStore = defineStore('activitypub', {
         .eq('status', 'accepted');
 
       if (error) throw error;
+      if (epoch !== _relationshipEpoch) return;
       
       this.followedUsers = new Set(data.map(f => f.following_id));
       this.followingCount = this.followedUsers.size;
@@ -3233,6 +3266,7 @@ export const useActivityPubStore = defineStore('activitypub', {
 
     /** Populates the local cache at store init; avoids per-post block lookups. */
     async loadBlockedUsers(userId: string) {
+      const epoch = _relationshipEpoch;
       try {
         debug.log('Loading blocked users for:', userId);
         
@@ -3242,6 +3276,7 @@ export const useActivityPubStore = defineStore('activitypub', {
           .select('blocked_user_id')
           .eq('blocker_id', userId);
 
+        if (epoch !== _relationshipEpoch) return;
         if (error) {
           debug.error('Failed to load blocked users:', error);
           return;
@@ -3261,6 +3296,7 @@ export const useActivityPubStore = defineStore('activitypub', {
 
     /** Populates the local cache at store init; avoids per-post mute lookups. */
     async loadMutedUsers(userId: string) {
+      const epoch = _relationshipEpoch;
       try {
         debug.log('Loading muted users for:', userId);
         
@@ -3270,6 +3306,7 @@ export const useActivityPubStore = defineStore('activitypub', {
           .select('muted_user_id')
           .eq('muter_id', userId);
 
+        if (epoch !== _relationshipEpoch) return;
         if (error) {
           debug.error('Failed to load muted users:', error);
           return;

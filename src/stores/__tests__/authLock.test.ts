@@ -44,7 +44,13 @@ vi.mock('@/supabase', async () => {
 vi.mock('@/router', () => ({ default: { push } }))
 vi.mock('@/stores/useActivityPub', () => ({ useActivityPubStore: () => ({ initialize: async () => {} }) }))
 vi.mock('@/stores/useFunding', () => ({ useFundingStore: () => ({ load: async () => {} }) }))
-vi.mock('@/services/AuthContextService', () => ({ authContextService: { clearCache: () => {} } }))
+vi.mock('@/services/AuthContextService', () => ({
+  authContextService: {
+    clearCache: () => {},
+    getCurrentContext: async () => ({ authUser: null, profileId: null, isAuthenticated: false }),
+    seedProfileId: () => {},
+  },
+}))
 vi.mock('@/services/userDataService', async () => {
   const { supabase } = await import('@/supabase')
   return { userDataService: { goOffline: async () => { await supabase.rpc('presence_offline', { p_device_id: 'd' }) } } }

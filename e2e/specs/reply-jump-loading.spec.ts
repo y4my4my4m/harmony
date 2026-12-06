@@ -105,8 +105,9 @@ test('a reply to an old message shows a placeholder at once and lands when it lo
     await route.fallback()
   })
 
+  // A 20-row page plus system rows: the CI list's full scroll range is ~398.
   const before = await scrollTop(page)
-  expect(before).toBeGreaterThan(400)
+  expect(before).toBeGreaterThan(200)
   const placeholder = page.getByTestId('jump-loading')
 
   await test.step('the click answers at once: placeholder, and the list moves toward its top', async () => {

@@ -52,6 +52,7 @@ vi.mock('@/services/RealtimeApiService', () => ({
 import { useAuthStore } from '@/stores/auth'
 import { userStorage } from '@/utils/userScopedStorage'
 import { waitForInitialLocale } from '@/i18n'
+import { authContextService } from '@/services/AuthContextService'
 
 beforeAll(async () => {
   await waitForInitialLocale()
@@ -1026,6 +1027,82 @@ describe('useAuthStore', () => {
       expect(signOutEverywhere).toHaveBeenCalledTimes(1)
       expect(signOut).not.toHaveBeenCalled()
       expect(store.session).toBeNull()
+    })
+
+    /** Session restore plus the suspension row that answers `id, is_suspended`. */
+    function restoredSession(options: { profile: Record<string, unknown> | null; user?: () => Promise<unknown> }) {
+      const session = { access_token: jwtWithAAL('aal2'), user: { id: 'restored-user' } }
+      ;(supabase.auth as any).getSession = vi.fn().mockResolvedValue({ data: { session } })
+      ;(supabase.auth as any).mfa = { listFactors: vi.fn().mockResolvedValue({ data: { totp: [] }, error: null }) }
+      ;(supabase.auth as any).getUser = options.user
+        ? vi.fn(options.user)
+        : vi.fn().mockResolvedValue({ data: { user: { id: 'restored-user' } }, error: null })
+      const maybeSingle = vi.fn().mockResolvedValue({ data: options.profile, error: null })
+      const select = vi.fn()
+      const chain: any = { select, eq: vi.fn(() => chain), maybeSingle }
+      select.mockReturnValue(chain)
+      ;(supabase.from as any).mockReturnValue(chain)
+      return { session, select, maybeSingle }
+    }
+
+    it('reads the profile id in the suspension query and hands it to the auth context', async () => {
+      authContextService.clearCache()
+      const { select } = restoredSession({ profile: { id: 'profile-9', is_suspended: false } })
+      const seedSpy = vi.spyOn(authContextService, 'seedProfileId')
+
+      await useAuthStore().initializeAuth()
+
+      expect(select).toHaveBeenCalledWith('id, is_suspended')
+      expect(seedSpy).toHaveBeenCalledWith('restored-user', 'profile-9')
+      seedSpy.mockRestore()
+    })
+
+    it('reuses the profile id the suspension check read, instead of reading the row again', async () => {
+      authContextService.clearCache()
+      const { maybeSingle } = restoredSession({ profile: { id: 'profile-9', is_suspended: false } })
+
+      await useAuthStore().initializeAuth()
+      const context = await authContextService.getCurrentContext()
+
+      expect(context).toMatchObject({ isAuthenticated: true, profileId: 'profile-9' })
+      // One row read for the whole restore: the context took the id from that answer.
+      expect(maybeSingle).toHaveBeenCalledTimes(1)
+    })
+
+    it('seeds nothing for a suspended account, and drops its context', async () => {
+      authContextService.clearCache()
+      restoredSession({ profile: { id: 'profile-9', is_suspended: true } })
+      const seedSpy = vi.spyOn(authContextService, 'seedProfileId')
+      const clearSpy = vi.spyOn(authContextService, 'clearCache')
+
+      const store = useAuthStore()
+      await store.initializeAuth()
+
+      expect(store.session).toBeNull()
+      expect(seedSpy).not.toHaveBeenCalled()
+      expect(clearSpy).toHaveBeenCalled()
+      seedSpy.mockRestore()
+      clearSpy.mockRestore()
+    })
+
+    it('does not let a suspended account\'s seed reach the account that signs in next', async () => {
+      authContextService.clearCache()
+      const { maybeSingle } = restoredSession({ profile: { id: 'suspended-profile', is_suspended: false } })
+      const store = useAuthStore()
+      await store.initializeAuth()
+      // The restore seeded the suspended account's profile id.
+      expect(maybeSingle).toHaveBeenCalledTimes(1)
+
+      // Sign-out and the next account's sign-in both clear the cache; the seed must go with it.
+      authContextService.clearCache()
+      ;(supabase.auth as any).getUser = vi.fn().mockResolvedValue({ data: { user: { id: 'next-user' } }, error: null })
+      const nextRow = vi.fn().mockResolvedValue({ data: { id: 'next-profile' }, error: null })
+      const chain: any = { select: vi.fn(() => chain), eq: vi.fn(() => chain), maybeSingle: nextRow }
+      ;(supabase.from as any).mockReturnValue(chain)
+
+      const context = await authContextService.getCurrentContext()
+      expect(context).toMatchObject({ isAuthenticated: true, profileId: 'next-profile' })
+      expect(nextRow).toHaveBeenCalledTimes(1)
     })
   })
 
