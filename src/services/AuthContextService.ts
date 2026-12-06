@@ -28,6 +28,9 @@ export class AuthContextService {
   private static instance: AuthContextService
   private cachedContext: UserContext | null = null
   private isLoading = false
+  // Profile id a caller already resolved with its own server query for this auth user
+  // (auth.ts's session-restore suspension check reads the same row).
+  private seededProfile: { authUserId: string; profileId: string } | null = null
   
   static getInstance(): AuthContextService {
     if (!this.instance) {
@@ -55,6 +58,21 @@ export class AuthContextService {
       
       if (authError || !user) {
         this.cachedContext = this.createUnauthenticatedContext()
+        return this.cachedContext
+      }
+
+      // The caller's own query already read this auth user's profile row. The auth user above
+      // is still the server's answer, and the seed only applies to the same id. One-shot: a
+      // seed is never reused after the resolution it was meant for.
+      const seeded = this.seededProfile
+      this.seededProfile = null
+      if (seeded && seeded.authUserId === user.id) {
+        this.cachedContext = {
+          authUser: user,
+          profileId: seeded.profileId,
+          isAuthenticated: true
+        }
+        debug.log(`Auth context resolved from seed: ${user.id} → ${seeded.profileId}`)
         return this.cachedContext
       }
 
@@ -129,8 +147,20 @@ export class AuthContextService {
     return context.isAuthenticated
   }
 
+  /**
+   * Records a profile id the caller resolved with its own server query for this auth user, so
+   * the next getCurrentContext does not repeat the same row read. The auth user is still
+   * resolved (and validated) with supabase.auth.getUser(); the seed only applies when that
+   * returns the same id, it is used at most once, and clearCache() drops it (sign-out, user
+   * change, profile creation).
+   */
+  seedProfileId(authUserId: string, profileId: string): void {
+    this.seededProfile = { authUserId, profileId }
+  }
+
   clearCache(): void {
     this.cachedContext = null
+    this.seededProfile = null
     debug.log('Auth context cache cleared')
   }
 

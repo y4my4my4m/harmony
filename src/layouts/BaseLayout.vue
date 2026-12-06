@@ -129,6 +129,7 @@ import BridgePrivacyModal from '@/components/BridgePrivacyModal.vue'
 import UserProfileComponent from '@/components/UserProfileComponent.vue'
 import { userPanelDocked } from '@/composables/useUserPanelDock'
 import { useServerChannelStore } from '@/stores/useServerChannel'
+import { useChatStore } from '@/stores/useChat'
 import { useAuthStore } from '@/stores/auth'
 import { useProfileStore } from '@/stores/useProfile'
 import { useInstanceSettingsStore } from '@/stores/useInstanceSettings'
@@ -487,10 +488,18 @@ const initializeApp = async () => {
     // Load the minimum needed to render, then mark ready.
     
     await serverChannelStore.initializeUserEnvironment(userId)
-    
+
+    // Start the routed channel's newest page now, so it downloads while the profile read
+    // and userData.initialize below gate the first render. prefetchRoutedChannel only fills
+    // the message cache; the channel view's fetchMessages then reuses the pending load.
+    // It validates the route kind and the loaded channel (text, in the structure) itself.
+    useChatStore().prefetchRoutedChannel(loadingStrategy.routeType, loadingStrategy.currentChannelId)
+
     // Profile must load before userData.initialize so avatar/color/banner/status
     // are present on first render.
-    await profileStore.fetchProfileByAuthUserId(userId).catch(err => {
+    // Reuses the router guard's fetch when it already loaded this account's profile; the guard
+    // runs first on authenticated routes, and a second round-trip here delays first render.
+    await profileStore.ensureProfileByAuthUserId(userId).catch(err => {
       debug.warn('Profile fetch failed:', err)
     })
     

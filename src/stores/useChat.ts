@@ -26,6 +26,9 @@ import { NEWER_PAGE, acceptsLiveRow, appendNewer, cursorOf, isPendingRow, mergeT
 
 // Newest-page loads started by prefetchChannelMessages, by channel id.
 const pendingPrefetch = new Map<string, Promise<void>>();
+// Bumped by clearAllCaches(). A prefetch started under an older value belongs
+// to the account that left and must not repopulate the cleared cache.
+let cacheEpoch = 0;
 
 // Bumped by every load that replaces the list (jump, newest page); a load
 // started under an older value is discarded.
@@ -493,6 +496,11 @@ export const useChatStore = defineStore('chat', {
       const inFlight = pendingPrefetch.get(channelId);
       if (inFlight) return inFlight;
 
+      // Whose rows these are. An account switch clears the caches before it resets the
+      // structure store, so the cache epoch catches the window where its id still matches.
+      const forUserId = useServerChannelStore().currentUserId;
+      const epoch = cacheEpoch;
+      const request: { work: Promise<void> | null } = { work: null };
       const work = (async () => {
         try {
           const { messages, hasMore } = await services.messages.loadChannelMessages(channelId, {
@@ -501,6 +509,7 @@ export const useChatStore = defineStore('chat', {
           });
           // Empty pages stay with the cold path, which also binds the channel.
           if (!messages || messages.length === 0) return;
+          if (epoch !== cacheEpoch || forUserId !== useServerChannelStore().currentUserId) return;
           // Opened and loaded meanwhile: that entry is at least as new.
           const current = this.messageCache.get(channelId);
           if (current && Date.now() - current.lastFetchedAt.getTime() < this.cacheValidityDuration) return;
@@ -522,11 +531,29 @@ export const useChatStore = defineStore('chat', {
         } catch (error) {
           debug.warn('Channel prefetch failed (non-fatal):', error);
         } finally {
-          pendingPrefetch.delete(channelId);
+          // clearAllCaches may have replaced this entry with the next account's prefetch
+          // for the same channel; only this request's own promise is removed.
+          if (pendingPrefetch.get(channelId) === request.work) pendingPrefetch.delete(channelId);
         }
       })();
+      request.work = work;
       pendingPrefetch.set(channelId, work);
       return work;
+    },
+
+    /**
+     * Starts the routed text channel's newest page while the layout is still initializing,
+     * so the view's `fetchMessages` finds it pending instead of waiting for the first render.
+     * Only a server-channel route whose channel is in the already-loaded structure and is a
+     * text channel (type 0) is prefetched; a DM, social, thread or settings route, a voice
+     * channel, or an id the loaded structure does not know starts nothing. The load runs with
+     * the caller's JWT, so RLS still scopes it; it only fills `messageCache`.
+     */
+    prefetchRoutedChannel(routeType: string, channelId?: string): void {
+      if (routeType !== 'server-channel' || !channelId) return;
+      const channel = useServerChannelStore().channels.find(c => c.id === channelId);
+      if (!channel || Number(channel.type) !== 0) return;
+      void this.prefetchChannelMessages(channelId);
     },
 
     /**
@@ -800,6 +827,8 @@ export const useChatStore = defineStore('chat', {
     },
 
     clearAllCaches() {
+      cacheEpoch++;
+      pendingPrefetch.clear();
       this.messageCache.clear();
       this.replyMessageCache.clear();
       this.fetchingReplyMessages.clear();

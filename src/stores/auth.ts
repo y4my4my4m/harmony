@@ -6,6 +6,7 @@ import { debug } from '@/utils/debug';
 import { i18n } from '@/i18n';
 import { userStorage } from '@/utils/userScopedStorage';
 import { resolveHarmonyBaseUrl } from '@/utils/discordBridgeSetup';
+import { authContextService } from '@/services/AuthContextService';
 
 let sessionRejectionSubscribed = false;
 let storedSessionFollowed = false;
@@ -330,17 +331,24 @@ export const useAuthStore = defineStore('auth', {
       // full access until the JWT expired. Re-checked on every restore; the
       // session is torn down if suspended.
       if (this.session?.user?.id) {
+        const restoreUserId = this.session.user.id;
         try {
+          // `id` rides along for the auth context: activityPub.initialize() below resolves the
+          // profile id through authContextService, and this row is that same lookup.
           const { data: profile } = await supabase
             .from('profiles')
-            .select('is_suspended')
-            .eq('auth_user_id', this.session.user.id)
+            .select('id, is_suspended')
+            .eq('auth_user_id', restoreUserId)
             .maybeSingle();
           if (profile?.is_suspended) {
             debug.warn('Session restore blocked - account is suspended');
             await signOutEverywhere();
             userStorage.clearCurrentUser();
             this.session = null;
+            // Nothing of this account may be reused by what follows.
+            authContextService.clearCache();
+          } else if (profile?.id) {
+            authContextService.seedProfileId(restoreUserId, profile.id);
           }
         } catch (err) {
           // Fail open on transient query errors; the next reload re-checks.

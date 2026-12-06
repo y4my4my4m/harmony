@@ -8,6 +8,8 @@ export const useProfileStore = defineStore('profile', {
   state: () => ({
     profile: null as Profile | null,
     profileFetched: false,
+    /** Auth user id `profile` was fetched for, so a fetch is not repeated for the same account. */
+    profileAuthUserId: null as string | null,
     /** Last fetch errored; the profile's existence is unknown, not absent. */
     profileFetchFailed: false,
     loadingState: createLoadingState<Profile>(),
@@ -36,6 +38,10 @@ export const useProfileStore = defineStore('profile', {
           this.loadingState = setSuccess(this.loadingState, null);
         }
         this.profileFetched = true;
+        // fetchProfile keys on profiles.id, not the auth user id, and replaces the loaded
+        // profile. The old identity marker would then vouch for a profile it never fetched,
+        // so clear it; ensureProfileByAuthUserId refetches instead of trusting it.
+        this.profileAuthUserId = null;
         
         debug.log('Profile fetched via service layer');
       } catch (error: any) {
@@ -113,6 +119,7 @@ export const useProfileStore = defineStore('profile', {
         this.loadingState = setSuccess(this.loadingState, profile);
         this.profileFetched = true;
         this.profileFetchFailed = false;
+        this.profileAuthUserId = authUserId;
         
         debug.log('Profile fetched by auth user ID via service layer');
       } catch (error: any) {
@@ -128,6 +135,18 @@ export const useProfileStore = defineStore('profile', {
       }
     },
 
+    /**
+     * Fetches the profile only when the loaded one is not this account's. The auth user id is
+     * checked, not just `profileFetched`: after an account change without a clear, a stale
+     * profile from the previous user must not stand in for this one's.
+     */
+    async ensureProfileByAuthUserId(authUserId: string) {
+      if (this.profileFetched && !this.profileFetchFailed && this.profileAuthUserId === authUserId) {
+        return;
+      }
+      await this.fetchProfileByAuthUserId(authUserId);
+    },
+
     clearError() {
       if (this.loadingState.error) {
         this.loadingState = {
@@ -140,6 +159,7 @@ export const useProfileStore = defineStore('profile', {
     clearProfile() {
       this.profile = null;
       this.profileFetched = false;
+      this.profileAuthUserId = null;
       this.profileFetchFailed = false;
       this.loadingState = createLoadingState<Profile>();
     }
