@@ -27,10 +27,11 @@ The E2E stack uses a project name and port from the environment. Use placeholder
 
 ```bash
 E2E_PROJECT=<project> E2E_PORT=<api-port> bash e2e/stack.sh up
-BASE_URL=http://localhost:<web-port> npx playwright test --project=journeys startup-perf --retries=0 --workers=1
+STARTUP_PERF=1 BASE_URL=http://localhost:<web-port> npx playwright test --project=journeys startup-perf --retries=0 --workers=1
 E2E_PROJECT=<project> E2E_PORT=<api-port> bash e2e/stack.sh down
 ```
 
+Timing samples are opt-in with `STARTUP_PERF=1`; normal journey runs skip them.
 `BASE_URL` names the dev-server port and must differ from `E2E_PORT`. The committed Playwright
 config expects a system Chrome; on another host, point `launchOptions.executablePath` at the local
 binary in a run-only config.
@@ -277,4 +278,3 @@ staging image remains available.
 
 This remains a v1.9.4 backport for staging, not a build of the current branch, and not a physical
 cold-start or iOS measurement.
-

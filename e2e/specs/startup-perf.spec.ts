@@ -20,6 +20,8 @@ import {
   type SpecUser,
 } from './harness'
 
+test.skip(!process.env.STARTUP_PERF, 'set STARTUP_PERF=1 to run startup timing samples')
+
 const admin = adminClient()
 let me: SpecUser
 let first: SeededServer
