@@ -8,6 +8,9 @@ let originalFaviconHref: string | null = null
 let originalFaviconElement: HTMLLinkElement | null = null
 let cachedImage: HTMLImageElement | null = null
 let currentCount = 0
+let badgeUrl: string | null = null
+// Bumped on every request and on a base change; a stale async render must not touch the DOM.
+let renderToken = 0
 
 function getMainFavicon(): HTMLLinkElement | null {
   return document.querySelector('link[rel="icon"][sizes="32x32"]')
@@ -24,16 +27,25 @@ function loadImage(src: string): Promise<HTMLImageElement> {
   })
 }
 
-function drawBadge(img: HTMLImageElement, count: number): string {
+function releaseBadgeUrl(): void {
+  if (badgeUrl) URL.revokeObjectURL(badgeUrl)
+  badgeUrl = null
+}
+
+/**
+ * Draw the base image plus the unread badge and hand back an object URL.
+ * toBlob is async on purpose: a synchronous toDataURL readback reports
+ * wall-clock GPU time as a main-thread task on startup.
+ */
+function drawBadge(img: HTMLImageElement, count: number): Promise<string | null> {
   const size = 32
   const canvas = document.createElement('canvas')
   canvas.width = size
   canvas.height = size
-  const ctx = canvas.getContext('2d')!
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return Promise.resolve(null)
 
   ctx.drawImage(img, 0, 0, size, size)
-
-  if (count <= 0) return canvas.toDataURL('image/png')
 
   const badgeRadius = (size * BADGE_SIZE_RATIO) / 2
   const label = count > 99 ? '99+' : String(count)
@@ -65,7 +77,9 @@ function drawBadge(img: HTMLImageElement, count: number): string {
   ctx.textBaseline = 'middle'
   ctx.fillText(label, cx, cy + 1)
 
-  return canvas.toDataURL('image/png')
+  return new Promise(resolve => {
+    canvas.toBlob(blob => resolve(blob ? URL.createObjectURL(blob) : null), 'image/png')
+  })
 }
 
 /**
@@ -80,14 +94,17 @@ export function setBaseFavicon(href: string): void {
   originalFaviconHref = href
   originalFaviconElement = favicon
   cachedImage = null
-  // Force the next updateFaviconBadge() call to re-render against the new base.
+  releaseBadgeUrl()
+  // Discard a badge render started against the old base and force the next
+  // updateFaviconBadge() call to re-render against the new one.
+  renderToken++
   currentCount = -1
 }
 
 export async function updateFaviconBadge(count: number): Promise<void> {
   if (typeof document === 'undefined') return
+  const token = ++renderToken
   if (count === currentCount) return
-  currentCount = count
 
   try {
     const favicon = getMainFavicon()
@@ -99,16 +116,33 @@ export async function updateFaviconBadge(count: number): Promise<void> {
     }
 
     if (count <= 0) {
+      releaseBadgeUrl()
       favicon.href = originalFaviconHref
       cachedImage = null
+      currentCount = count
       return
     }
 
-    if (!cachedImage) {
-      cachedImage = await loadImage(originalFaviconHref)
+    let img = cachedImage
+    if (!img) {
+      img = await loadImage(originalFaviconHref)
+      // A base change during the load must not cache the old base's image.
+      if (token !== renderToken) return
+      cachedImage = img
     }
 
-    favicon.href = drawBadge(cachedImage, count)
+    const url = await drawBadge(img, count)
+    if (token !== renderToken) {
+      if (url) URL.revokeObjectURL(url)
+      return
+    }
+    if (!url) return
+
+    releaseBadgeUrl()
+    badgeUrl = url
+    favicon.href = url
+    // Only mark this count applied on success, so a failed render retries.
+    currentCount = count
   } catch {
     // Silently fail - favicon badge is non-critical
   }

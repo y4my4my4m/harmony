@@ -294,7 +294,7 @@ jobs:
     steps:
       # Ports as in e2e-stack; the second stack takes 54490 and 56490-56491, the backends 54701-54702.
       - name: Reserve the stack ports
-        run: sudo sysctl -w net.ipv4.ip_local_reserved_ports=54480-56480
+        run: sudo sysctl -w net.ipv4.ip_local_reserved_ports=54480-56491
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
