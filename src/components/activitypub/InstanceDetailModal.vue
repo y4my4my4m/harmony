@@ -24,6 +24,7 @@
           <div class="instance-title-block">
             <h2 class="instance-domain">{{ instance.domain }}</h2>
             <p class="instance-software">
+              <!-- eslint-disable-next-line vue/no-restricted-syntax -- software name, not a person -->
               {{ softwareDisplayName(instance.software) || t('activitypub.unknown') }}{{ instance.version ? ` ${instance.version}` : '' }}
             </p>
           </div>
@@ -151,7 +152,7 @@
                     :userId="post.author.id"
                     :fallback="post.author?.display_name || post.author?.username || t('activitypub.unknown')"
                   />
-                  <template v-else>{{ post.author?.display_name || post.author?.username || t('activitypub.unknown') }}</template>
+                  <DisplayName v-else :fallback="post.author?.display_name || post.author?.username || t('activitypub.unknown')" />
                   <template v-if="post.author?.username">
                     <span class="post-author-handle">{{ formatHandle(post.author, { full: true }) }}</span>
                   </template>

@@ -100,6 +100,39 @@ describe('RetentionCohorts', () => {
     expect(wrapper.find('tbody tr').classes()).toContain('small')
   })
 
+  it('shows suspended accounts and leaves them out of every rate', async () => {
+    const wave = row('2026-11-01', {
+      signups: 472, suspended: 400, joined_server: 50, joined_other_server: 36,
+      day1_eligible: 72, wrote_day1: 14, first_message_eligible: 10, answered_1h: 6, has_push: 3, follows_anyone: 4,
+    })
+    const mostlySuspended = row('2026-10-01', { signups: 30, suspended: 25, joined_server: 5, day1_eligible: 5 })
+    rpc.mockResolvedValueOnce({ data: [mostlySuspended, wave], error: null })
+    const wrapper = mount(RetentionCohorts)
+    await flushPromises()
+
+    const headers = wrapper.findAll('thead th').map(th => th.text())
+    expect(headers.slice(0, 3)).toEqual([en.adminRetention.columns.cohort, en.adminRetention.columns.signups, en.adminRetention.columns.suspended])
+    const [nov, oct] = wrapper.findAll('tbody tr')
+    expect(nov.findAll('td.col-count').map(td => td.text())).toEqual(['472', '400'])
+    const cells = nov.findAll('td.cell')
+    expect(cells[0].attributes('title')).toBe('50 of 72 (69%)')
+    expect(cells[8].attributes('title')).toBe('3 of 72 (4%)')
+    expect(nov.classes()).not.toContain('small')
+    // 30 signups, 5 not suspended: the rates rest on 5 accounts.
+    expect(oct.classes()).toContain('small')
+    expect(wrapper.find('tfoot').findAll('td.col-count').map(td => td.text())).toEqual(['502', '425'])
+    expect(wrapper.text()).toContain(en.adminRetention.noteSuspended)
+    expect(wrapper.find('.metric-legend').text()).toContain(en.adminRetention.help.suspended)
+  })
+
+  it('reads a server without the suspended column as none suspended', async () => {
+    rpc.mockResolvedValueOnce({ data: [MAY], error: null })
+    const wrapper = mount(RetentionCohorts)
+    await flushPromises()
+    expect(wrapper.findAll('tbody tr')[0].findAll('td.col-count').map(td => td.text())).toEqual(['66', '0'])
+    expect(wrapper.findAll('tbody tr')[0].findAll('td.cell')[0].attributes('title')).toBe('53 of 66 (80%)')
+  })
+
   it('reloads by ISO week and by range', async () => {
     rpc.mockResolvedValue({ data: [MAY], error: null })
     const wrapper = mount(RetentionCohorts)

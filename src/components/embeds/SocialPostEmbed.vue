@@ -29,8 +29,8 @@
           target="_blank"
           rel="noopener noreferrer"
           class="social-embed__name"
-        >{{ displayName }}</a>
-        <span v-else class="social-embed__name">{{ displayName }}</span>
+        ><DisplayName :fallback="displayName" /></a>
+        <span v-else class="social-embed__name"><DisplayName :fallback="displayName" /></span>
         <span v-if="handle" class="social-embed__handle">{{ handle }}</span>
       </div>
     </header>
@@ -105,6 +105,7 @@
 import { computed, onMounted, ref } from 'vue';
 import type { EmbedPayload } from '@/types';
 import EmbedMediaGallery from './EmbedMediaGallery.vue';
+import DisplayName from '@/components/DisplayName.vue';
 import { useT } from '@/composables/useT';
 import { safeHref } from '@/utils/sanitize';
 

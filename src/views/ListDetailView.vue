@@ -81,7 +81,7 @@
         >
           <Avatar :src="user.avatar_url" size="sm" class="user-avatar" />
           <div class="user-info">
-            <span class="user-name">{{ user.display_name || user.username }}</span>
+            <span class="user-name"><DisplayName :user-id="user.id" :fallback="user.display_name || user.username" /></span>
             <span class="user-handle">{{ formatHandle(user, { full: true }) }}</span>
           </div>
           <button
@@ -106,7 +106,7 @@
           >
             <Avatar :src="member.account?.avatar_url" size="sm" class="user-avatar" />
             <div class="user-info">
-              <span class="user-name">{{ member.account?.display_name || member.account?.username }}</span>
+              <span class="user-name"><DisplayName :user-id="member.account_id" :fallback="member.account?.display_name || member.account?.username" /></span>
               <span class="user-handle">@{{ member.account?.username }}</span>
             </div>
             <button
@@ -164,6 +164,7 @@ import { useUserSearch } from '@/composables/useUserSearch'
 import PostsContainer from '@/components/common/PostsContainer.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import Avatar from '@/components/common/Avatar.vue'
+import DisplayName from '@/components/DisplayName.vue'
 import type { TimelinePost } from '@/types'
 
 const router = useRouter()

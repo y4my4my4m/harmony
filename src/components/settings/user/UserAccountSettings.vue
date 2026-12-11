@@ -61,7 +61,7 @@
                 :fallback="localProfile.display_name || profile?.display_name || $t('auth.displayName')"
                 :color="localProfile.color || DEFAULT_USER_COLOR"
               />
-              <template v-else>{{ profile?.display_name || $t('auth.displayName') }}</template>
+              <DisplayName v-else :fallback="profile?.display_name || $t('auth.displayName')" />
             </h3>
             <p class="username">{{ profile?.username || $t('auth.username') }}</p>
           </div>
@@ -97,6 +97,7 @@
         </div>
         <p v-if="displayNameError" :id="`${uid}-display-name-error`" class="form-error" role="alert">{{ displayNameError }}</p>
         <div :id="`${uid}-display-name-hint`" class="form-hint">
+          <!-- eslint-disable-next-line vue/no-restricted-syntax -- character count, not a name -->
           {{ t('settings.userAccount.displayNameHint') }}{{ instanceSettings.settings.allowCustomEmojisInDisplayNames ? ' ' + t('settings.userAccount.displayNameEmojiHint') : '' }} {{ (localProfile.display_name?.length || 0) }}/50
         </div>
       </div>

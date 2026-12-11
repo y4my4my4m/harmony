@@ -13,6 +13,8 @@ export const MESSAGE_MEDIA_BUCKET = 'message_media'
 export const BOT_MEDIA_URL_TTL_SECONDS = 7 * 24 * 60 * 60
 
 const SIGN_BATCH = 100
+// Rendition signing requests in flight at once.
+const RENDER_CONCURRENCY = 8
 
 // render_url of a message's still images: a bounded rendition for consumers with upload limits
 // (Discord). The web client downscales the same extensions (src/services/privateMedia.ts).
@@ -70,19 +72,23 @@ export async function signMessageMediaRenders(
   ttlSeconds: number = BOT_MEDIA_URL_TTL_SECONDS,
 ): Promise<Map<string, string>> {
   const out = new Map<string, string>()
-  for (const path of new Set(paths)) {
+  const sign = async (path: string) => {
     try {
       const { data, error } = await supabase.storage
         .from(MESSAGE_MEDIA_BUCKET)
         .createSignedUrl(path, ttlSeconds, { transform: { ...BOT_RENDER_TRANSFORM } })
       if (error || !data?.signedUrl) {
         console.warn(`Signing a message media rendition failed: ${error?.message ?? 'no URL'}`)
-        continue
+        return
       }
       out.set(path, publicStorageUrl(data.signedUrl))
     } catch (error) {
       console.warn('Signing a message media rendition failed:', error)
     }
+  }
+  const unique = [...new Set(paths)]
+  for (let i = 0; i < unique.length; i += RENDER_CONCURRENCY) {
+    await Promise.all(unique.slice(i, i + RENDER_CONCURRENCY).map(sign))
   }
   return out
 }
@@ -96,24 +102,39 @@ export async function withSignedMessageMedia(
   content: unknown,
   message: { channel_id?: string | null; conversation_id?: string | null },
 ): Promise<unknown> {
-  if (!Array.isArray(content)) return content
-  const room = messageMediaRoom(message)
-  const roomParts = content.filter((part) => part?.type === 'file' && isRoomMediaPath(part.path, room))
-  if (roomParts.length === 0) return content
+  const [out] = await withSignedMessageMediaAll([{ channel_id: message.channel_id, conversation_id: message.conversation_id, content }])
+  return out
+}
+
+/**
+ * withSignedMessageMedia for many messages, in order, with one signing pass over all their room
+ * files: one batch request per 100 files, plus one per rendition.
+ */
+export async function withSignedMessageMediaAll(
+  messages: ReadonlyArray<{ content: unknown; channel_id?: string | null; conversation_id?: string | null }>,
+): Promise<unknown[]> {
   const renderable = (part: any) => part.fileType === 'image' && RENDERABLE_IMAGE.test(part.path)
+  const rooms = messages.map((message) => messageMediaRoom(message))
+  const isRoomPart = (part: any, room: string | null) => part?.type === 'file' && isRoomMediaPath(part.path, room)
+  const roomParts = messages.flatMap((message, i) =>
+    Array.isArray(message.content) ? message.content.filter((part) => isRoomPart(part, rooms[i])) : [])
+  if (roomParts.length === 0) return messages.map((message) => message.content)
   const [signed, renders] = await Promise.all([
     signMessageMediaPaths(roomParts.map((part) => part.path as string)),
     signMessageMediaRenders(roomParts.filter(renderable).map((part) => part.path as string)),
   ])
-  return content.map((part) => {
-    if (part?.type !== 'file' || !isRoomMediaPath(part.path, room)) return part
-    const url = signed.get(part.path)
-    const renderUrl = renderable(part) ? renders.get(part.path) : undefined
-    return {
-      ...part,
-      ...(url ? { url } : {}),
-      ...(renderUrl ? { render_url: renderUrl } : {}),
-    }
+  return messages.map(({ content }, i) => {
+    if (!Array.isArray(content) || !content.some((part) => isRoomPart(part, rooms[i]))) return content
+    return content.map((part) => {
+      if (!isRoomPart(part, rooms[i])) return part
+      const url = signed.get(part.path)
+      const renderUrl = renderable(part) ? renders.get(part.path) : undefined
+      return {
+        ...part,
+        ...(url ? { url } : {}),
+        ...(renderUrl ? { render_url: renderUrl } : {}),
+      }
+    })
   })
 }
 

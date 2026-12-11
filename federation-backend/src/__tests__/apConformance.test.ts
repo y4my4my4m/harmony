@@ -265,7 +265,7 @@ describe('inbound long-form objects', () => {
     expect(asNoteObject({ type: 'Article', name: 'T', summary: 'cw', sensitive: true, content: 'x' }).summary).toBe('cw')
   })
 
-  it('reads a PeerTube Video: name, page URL and the largest thumbnail', () => {
+  it('reads a PeerTube Video: name, description, and its playlist as one Video attachment', () => {
     const video = asNoteObject({
       id: 'https://tube.test/videos/watch/1', type: 'Video', name: 'My video', mediaType: 'text/markdown',
       content: 'description with <b>markup</b>\nsecond line',
@@ -281,9 +281,27 @@ describe('inbound long-form objects', () => {
     const parts = noteToContent(video)
     expect(textOf(parts)).toContain('My video')
     expect(textOf(parts)).toContain('description with <b>markup</b>\nsecond line')
-    expect(parts.some((p: any) => p.type === 'url' && p.url === 'https://tube.test/w/1')).toBe(true)
+    expect(parts.some((p: any) => p.type === 'url')).toBe(false)
     expect(extractMediaAttachments(video.attachment)).toMatchObject([
-      { url: 'https://tube.test/big.jpg', mediaType: 'image/jpeg', description: 'My video', width: 1280 },
+      { type: 'Video', url: 'https://tube.test/hls/1.m3u8', mediaType: 'application/x-mpegURL', description: null, width: 1280, preview_url: 'https://tube.test/big.jpg' },
+    ])
+  })
+
+  it('reads a PeerTube live broadcast: name, page URL and the largest thumbnail', () => {
+    const live = asNoteObject({
+      id: 'https://tube.test/videos/watch/2', type: 'Video', name: 'Live', isLiveBroadcast: true,
+      url: [
+        { type: 'Link', mediaType: 'application/x-mpegURL', href: 'https://tube.test/hls/2.m3u8' },
+        { type: 'Link', mediaType: 'text/html', href: 'https://tube.test/w/2' },
+      ],
+      icon: [
+        { type: 'Image', url: 'https://tube.test/small.jpg', mediaType: 'image/jpeg', width: 280, height: 157 },
+        { type: 'Image', url: 'https://tube.test/big.jpg', mediaType: 'image/jpeg', width: 1280, height: 720 },
+      ],
+    })
+    expect(noteToContent(live).some((p: any) => p.type === 'url' && p.url === 'https://tube.test/w/2')).toBe(true)
+    expect(extractMediaAttachments(live.attachment)).toMatchObject([
+      { url: 'https://tube.test/big.jpg', mediaType: 'image/jpeg', description: 'Live', width: 1280 },
     ])
   })
 

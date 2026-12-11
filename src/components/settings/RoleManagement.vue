@@ -627,7 +627,7 @@ const PERMISSION_SECTIONS: Array<{ id: string; keys: string[] }> = [
   },
   {
     id: 'threads',
-    keys: ['CREATE_PUBLIC_THREADS', 'CREATE_PRIVATE_THREADS', 'SEND_MESSAGES_IN_THREADS'],
+    keys: ['CREATE_PUBLIC_THREADS', 'CREATE_PRIVATE_THREADS', 'SEND_MESSAGES_IN_THREADS', 'MANAGE_THREADS'],
   },
   {
     id: 'voice',

@@ -86,14 +86,14 @@
                 expandable
                 @error="handleAvatarError"
               />
-              <div v-if="showStatusIndicator" class="status-indicator" :class="userStatus"></div>
+              <StatusBadge v-if="showStatusIndicator" class="status-indicator" :status="userStatus" :is-mobile="onPhone" />
             </div>
           </div>
           
           <div class="profile-info">
             <div class="name-section">
               <h1 class="display-name" :style="{ color: userColor }">
-                <template v-if="isBridged">{{ displayName }}</template>
+                <DisplayName v-if="isBridged" :fallback="displayName" />
                 <DisplayName v-else :userId="user!.id" :fallback="displayName" :color="userColor" />
                 <span v-if="getUserVerified(user)" class="verified-badge">
                   <Icon name="check-circle" class="verified-icon" />
@@ -273,55 +273,29 @@
           </div>
         </div>
 
-        <!-- User Activities -->
-        <div v-if="!isBridged" class="activities-section">
+        <!-- Messages and voice time are this instance's; a remote account has neither here, and its posts sit in the stats above. -->
+        <div v-if="!isBridged && !isFederatedUser(user)" class="activities-section">
           <h3 class="section-title">{{ t('profileModal.activity') }}</h3>
           <div class="activity-grid">
-            <!-- Chat User Activities -->
-            <template v-if="!isFederatedUser(user)">
-              <div class="activity-card">
-                <div class="activity-icon">
-                  <Icon name="message" :size="16" />
-                </div>
-                <div class="activity-info">
-                  <span class="activity-title">{{ t('profileModal.messages') }}</span>
-                  <span class="activity-value" data-testid="profile-activity-messages">{{ activityCounts ? activityCounts.messages : STAT_PLACEHOLDER }}</span>
-                </div>
+            <div class="activity-card">
+              <div class="activity-icon">
+                <Icon name="message" :size="16" />
               </div>
-              
-              <div class="activity-card">
-                <div class="activity-icon">
-                  <Icon name="microphone" :size="16" />
-                </div>
-                <div class="activity-info">
-                  <span class="activity-title">{{ t('profileModal.voiceTime') }}</span>
-                  <span class="activity-value" data-testid="profile-activity-voice">{{ activityCounts ? formatVoiceTime(activityCounts.voiceMinutes) : STAT_PLACEHOLDER }}</span>
-                </div>
+              <div class="activity-info">
+                <span class="activity-title">{{ t('profileModal.messages') }}</span>
+                <span class="activity-value" data-testid="profile-activity-messages">{{ activityCounts ? activityCounts.messages : STAT_PLACEHOLDER }}</span>
               </div>
-            </template>
-            
-            <!-- Federated User Activities -->
-            <template v-else>
-              <div class="activity-card clickable" @click="navigateToProfile" :title="t('profileModal.viewAllPosts')">
-                <div class="activity-icon">
-                  <Icon name="post" :size="16" />
-                </div>
-                <div class="activity-info">
-                  <span class="activity-title">{{ t('activitypub.posts') }}</span>
-                  <span class="activity-value">{{ socialStats ? formatSocialCount(socialStats.posts) : STAT_PLACEHOLDER }}</span>
-                </div>
+            </div>
+
+            <div class="activity-card">
+              <div class="activity-icon">
+                <Icon name="microphone" :size="16" />
               </div>
-              
-              <div class="activity-card clickable" @click="navigateToProfile" :title="t('user.viewProfile')">
-                <div class="activity-icon">
-                  <Icon name="interaction" :size="16" />
-                </div>
-                <div class="activity-info">
-                  <span class="activity-title">{{ t('profileModal.interactions') }}</span>
-                  <span class="activity-value">{{ formatSocialCount(interactionsCount) }}</span>
-                </div>
+              <div class="activity-info">
+                <span class="activity-title">{{ t('profileModal.voiceTime') }}</span>
+                <span class="activity-value" data-testid="profile-activity-voice">{{ activityCounts ? formatVoiceTime(activityCounts.voiceMinutes) : STAT_PLACEHOLDER }}</span>
               </div>
-            </template>
+            </div>
           </div>
         </div>
 
@@ -498,6 +472,7 @@ import { bridgedProfilePlatform } from '@/services/bridgedChannelUsersService'
 import { bridgedAuthorHandle, bridgedAuthorName, bridgePlatformLabel } from '@/utils/messageAuthor'
 import type { User, FederatedUser } from '../types'
 import Avatar from './common/Avatar.vue'
+import StatusBadge, { type PresenceMark } from './common/StatusBadge.vue'
 import SupporterBadge from './common/SupporterBadge.vue'
 import DisplayName from './DisplayName.vue'
 import MovedAccountNotice from './activitypub/MovedAccountNotice.vue'
@@ -561,6 +536,7 @@ const {
   getPresenceAwareStatus,
   getCurrentUser,
   getUserProfile,
+  isOnPhone,
 } = useUserData()
 
 // Reactive state
@@ -815,12 +791,6 @@ const socialStats = computed(() => {
 // Posts, Following and Followers hold their place while the row is read; Roles stands in when no row came.
 const showSocialStats = computed(() => !!socialStats.value || !cardRowSettled.value)
 
-const interactionsCount = computed(() => {
-  const stats = socialStats.value
-  if (!stats || (stats.followers === null && stats.following === null)) return null
-  return (stats.followers ?? 0) + (stats.following ?? 0)
-})
-
 /** Message count and voice minutes: the card's row, else the user object; null while neither has them. */
 const activityCounts = computed(() => {
   const user = props.user as any
@@ -844,7 +814,7 @@ async function refreshRemoteCounts(user: FederatedUser) {
   cardRow.value = { ...(cardRow.value ?? {}), ...fields }
 }
 
-const userStatus = computed(() => {
+const userStatus = computed((): PresenceMark => {
   if (!props.user) return 'offline'
 
   if (isBridged.value) {
@@ -873,8 +843,11 @@ const userStatus = computed(() => {
   
   // Local users: presence-aware status.
   const status = getPresenceAwareStatus(props.user.id).value
-  return status || 'offline'
+  return (status || 'offline') as PresenceMark
 })
+
+const onPhone = computed(() =>
+  !!props.user && !isBridged.value && (props.user as FederatedUser).is_local !== false && isOnPhone(props.user.id).value)
 
 const userStatusText = computed(() => {
   if (!props.user) return t('user.offline')
@@ -1808,20 +1781,34 @@ onMounted(() => {
   background: var(--status-online);
 }
 
-.status-indicator.online {
+.status-indicator.status-online {
   background: var(--status-online);
 }
 
-.status-indicator.away {
+.status-indicator.status-away {
   background: var(--status-away);
 }
 
-.status-indicator.busy {
+.status-indicator.status-busy {
   background: var(--status-busy);
 }
 
-.status-indicator.offline {
+.status-indicator.status-offline,
+.status-indicator.status-invisible {
   background: var(--status-offline);
+}
+
+.status-indicator.status-phone {
+  display: flex;
+  box-sizing: content-box;
+  border: none;
+  border-radius: 4px;
+  padding: 3px 2px;
+  bottom: 4px;
+  right: 6px;
+  width: 12px;
+  height: 18px;
+  background: var(--background-quinary);
 }
 
 .profile-info {

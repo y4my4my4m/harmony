@@ -12,6 +12,7 @@
           alt=""
           :size="isCompact ? 'md' : 'lg'"
           :status="chatUserStatus"
+          :is-mobile="isOnPhone(user.id).value"
           :interactive="isInteractive"
         />
         <div v-if="hasSpecialBadge" class="badge-overlay">
@@ -27,11 +28,11 @@
         <h3 class="user-name" :style="{ color: user.color || undefined }">
           <button v-if="isInteractive" type="button" class="card-name-btn" @click.stop="handleClick">
             <DisplayName v-if="user.id" :user-id="user.id" :fallback="displayName" :color="user.color || undefined" />
-            <template v-else>{{ displayName }}</template>
+            <DisplayName v-else :fallback="displayName" />
           </button>
           <template v-else>
             <DisplayName v-if="user.id" :user-id="user.id" :fallback="displayName" :color="user.color || undefined" />
-            <template v-else>{{ displayName }}</template>
+            <DisplayName v-else :fallback="displayName" />
           </template>
         </h3>
         <p class="user-handle">{{ displayHandle }}</p>
@@ -233,7 +234,7 @@ const emit = defineEmits<{
 const router = useRouter()
 const activityPubStore = useActivityPubStore()
 
-const { getPresenceAwareStatus, getCurrentUser } = useUserData()
+const { getPresenceAwareStatus, getCurrentUser, isOnPhone } = useUserData()
 
 // State
 const isFollowLoading = ref(false)

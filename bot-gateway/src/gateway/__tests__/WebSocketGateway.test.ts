@@ -185,6 +185,8 @@ describe('gateway IDENTIFY', () => {
       'matrix_bridge_v2',
       'matrix_bridge_check',
       'cards',
+      'bridge_forums',
+      'message_parts',
     ])
     expect(gateway.getConnectedBotCount()).toBe(1)
   })

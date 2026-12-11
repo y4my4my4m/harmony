@@ -83,7 +83,7 @@
                       :fallback="user.displayName"
                       :color="user.userColor"
                     />
-                    <template v-else>{{ user.displayName }}</template>
+                    <DisplayName v-else :fallback="user.displayName" />
                   </span>
                   <BridgeSourceBadge v-if="user.bridgeSource" :source="user.bridgeSource" />
                   <span v-else-if="user.kind === 'bot'" class="reactions-modal-bot-tag">{{ $t('bots.badge.bot') }}</span>

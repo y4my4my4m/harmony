@@ -67,6 +67,9 @@
                 <th scope="col" class="col-count" :title="t('adminRetention.help.signups')">
                   {{ t('adminRetention.columns.signups') }}
                 </th>
+                <th scope="col" class="col-count" :title="t('adminRetention.help.suspended')">
+                  {{ t('adminRetention.columns.suspended') }}
+                </th>
                 <th
                   v-for="m in RETENTION_METRICS"
                   :key="m.key"
@@ -88,6 +91,7 @@
                   <span v-if="row.small" class="small-mark" :title="t('adminRetention.smallCohort', { n: SMALL_COHORT })">*</span>
                 </th>
                 <td class="col-count">{{ formatCount(row.signups) }}</td>
+                <td class="col-count" :class="{ zero: row.suspended === 0 }" data-testid="retention-suspended">{{ formatCount(row.suspended) }}</td>
                 <td
                   v-for="cell in row.cells"
                   :key="cell.key"
@@ -102,6 +106,7 @@
               <tr>
                 <th scope="row" class="col-cohort">{{ t('adminRetention.total') }}</th>
                 <td class="col-count">{{ formatCount(totals.signups) }}</td>
+                <td class="col-count" :class="{ zero: totals.suspended === 0 }">{{ formatCount(totals.suspended) }}</td>
                 <td
                   v-for="cell in totalCells"
                   :key="cell.key"
@@ -119,6 +124,7 @@
           {{ t('adminRetention.noteSmall', { n: SMALL_COHORT, points: Math.round(100 / SMALL_COHORT) }) }}
         </p>
         <p class="table-note">{{ t('adminRetention.noteWindows') }}</p>
+        <p class="table-note">{{ t('adminRetention.noteSuspended') }}</p>
       </template>
 
       <section class="metric-legend" aria-labelledby="retention-legend-title">
@@ -157,7 +163,7 @@ import {
 const { t, locale } = useI18n()
 
 const PERIODS: readonly CohortPeriod[] = ['month', 'week']
-const LEGEND_KEYS = ['signups', ...RETENTION_METRICS.map(m => m.key)]
+const LEGEND_KEYS = ['signups', 'suspended', ...RETENTION_METRICS.map(m => m.key)]
 
 const period = ref<CohortPeriod>('month')
 const months = ref<number>(12)
@@ -202,7 +208,8 @@ const tableRows = computed(() =>
       ? formatCohortDate(row.cohort_start, 'month', locale.value)
       : t('adminRetention.weekOf', { date: formatCohortDate(row.cohort_start, 'week', locale.value) }),
     signups: row.signups,
-    small: isSmallCohort(row.signups),
+    suspended: row.suspended,
+    small: isSmallCohort(row.not_suspended),
     cells: buildCells(row),
   })),
 )
@@ -378,6 +385,11 @@ onMounted(load)
 .cohort-table .col-count {
   color: var(--text-primary);
   font-weight: 600;
+}
+
+.cohort-table .col-count.zero {
+  color: var(--text-secondary);
+  font-weight: 400;
 }
 
 .cohort-table tbody tr:last-child th,

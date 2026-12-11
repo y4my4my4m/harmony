@@ -2237,6 +2237,7 @@ const handleToggleFavorite = async () => {
       is_favorited: result.liked!,
       favorites_count: result.newCount ?? favoriteOverride.value.favorites_count
     }
+    keepInteraction('favorite', result.liked!, favoriteOverride.value.favorites_count)
   } else {
     favoriteOverride.value = null
   }
@@ -2296,13 +2297,34 @@ const handleReactionsChanged = async ({ added }: { added: boolean }) => {
   }
 };
 
+/**
+ * The store applies a favourite or a boost to the posts in its feeds. A post outside them (a
+ * card in a chat message) is updated here, on the object its holder caches, so the state
+ * outlives this component. A feed's post already holds it.
+ */
+const keepInteraction = (kind: 'favorite' | 'reblog', active: boolean, count?: number) => {
+  if (isPureReblog.value) return;
+  const flag = kind === 'favorite' ? 'is_favorited' : 'is_reblogged';
+  const total = kind === 'favorite' ? 'favorites_count' : 'reblogs_count';
+  if ((props.post[flag] || false) === active) return;
+  // eslint-disable-next-line vue/no-mutating-props
+  props.post[flag] = active;
+  // eslint-disable-next-line vue/no-mutating-props
+  props.post[total] = count ?? Math.max(0, (props.post[total] || 0) + (active ? 1 : -1));
+};
+
+const boostOrUndo = async () => {
+  const postId = originalPostId.value;
+  if (!postId) return;
+  const result = await toggleReblog(postId);
+  if (result.success && result.reblogged !== undefined) keepInteraction('reblog', result.reblogged);
+};
+
 // Reblog menu handlers
 const handleReblogClick = async () => {
   // If already reblogged, undo the reblog directly
   if (displayInteractionCounts.value.is_reblogged) {
-    const postId = originalPostId.value;
-    if (!postId) return;
-    toggleReblog(postId);
+    void boostOrUndo();
     return;
   }
 
@@ -2312,9 +2334,7 @@ const handleReblogClick = async () => {
 
 const handleSimpleReblog = async () => {
   showReblogMenu.value = false;
-  const postId = originalPostId.value;
-  if (!postId) return;
-  await toggleReblog(postId);
+  await boostOrUndo();
 };
 
 const handleQuoteReblog = () => {

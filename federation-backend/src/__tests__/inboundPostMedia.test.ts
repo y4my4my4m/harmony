@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { peertubeFixture, peertubeVideo } from './helpers/peertubeVideo.js'
 
 // Inbound remote posts: attachments of media-only Notes, posts.media_attachments on every
 // path that stores or edits a remote post, and boosts of posts not stored yet. The
@@ -218,6 +219,26 @@ describe('media_attachments of stored remote posts', () => {
     const stored = post(`${AUTHOR}/statuses/5`)
     expect(stored?.media_attachments).toEqual([STORED_IMAGE])
     expect(stored?.is_sensitive).toBe(true)
+  })
+
+  it('storeRemotePost stores a PeerTube Video under its account, the first attributedTo that is no Group', async () => {
+    const f = peertubeFixture('https://tube.test')
+    tables.profiles.push({ id: 'pt-id', username: 'framasoft', domain: 'tube.test', is_local: false, federated_id: f.accountUrl, updated_at: FRESH })
+    const stored = await P.storeRemotePost(peertubeVideo(f))
+    expect(stored).not.toBeNull()
+    const row = post(f.videoUrl)
+    expect(row).toMatchObject({ author_id: 'pt-id', ap_type: 'Video', url: f.watchUrl, visibility: 'public' })
+    expect(row?.metadata.ap_audience).toBe(f.channelUrl)
+    expect(row?.media_attachments).toMatchObject([
+      { type: 'Video', url: f.fragmentUrl(720), preview_url: f.thumbnailUrl, duration: 113 },
+    ])
+  })
+
+  it('storeRemotePost refuses a Video attributed to an account on another host', async () => {
+    const f = peertubeFixture('https://tube.test')
+    const video = peertubeVideo(f, { attributedTo: [{ type: 'Person', id: AUTHOR }, { type: 'Group', id: f.channelUrl }] })
+    expect(await P.storeRemotePost(video)).toBeNull()
+    expect(post(f.videoUrl)).toBeUndefined()
   })
 
   it('an edit replaces the attachments with the edited Note\'s', async () => {

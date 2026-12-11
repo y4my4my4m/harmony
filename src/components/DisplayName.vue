@@ -33,6 +33,8 @@ const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 
 <script setup lang="ts">
 import { computed, watch } from 'vue'
+import { useNameColor } from '@/composables/useNameColor'
+import { useT } from '@/composables/useT'
 import { useUserData } from '@/composables/useUserData'
 import { useUnifiedEmoji } from '@/services/unifiedEmojiService'
 import { userDataService } from '@/services/userDataService'
@@ -46,11 +48,18 @@ type RenderPart =
 const UNICODE_EMOJI_REGEX = /[\u{1F1E6}-\u{1F1FF}]{2}|(\p{Emoji_Presentation}|\p{Emoji}\uFE0F)(\u200D(\p{Emoji_Presentation}|\p{Emoji}\uFE0F))*/gu
 const SHORTCODE_REGEX = /:([a-zA-Z0-9_+~-]+):/
 
+// A person's name on screen: custom and unicode emoji drawn, and with `colored` the name colour
+// (useNameColor). The only renderer of names; lint:names (.eslintrc.names.cjs) rejects others.
 const props = defineProps<{
-  userId?: string
+  userId?: string | null
   parts?: DisplayNamePart[]
   fallback?: string
+  /** A fixed colour (bots, bridged and webhook authors); wins over `colored`. */
   color?: string
+  /** Draws the name in its colour: the highest coloured role in `serverId`, else the profile's. */
+  colored?: boolean
+  /** Server whose roles colour the name; null or absent gives the profile colour. */
+  serverId?: string | null
   truncate?: boolean
 }>()
 
@@ -153,16 +162,23 @@ function processTextForUnicodeEmojis(text: string): RenderPart[] {
   return parts.length > 0 ? parts : [{ type: 'text', text }]
 }
 
+// An id with no profile and no fallback reads "Unknown user"; an empty fallback draws nothing, as
+// the text it stands for did.
 const plainName = computed(() => {
   if (props.userId) {
     const user = getUser(props.userId).value
-    return user ? getUserDisplayName(props.userId).value : (props.fallback ?? 'Unknown User')
+    if (user) return getUserDisplayName(props.userId).value
+    return props.fallback ?? t('profileModal.unknownUser')
   }
-  return props.fallback || 'Unknown User'
+  return props.fallback ?? ''
 })
+
+const { nameColor } = useNameColor()
+const { t } = useT()
 
 const nameStyle = computed(() => {
   if (props.color) return { color: props.color }
+  if (props.colored && props.userId) return { color: nameColor(props.userId, props.serverId) }
   return undefined
 })
 </script>

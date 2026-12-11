@@ -248,6 +248,17 @@ docker exec "$DB_CONTAINER" rm -rf /tmp/db_schema 2>/dev/null || true
 [[ $failed -eq 0 ]] || die "migration failed - database is at the last migration that succeeded"
 if [[ $pending -eq 0 ]]; then ok "Migrations up to date"; else ok "Applied $pending migration(s)"; fi
 
+# --- scheduled jobs ------------------------------------------------------------
+# pg_cron connects to each job's recorded port. A restore from an install whose Postgres listened
+# on another port keeps that port, and every job fails (20261205100001_cron_local_port.sql).
+# supabase_admin over 127.0.0.1 reaches every job.
+if moved="$(docker exec -e PGOPTIONS='-c client_min_messages=warning' "$DB_CONTAINER" \
+	psql -U supabase_admin -h 127.0.0.1 -d "$DB_NAME" -tAc 'SELECT public.cron_local_port_repair()' 2>/dev/null)"; then
+	[[ "$moved" == 0 ]] || ok "Scheduled jobs: $moved moved to this database's port"
+else
+	info "Scheduled jobs not checked; harmony doctor reports jobs that fail"
+fi
+
 # --- upload ceiling ------------------------------------------------------------
 # instance_config.upload_ceiling_bytes follows FILE_SIZE_LIMIT in supabase/.env,
 # the largest object storage accepts (supabase-overrides.yml).

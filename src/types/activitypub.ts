@@ -84,6 +84,13 @@ export interface MediaAttachment {
   description?: string;
   blurhash?: string;
   mime_type?: string; // e.g., 'image/jpeg', 'video/mp4'
+  /**
+   * Files of one video, in the order a player tries them (a PeerTube video: an MP4 file,
+   * then its HLS playlist). `url` is the first.
+   */
+  sources?: Array<{ url: string; mediaType: string }>;
+  /** Length in seconds, as the origin states it. */
+  duration?: number;
   filename?: string; // Original filename if available
   size?: number; // Size in bytes
   file?: File; // Original File reference for reliable uploads
@@ -413,6 +420,8 @@ export interface PostComposerState {
   sensitive: boolean;
   language: string;
   replyTo?: string;
+  /** The post a reply dialog answers; a boost is passed unwrapped. */
+  replyToPost?: TimelinePost;
   mediaAttachments: MediaAttachment[];
   poll?: {
     options: string[];

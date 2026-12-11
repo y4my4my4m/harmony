@@ -566,6 +566,14 @@ Harmony threads pair with Discord threads per bridge.
 - **Harmony thread to Discord.** Messages in a thread arrive with `thread_id`. [`GET /threads/{thread.id}`](/build/rest#get-thread) returns `discord_thread_id: null` for an unpaired thread; create the Discord thread, then record it with [`PUT /threads/{thread.id}/discord`](/build/rest#pair-a-thread-with-a-discord-thread). The first pair stands.
 - **Lookup.** [`GET /channels/{channel.id}/threads/lookup?discord_thread_id=…`](/build/rest#look-up-a-bridged-thread) finds the Harmony thread of a Discord thread.
 
+### Forums
+
+A Discord forum pairs with a Harmony forum (Harmony 1.9.10, capability `bridge_forums`). A post is a thread: in a forum, [`POST /channels/{channel.id}/threads`](/build/rest#create-thread) opens a post without `message_id`, with `applied_tags`, and its first message is the next one sent with its `thread_id`. A bot's message outside a post answers `400` `FORUM_POST_REQUIRED`.
+
+- **Tags.** [`GET /channels/{channel.id}/forum`](/build/rest#get-forum) lists them; the [tag routes](/build/rest#create-forum-tag) add, change and delete them; [`FORUM_UPDATE`](/build/gateway#forum-update) reports changes made on Harmony.
+- **Post state.** [`PATCH /threads/{thread.id}`](/build/rest#update-a-bridged-thread) carries the other platform's rename, close, lock, pin and tags; [`THREAD_UPDATE`](/build/gateway#thread-update) reports Harmony's. Both report the bridge's own changes back: apply only what differs. A thread with `auto_archived` closed on Harmony's inactivity timer; leave the Discord post open, as Discord runs its own.
+- **Copies.** A copy's forum and posts follow their host: tag writes and thread changes on a copy answer `403` `FORUM_REMOTE`.
+
 ## Reactions and emoji
 
 - **Discord reaction to Harmony.** Add it with [`PUT /messages/{message.id}/reactions/{emoji}`](/build/rest#add-reaction), with `metadata.discord_user` naming the reacting Discord user. For an emoji with no Harmony counterpart, use an identifier such as `discord:name:id` and set `metadata.remote_emoji_url` to its Discord CDN URL. Remove it with `DELETE` and `{ "discord_user_id": "…" }`.
@@ -705,11 +713,13 @@ After the channel's messages, list the Discord threads (active and archived publ
   "created_at": "2023-02-01T12:00:00Z",
   "starter_discord_message_id": "…", "starter_discord_user_id": "…",
   "discord_user": { "id": "…", "username": "dana" },
-  "archived": true, "locked": false
+  "archived": false, "locked": false,
+  "applied_tags": ["…"], "pinned": false,
+  "auto_archive_duration": 10080, "last_active_at": "2023-02-03T08:00:00Z"
 }
 ```
 
-The call is idempotent per `discord_thread_id`. A starter that is not in Harmony makes a standalone thread. Send the thread's messages with the returned `thread_id` in each message. A thread whose Harmony copy a person deleted answers `400` `{ "code": "invalid_thread", "reason": "thread_deleted" }` and is not created again; one removed with its channel or server, or deleted because its messages were, is. A purge of the server's bridged messages drops the pairs of its threads, so a re-import builds each thread on its re-imported starter.
+The call is idempotent per `discord_thread_id`. A starter that is not in Harmony makes a standalone thread. A forum post's starter is inside the post, so a post is always standalone; its messages, the starter included, go in with its `thread_id`. `applied_tags` (Harmony 1.9.10) names up to 5 of the Harmony forum's tag IDs, moderated ones included, and `pinned` takes the forum's pin from its other post; a text channel's thread takes neither. `auto_archive_duration` (Harmony 1.9.10) is the Discord thread's: `60`, `1440`, `4320` or `10080` minutes, `1440` without it. For an open thread, `last_active_at` is its last activity on Discord, the later of its last message and its last reopen: Harmony closes the thread once `auto_archive_duration` passes after it with no message, as Discord does, so a thread Discord shows open stays open. A Discord forum has no messages of its own: its import has an empty messages phase. Send the thread's messages with the returned `thread_id` in each message. A thread whose Harmony copy a person deleted answers `400` `{ "code": "invalid_thread", "reason": "thread_deleted" }` and is not created again; one removed with its channel or server, or deleted because its messages were, is. A purge of the server's bridged messages drops the pairs of its threads, so a re-import builds each thread on its re-imported starter.
 
 ### Replies
 

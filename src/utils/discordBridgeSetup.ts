@@ -23,6 +23,7 @@ export const DISCORD_BRIDGE_PERMISSION_FLAGS = {
   attachFiles: 1n << 15n,
   readMessageHistory: 1n << 16n,
   manageWebhooks: 1n << 29n,
+  manageThreads: 1n << 34n,
   createPublicThreads: 1n << 35n,
   sendMessagesInThreads: 1n << 38n,
   pinMessages: 1n << 51n,
@@ -30,8 +31,9 @@ export const DISCORD_BRIDGE_PERMISSION_FLAGS = {
 
 /**
  * View Channels, Send Messages, Manage Messages, Read Message History, Add Reactions, Embed
- * Links, Attach Files, Manage Webhooks, Create Public Threads, Send Messages in Threads, Pin
- * Messages = 2252109588327488. The thread pair carries threads across the bridge (bridge 2.4.0).
+ * Links, Attach Files, Manage Webhooks, Manage Threads, Create Public Threads, Send Messages in
+ * Threads, Pin Messages = 2252126768196672. The thread pair carries threads across the bridge
+ * (bridge 2.4.0); Manage Threads locks, closes, pins and tags forum posts (bridge 2.9.0).
  */
 export const DISCORD_BRIDGE_PERMISSIONS_VALUE = Object.values(DISCORD_BRIDGE_PERMISSION_FLAGS)
   .reduce((acc, flag) => acc | flag, 0n)
@@ -268,6 +270,8 @@ export interface HarmonyChannelOption {
   categoryName: string | null
   /** A voice channel: named in existing pairs, never offered for a new pair. */
   voice?: boolean
+  /** A forum (channels.type 15): offered only to a Discord forum. */
+  forum?: boolean
 }
 
 // ---------------------------------------------------------------------------
@@ -389,6 +393,45 @@ export function parseSnapshotGuilds(raw: unknown): SnapshotGuild[] {
 
 /** Discord channel types a bridge relays: GUILD_TEXT (0) and GUILD_ANNOUNCEMENT (5). */
 export const DISCORD_TEXT_CHANNEL_TYPES = [0, 5]
+/** GUILD_FORUM: relayed by a bridge whose status lists the 'forums' feature (bridge 2.9.0). */
+export const DISCORD_FORUM_CHANNEL_TYPE = 15
+
+export interface PairableOptions {
+  /** Forums on both sides: the bridge relays them. */
+  forums?: boolean
+}
+
+/** The features a bridge's status snapshot lists, e.g. 'forums'; none from a bridge before 2.9.0. */
+export function bridgeFeatures(snapshot: unknown): string[] {
+  const features = asRecord(snapshot).features
+  return Array.isArray(features) ? features.filter((f): f is string => typeof f === 'string') : []
+}
+
+/** Whether the bridge relays Discord forums: posts, replies, tags, lock, close and pin. */
+export function bridgeRelaysForums(bridge: Pick<DiscordBridgeRow, 'snapshot'> | null | undefined): boolean {
+  return bridgeFeatures(bridge?.snapshot).includes('forums')
+}
+
+export function isDiscordForum(channel: Pick<SnapshotChannel, 'type'>): boolean {
+  return channel.type === DISCORD_FORUM_CHANNEL_TYPE
+}
+
+/**
+ * Whether a Harmony channel and a Discord channel make a pair the bridge carries end to end. A
+ * Harmony forum takes a Discord forum only: a Discord text channel's messages outside threads
+ * would stay on Discord. A Discord forum takes a Harmony forum, or a text channel, where its posts
+ * are threads. Either side unchosen fits.
+ */
+export function pairKindsFit(
+  harmony: Pick<HarmonyChannelOption, 'forum'> | null | undefined,
+  discord: Pick<SnapshotChannel, 'type'> | null | undefined,
+): boolean {
+  if (!harmony || !discord) return true
+  return !harmony.forum || isDiscordForum(discord)
+}
+
+const pairableDiscordType = (type: number, opts: PairableOptions) =>
+  DISCORD_TEXT_CHANNEL_TYPES.includes(type) || (opts.forums === true && type === DISCORD_FORUM_CHANNEL_TYPE)
 /** GUILD_CATEGORY. */
 export const DISCORD_CATEGORY_CHANNEL_TYPE = 4
 
@@ -397,12 +440,15 @@ export interface DiscordChannelGroup {
   channels: SnapshotChannel[]
 }
 
-/** Text channels grouped under their category, both in Discord's sidebar order. */
-export function groupDiscordTextChannels(guild: SnapshotGuild | null | undefined): DiscordChannelGroup[] {
+/**
+ * Text channels, and forums with `forums`, grouped under their category, both in Discord's sidebar
+ * order.
+ */
+export function groupDiscordTextChannels(guild: SnapshotGuild | null | undefined, opts: PairableOptions = {}): DiscordChannelGroup[] {
   if (!guild) return []
   const byPosition = (a: SnapshotChannel, b: SnapshotChannel) => a.position - b.position || a.name.localeCompare(b.name)
   const categories = guild.channels.filter((c) => c.type === DISCORD_CATEGORY_CHANNEL_TYPE).sort(byPosition)
-  const text = guild.channels.filter((c) => DISCORD_TEXT_CHANNEL_TYPES.includes(c.type)).sort(byPosition)
+  const text = guild.channels.filter((c) => pairableDiscordType(c.type, opts)).sort(byPosition)
   const groups: DiscordChannelGroup[] = []
   const loose = text.filter((c) => !c.parentId || !categories.some((cat) => cat.id === c.parentId))
   if (loose.length) groups.push({ categoryName: null, channels: loose })
@@ -675,14 +721,15 @@ export interface HarmonyChannelGroup {
   channels: HarmonyChannelOption[]
 }
 
-/** Text channels left to pair, under their category, in the given order. */
+/** Text channels, and forums with `forums`, left to pair, under their category, in the given order. */
 export function groupHarmonyTextChannels(
   channels: readonly HarmonyChannelOption[],
   paired: ReadonlySet<string>,
+  opts: PairableOptions = {},
 ): HarmonyChannelGroup[] {
   const groups: HarmonyChannelGroup[] = []
   for (const channel of channels) {
-    if (channel.voice || paired.has(channel.id)) continue
+    if (channel.voice || (channel.forum && !opts.forums) || paired.has(channel.id)) continue
     const label = channel.categoryName ?? ''
     let group = groups.find((g) => g.label === label)
     if (!group) groups.push((group = { label, channels: [] }))
@@ -706,11 +753,15 @@ export interface NameMatch {
   discord: SnapshotChannel
 }
 
-/** Unpaired channels whose normalized names are equal and unique on both sides; Discord side must be visible to the bot. */
+/**
+ * Unpaired channels whose normalized names are equal and unique on both sides; Discord side must be
+ * visible to the bot. With `forums`, a forum matches a forum, a text channel a text channel.
+ */
 export function matchChannelsByName(
   harmonyChannels: HarmonyChannelOption[],
   discordChannels: SnapshotChannel[],
   pairs: Pick<BridgePairRow, 'harmony_channel_id' | 'discord_channel_id'>[],
+  opts: PairableOptions = {},
 ): NameMatch[] {
   const pairedHarmony = new Set(pairs.map((p) => p.harmony_channel_id))
   const pairedDiscord = new Set(pairs.map((p) => p.discord_channel_id))
@@ -723,15 +774,19 @@ export function matchChannelsByName(
     }
     return map
   }
-  const harmony = index(harmonyChannels.filter((c) => !c.voice && !pairedHarmony.has(c.id)), (c) => c.name)
+  const harmony = index(
+    harmonyChannels.filter((c) => !c.voice && (!c.forum || opts.forums) && !pairedHarmony.has(c.id)),
+    (c) => c.name,
+  )
   const discord = index(
-    discordChannels.filter((c) => DISCORD_TEXT_CHANNEL_TYPES.includes(c.type) && !pairedDiscord.has(c.id)),
+    discordChannels.filter((c) => pairableDiscordType(c.type, opts) && !pairedDiscord.has(c.id)),
     (c) => c.name,
   )
   const matches: NameMatch[] = []
   for (const [key, hs] of harmony) {
     const ds = discord.get(key)
     if (hs.length !== 1 || ds?.length !== 1 || !ds[0].canView) continue
+    if (!!hs[0].forum !== isDiscordForum(ds[0])) continue
     matches.push({ harmony: hs[0], discord: ds[0] })
   }
   return matches

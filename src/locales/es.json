@@ -1197,6 +1197,10 @@
           "label": "Enviar mensajes en hilos",
           "description": "Responder en hilos"
         },
+        "MANAGE_THREADS": {
+          "label": "Gestionar hilos",
+          "description": "Bloquear, fijar, cerrar y eliminar hilos y publicaciones del foro, y aplicar etiquetas moderadas"
+        },
         "CONNECT": {
           "label": "Conectar",
           "description": "Unirse a canales de voz"
@@ -1304,13 +1308,15 @@
   "channel": {
     "create": "Crear canal",
     "createNew": "Añade un nuevo lugar para que tu comunidad se reúna",
+    "createIn": "En {category}",
     "channelName": "Nombre del canal",
     "channelType": "Tipo de canal",
     "text": "Texto",
     "voice": "Voz",
     "textDesc": "Envía mensajes, imágenes, GIFs, emojis, opiniones y juegos de palabras",
     "voiceDesc": "Reúnete con voz, video y compartir pantalla",
-    "willBeAddedToCategory": "Se añadirá a la categoría",
+    "forum": "Foro",
+    "forumDesc": "Publicaciones con título y etiquetas, cada una con sus respuestas",
     "createButton": "Crear canal",
     "delete": "Eliminar canal",
     "settings": "Configuración del canal",
@@ -1360,6 +1366,7 @@
       },
       "textChannel": "Canal de texto",
       "voiceChannel": "Canal de voz",
+      "forumChannel": "Canal de foro",
       "typeHint": "El tipo de canal no se puede cambiar después de crearlo",
       "noRoles": "Sin roles",
       "loadingRoles": "Cargando roles...",
@@ -1444,6 +1451,10 @@
         "SEND_MESSAGES_IN_THREADS": {
           "label": "Enviar en hilos",
           "description": "Publicar mensajes dentro de los hilos."
+        },
+        "MANAGE_THREADS": {
+          "label": "Gestionar hilos",
+          "description": "Bloquear, fijar, cerrar y eliminar hilos y publicaciones aquí, y aplicar etiquetas moderadas."
         },
         "CONNECT": {
           "label": "Conectar",
@@ -1606,6 +1617,7 @@
       "slowmodeOn": "Modo lento activado: un mensaje cada {seconds} s",
       "checkingPermissions": "Comprobando permisos...",
       "noPermissionThread": "No tienes permiso para enviar mensajes en este hilo.",
+      "threadLocked": "Este hilo está bloqueado. Solo responden los miembros que pueden gestionar hilos.",
       "noPermissionChannel": "No tienes permiso para enviar mensajes en este canal.",
       "tooLongCount": "Mensaje demasiado largo ({count} / {max})",
       "tooLongToast": "Mensaje demasiado largo ({count} / {max}). Acórtalo y vuelve a intentarlo.",
@@ -2308,6 +2320,7 @@
     "status": "Estado",
     "customStatus": "Estado personalizado",
     "online": "En línea",
+    "onlineMobile": "En línea en el móvil",
     "idle": "Ausente",
     "dnd": "No molestar",
     "offline": "Sin conexión",
@@ -3587,6 +3600,12 @@
       "known": "Miembros de servidores y personas a las que sigo",
       "following": "Solo personas a las que sigo",
       "failed": "No se pudo guardar quién puede iniciar una conversación contigo"
+    },
+    "presencePhone": {
+      "title": "Presencia",
+      "label": "Mostrar cuando estoy en el móvil",
+      "description": "Mientras estés en línea solo desde un móvil o una tableta, los demás verán un móvil en lugar de tu punto de estado.",
+      "failed": "No se pudo guardar si los demás ven tu móvil"
     },
     "privacyPage": {
       "description": "Controla quién puede interactuar contigo, gestiona la seguridad de tu cuenta y decide cómo se usan tus datos.",
@@ -5460,7 +5479,8 @@
       "permission": "Necesitas el permiso Gestionar webhooks.",
       "saveFailed": "No se pudo guardar el webhook"
     },
-    "disabledHere": "Los webhooks están desactivados en esta instancia."
+    "disabledHere": "Los webhooks están desactivados en esta instancia.",
+    "forumHint": "En un foro, un webhook abre una publicación cuando envía thread_name, con hasta cinco IDs de etiqueta en applied_tags, o escribe en una publicación cuando su URL termina en ?thread_id= y el ID de la publicación."
   },
   "floatingVideo": {
     "region": "Reproductor de video",
@@ -6278,10 +6298,12 @@
     "smallCohort": "Menos de {n} registros",
     "noteSmall": "Las cohortes pequeñas son ruidosas: en una cohorte de {n}, una cuenta mueve una tasa {points} puntos.",
     "noteWindows": "Una tasa solo cuenta las cuentas cuyo periodo ha terminado; un guion significa que aún no ha terminado ninguno. Las cifras de servidores, push y seguimientos reflejan el estado actual.",
+    "noteSuspended": "Las cuentas suspendidas solo cuentan en Registros y Suspendidas; cada tasa se calcula sobre las cuentas no suspendidas.",
     "legend": "Qué significan las columnas",
     "columns": {
       "cohort": "Cohorte",
       "signups": "Registros",
+      "suspended": "Suspendidas",
       "joinedServer": "Se unió a un servidor",
       "joinedOther": "Se unió al servidor de otro",
       "wroteDay1": "Escribió el día 1",
@@ -6295,6 +6317,7 @@
     },
     "help": {
       "signups": "Cuentas locales creadas en el periodo.",
+      "suspended": "Cuentas de la cohorte suspendidas ahora. Ninguna tasa las cuenta.",
       "joinedServer": "Es miembro de al menos un servidor actualmente.",
       "joinedOther": "Es miembro actualmente de un servidor que no le pertenece.",
       "wroteDay1": "Envió un mensaje o una publicación en las 24 horas siguientes al registro.",
@@ -7777,7 +7800,8 @@
       "databaseSize": "Tamaño de la base de datos",
       "totalSize": "tamaño total",
       "stats": {
-        "users": "Usuarios en total",
+        "users": "Usuarios locales",
+        "federatedAccounts": "{count} cuentas federadas",
         "servers": "Servidores de chat",
         "instances": "Instancias federadas",
         "posts": "Publicaciones en total",
@@ -8143,9 +8167,11 @@
       "discordChannel": "Canal de Discord",
       "choose": "Elegir…",
       "optionWithIssue": "#{name} ({issue})",
+      "forumName": "{name} (foro)",
       "noHarmonyLeft": "Todos los canales de texto de este servidor ya están conectados.",
       "noDiscordLeft": "El bot no ve canales de texto sin conectar en {guild}. Dale acceso a más canales en Discord; esta lista se actualiza sola.",
       "validation": {
+        "forum": "Un foro de Harmony solo se vincula con un foro de Discord.",
         "both": "Elige un canal de Harmony y un canal de Discord.",
         "blocked": "El bot todavía no puede usar {channel}. Primero corrige sus permisos en Discord, como se explica arriba."
       },
@@ -8762,7 +8788,8 @@
       "thread": "hilo",
       "dropHere": "Suelta los canales aquí",
       "moved": "{name} movido a la posición {position} de {total}",
-      "moveFailed": "No se pudo mover {name}"
+      "moveFailed": "No se pudo mover {name}",
+      "forum": "canal de foro"
     },
     "menu": {
       "editChannel": "Editar canal",
@@ -10607,13 +10634,17 @@
   },
   "adminSignupProviders": {
     "title": "Cuentas nuevas con proveedores de inicio de sesión",
-    "intro": "Para quién crea una cuenta el primer inicio de sesión con cada proveedor. Quien ya tiene cuenta entra de cualquier modo.",
+    "intro": "Elige quién obtiene una cuenta nueva la primera vez que inicia sesión con cada proveedor. Quienes ya tienen una cuenta aquí inician sesión igualmente.",
     "follow": "Igual que el registro",
-    "open": "Cualquiera que inicie sesión con él",
-    "domains": "Direcciones verificadas de estos dominios",
+    "open": "Cualquiera con una cuenta de {provider}",
+    "domains": "Direcciones verificadas de dominios elegidos",
     "domainsLabel": "Dominios de correo para {provider}",
     "domainsHint": "Uno por línea, por ejemplo myschool.edu. Los subdominios también cuentan. El proveedor tiene que indicar que la dirección está verificada.",
-    "publicOpen": "Cualquiera con una cuenta de {provider} podrá crear una cuenta aquí.",
+    "followOpenHint": "El registro está abierto: cualquiera con una cuenta de {provider} puede crear una cuenta aquí.",
+    "followInviteHint": "El registro es solo por invitación: iniciar sesión con {provider} no crea ninguna cuenta nueva.",
+    "followClosedHint": "El registro está cerrado: iniciar sesión con {provider} no crea ninguna cuenta nueva.",
+    "followHint": "Iniciar sesión con {provider} crea una cuenta siempre que la página de registro también lo haría.",
+    "openHint": "Cualquiera con una cuenta de {provider} puede crear una cuenta aquí, incluso si el registro está cerrado o es solo por invitación.",
     "switchOn": "El servicio de autenticación sigue rechazando toda cuenta nueva. En el servidor, ejecuta harmony registration para que estos ajustes se apliquen.",
     "save": "Guardar",
     "saved": "Registro con proveedores guardado",
@@ -11300,7 +11331,6 @@
     "activity": "Actividad",
     "messages": "Mensajes",
     "voiceTime": "Tiempo de voz",
-    "interactions": "Interacciones",
     "chooseServer": "Elige un servidor:",
     "activeNow": "Activo en la última hora",
     "activeToday": "Activo hoy",
@@ -11500,6 +11530,111 @@
       "apReaction": "Reaccionó a tu publicación",
       "apFavorite": "Marcó tu publicación como favorita",
       "apReblog": "Impulsó tu publicación"
+    }
+  },
+  "forum": {
+    "newPost": {
+      "button": "Nueva publicación",
+      "heading": "Nueva publicación",
+      "titleLabel": "Título de la publicación",
+      "titlePlaceholder": "Título",
+      "messageLabel": "Mensaje",
+      "submit": "Publicar",
+      "posting": "Publicando…",
+      "failed": "No se pudo crear la publicación.",
+      "titleRequired": "Ponle un título a la publicación.",
+      "messageRequired": "Escribe un mensaje o añade un archivo."
+    },
+    "search": {
+      "placeholder": "Busca o empieza una publicación…",
+      "label": "Buscar publicaciones"
+    },
+    "sort": {
+      "label": "Ordenar publicaciones",
+      "activity": "Actividad reciente",
+      "creation": "Fecha de publicación"
+    },
+    "layout": {
+      "label": "Diseño",
+      "list": "Lista",
+      "gallery": "Galería"
+    },
+    "tags": {
+      "pick": "Etiquetas",
+      "required": "Obligatorio",
+      "pickHint": "{count} de {max} seleccionadas",
+      "moderated": "Moderada",
+      "filterLabel": "Filtrar publicaciones por etiqueta",
+      "clear": "Borrar"
+    },
+    "guidelines": {
+      "title": "Normas de publicación",
+      "label": "Normas de publicación"
+    },
+    "list": {
+      "label": "Publicaciones",
+      "loading": "Cargando publicaciones…",
+      "failed": "No se pudieron cargar las publicaciones.",
+      "more": "Mostrar más",
+      "emptyTitle": "Aún no hay publicaciones",
+      "empty": "Empieza la primera publicación.",
+      "noMatchTitle": "Ninguna publicación coincide",
+      "noMatch": "Prueba con otras palabras o etiquetas."
+    },
+    "closed": {
+      "title": "Publicaciones cerradas",
+      "empty": "No hay publicaciones cerradas."
+    },
+    "post": {
+      "pinned": "Fijada",
+      "locked": "Bloqueada",
+      "closed": "Cerrada",
+      "starterDeleted": "El mensaje original se eliminó",
+      "starterEncrypted": "Mensaje cifrado",
+      "replies": "{count} respuesta | {count} respuestas",
+      "reactLabel": "Reaccionar con la reacción del foro, {count} hasta ahora",
+      "editTags": "Editar etiquetas",
+      "pin": "Fijar publicación",
+      "unpin": "Desfijar publicación",
+      "tagsFailed": "No se pudieron guardar las etiquetas.",
+      "pinFailed": "No se pudo fijar la publicación."
+    },
+    "errors": {
+      "FORUM_TAG_LIMIT": "Una publicación tiene como máximo 5 etiquetas.",
+      "FORUM_TAG_UNKNOWN": "Una etiqueta ya no pertenece a este foro.",
+      "FORUM_TAG_MODERATED": "Solo los miembros que pueden gestionar hilos aplican o quitan esta etiqueta.",
+      "FORUM_TAG_REQUIRED": "Este foro requiere una etiqueta.",
+      "FORUM_TAGS_LIMIT": "Un foro tiene como máximo 20 etiquetas.",
+      "FORUM_TAG_NAME": "Cada etiqueta necesita un nombre de 1 a 20 caracteres.",
+      "FORUM_TAG_DUPLICATE": "Dos etiquetas tienen el mismo nombre.",
+      "FORUM_EMOJI_UNKNOWN": "Elige un emoji de este servidor."
+    },
+    "settings": {
+      "tab": "Foro",
+      "tagsTitle": "Etiquetas",
+      "tagsHint": "Los miembros eligen etiquetas para sus publicaciones y filtran por ellas. Hasta {max}.",
+      "tagEmoji": "Emoji de {name}",
+      "tagUnnamed": "nueva etiqueta",
+      "tagName": "Nombre de la etiqueta",
+      "tagNamePlaceholder": "Nombre de la etiqueta",
+      "moveUp": "Subir",
+      "moveDown": "Bajar",
+      "clearEmoji": "Quitar emoji",
+      "removeTag": "Eliminar etiqueta",
+      "addTag": "Añadir etiqueta",
+      "requireTag": "Exigir una etiqueta en las publicaciones nuevas",
+      "reactionTitle": "Reacción predeterminada",
+      "reactionHint": "Aparece en cada publicación: un clic reacciona a su primer mensaje.",
+      "reactionPick": "Elegir la reacción predeterminada",
+      "reactionNone": "Sin reacción predeterminada",
+      "sortTitle": "Orden predeterminado",
+      "layoutTitle": "Diseño predeterminado",
+      "save": "Guardar ajustes del foro",
+      "saved": "Ajustes del foro guardados",
+      "failed": "No se pudieron guardar los ajustes del foro.",
+      "copyTagId": "Copiar ID de la etiqueta",
+      "tagIdCopied": "ID de la etiqueta copiado",
+      "tagIdCopyFailed": "No se pudo copiar el ID de la etiqueta"
     }
   }
 }

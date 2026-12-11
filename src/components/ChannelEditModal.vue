@@ -80,7 +80,7 @@
             </div>
 
             <div class="form-group">
-              <label for="channel-description">{{ t('channel.edit.description') }}</label>
+              <label for="channel-description">{{ isForum ? t('forum.guidelines.label') : t('channel.edit.description') }}</label>
               <textarea
                 id="channel-description"
                 v-model="editedDescription"
@@ -92,7 +92,7 @@
               <div class="character-count" aria-hidden="true">{{ (editedDescription || '').length }}/1024</div>
             </div>
 
-            <div v-if="channel?.type === 0" class="form-group">
+            <div v-if="channel?.type === 0 || isForum" class="form-group">
               <label for="channel-slowmode">{{ t('channel.edit.slowmode') }}</label>
               <div class="slowmode-control">
                 <input
@@ -119,10 +119,11 @@
               <label>{{ t('channel.channelType') }}</label>
               <div class="channel-type-display">
                 <div class="channel-type-icon" aria-hidden="true">
-                  <HashTagIcon v-if="channel?.type === 0" />
+                  <Icon v-if="isForum" name="forum" :size="20" />
+                  <HashTagIcon v-else-if="channel?.type === 0" />
                   <SpeakerIcon v-else />
                 </div>
-                <span>{{ channel?.type === 0 ? t('channel.edit.textChannel') : t('channel.edit.voiceChannel') }}</span>
+                <span>{{ isForum ? t('channel.edit.forumChannel') : channel?.type === 0 ? t('channel.edit.textChannel') : t('channel.edit.voiceChannel') }}</span>
               </div>
               <div class="form-hint">{{ t('channel.edit.typeHint') }}</div>
             </div>
@@ -186,9 +187,14 @@
             />
           </template>
 
+          <!-- Forum tab -->
+          <template v-else-if="activeTab === 'forum'">
+            <ForumSettingsSection v-if="channel" :channel-id="channel.id" />
+          </template>
+
           <!-- Webhooks tab -->
           <template v-else-if="activeTab === 'webhooks'">
-            <ChannelWebhooksSection v-if="channel" :channel-id="channel.id" />
+            <ChannelWebhooksSection v-if="channel" :channel-id="channel.id" :forum="isForum" />
           </template>
         </div>
 
@@ -230,6 +236,8 @@ import { useToast } from 'vue-toastification'
 import { debug } from '@/utils/debug'
 import { useServerChannelStore } from '@/stores/useServerChannel'
 import HashTagIcon from '@/components/icons/HashTag.vue'
+import ForumSettingsSection from '@/components/forum/ForumSettingsSection.vue'
+import { isForumChannel } from '@/utils/forumChannel'
 import SpeakerIcon from '@/components/icons/Speaker.vue'
 import Icon from '@/components/common/Icon.vue'
 import ToggleSwitch from '@/components/common/ToggleSwitch.vue'
@@ -277,6 +285,12 @@ const a11yId = uid('channel-edit')
 const dialogEl = ref<HTMLElement | null>(null)
 const tablistEl = ref<HTMLElement | null>(null)
 
+const isForum = computed(() => isForumChannel(props.channel))
+const isLocalServer = computed(() => {
+  const server = serverChannelStore.servers.find((s) => s.id === props.channel?.server_id)
+  return server?.is_local_server !== false
+})
+
 const canManageEncryption = computed(() =>
   isCurrentUserServerOwner.value
   || canManageChannels.value
@@ -284,7 +298,7 @@ const canManageEncryption = computed(() =>
 
 // The webhook RPCs re-check, channel overrides included.
 const canManageChannelWebhooks = computed(() =>
-  props.channel?.type === 0 && (canManageEncryption.value || canManageWebhooks.value))
+  (props.channel?.type === 0 || isForum.value) && (canManageEncryption.value || canManageWebhooks.value))
 
 const editedName = ref('')
 const editedDescription = ref('')
@@ -428,13 +442,16 @@ watch(() => props.show, (isVisible) => {
 
 // Tabs + Permissions tab state
 
-type ChannelEditTab = 'general' | 'permissions' | 'webhooks'
+type ChannelEditTab = 'general' | 'forum' | 'permissions' | 'webhooks'
 
 // A webhook manager without Manage Channels sees the Webhooks tab alone.
 const tabs = computed(() => {
   const list: Array<{ id: ChannelEditTab; label: string }> = []
   if (canManageEncryption.value || !canManageChannelWebhooks.value) {
-    list.push({ id: 'general', label: t('channel.edit.tabs.general') }, { id: 'permissions', label: t('channel.permissions') })
+    list.push({ id: 'general', label: t('channel.edit.tabs.general') })
+    // forum_manager_server: Manage Channels on a server hosted here.
+    if (isForum.value && isLocalServer.value) list.push({ id: 'forum', label: t('forum.settings.tab') })
+    list.push({ id: 'permissions', label: t('channel.permissions') })
   }
   if (canManageChannelWebhooks.value) list.push({ id: 'webhooks', label: t('webhooks.tab') })
   return list

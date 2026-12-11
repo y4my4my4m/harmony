@@ -102,7 +102,8 @@
               >
                 <span v-if="isChannelUnread(element.id)" class="unread-dot" aria-hidden="true"></span>
                 <span class="channel-content">
-                  <HashTagIcon v-if="!isVoiceType(element.type)" aria-hidden="true" />
+                  <ForumIcon v-if="isForumChannel(element)" aria-hidden="true" />
+                  <HashTagIcon v-else-if="!isVoiceType(element.type)" aria-hidden="true" />
                   <SpeakerIcon v-else aria-hidden="true" />
                   <span class="channel-name">{{ element.name }}</span>
                   <span class="sr-only">{{ channelStateText(element) }}</span>
@@ -291,7 +292,8 @@
                     >
                       <span v-if="isChannelUnread(channel.id)" class="unread-dot" aria-hidden="true"></span>
                       <span class="channel-content">
-                        <HashTagIcon v-if="!isVoiceType(channel.type)" aria-hidden="true" />
+                        <ForumIcon v-if="isForumChannel(channel)" aria-hidden="true" />
+                        <HashTagIcon v-else-if="!isVoiceType(channel.type)" aria-hidden="true" />
                         <SpeakerIcon v-else aria-hidden="true" />
                         <span class="channel-name">{{ channel.name }}</span>
                         <span class="sr-only">{{ channelStateText(channel) }}</span>
@@ -516,6 +518,8 @@ import type { Channel, Category } from '@/types';
 import { channelLockKey as lockKeyOfChannel } from '@/utils/channelEncryption';
 
 import HashTagIcon from '@/components/icons/HashTag.vue';
+import ForumIcon from '@/components/icons/Forum.vue';
+import { isForumChannel } from '@/utils/forumChannel';
 import SpeakerIcon from '@/components/icons/Speaker.vue';
 import ChatBubbleIcon from '@/components/icons/ChatBubble.vue';
 import Icon from '@/components/common/Icon.vue';
@@ -1539,7 +1543,7 @@ const channelRowAttrs = (channel: Channel): Record<string, string> => {
 /** Text after the visible name in a row's accessible name: type, then state. */
 const channelStateText = (channel: Channel): string => {
   const voice = isVoiceType(channel.type);
-  const parts = [voice ? t('chatNav.channel.voice') : t('chatNav.channel.text')];
+  const parts = [voice ? t('chatNav.channel.voice') : isForumChannel(channel) ? t('chatNav.channel.forum') : t('chatNav.channel.text')];
   if (voice) {
     if (isUserInVoiceChannel(channel.id)) parts.push(t('chatNav.channel.youAreConnected'));
     const present = getUsersInVoiceChannel(channel.id).length;

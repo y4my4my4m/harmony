@@ -131,6 +131,7 @@ vi.mock('@/composables/useUserData', () => ({
     subscribeToProfilePresence: async () => 'ctx',
     unsubscribeFromProfilePresence: async () => {},
     getPresenceAwareStatus: () => ({ value: 'online' }),
+    isOnPhone: () => ({ value: false }),
   }),
 }))
 vi.mock('@/composables/useConfirmDialog', () => ({ useConfirmDialog: () => ({ confirm: async () => true }) }))

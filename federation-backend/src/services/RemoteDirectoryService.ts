@@ -170,7 +170,7 @@ function iconUrl(icon: unknown): string | null {
 
 /** A directory item as shown, or null when it is not a listed Group on `domain`. */
 export function directoryEntry(item: any, domain: string): RemoteDirectoryEntry | null {
-  if (!item || typeof item !== 'object' || !isType(item, 'Group')) return null;
+  if (!item || typeof item !== 'object' || !(isType(item, 'Group') || isType(item, 'Organization'))) return null;
   const id = urlOnDomain(item.id, domain);
   if (!id) return null;
   if (item.discoverable !== true) return null;

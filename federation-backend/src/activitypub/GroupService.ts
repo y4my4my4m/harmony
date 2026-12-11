@@ -37,6 +37,7 @@ import { getServerActorKeys, serverActorPublicKey } from './ServerActor.js';
 import { loadSystemPeople, systemNote, SYSTEM_NOTE_TYPES } from './systemNotes.js';
 import { HARMONY_CONTEXT, HARMONY_NS } from './harmonyContext.js';
 import { categoryFlagProperties, channelFlagProperties } from './channelFlags.js';
+import { forumProperties } from './forumFederation.js';
 import { groupDiscoverability, instanceFederationOpen } from './serverDirectory.js';
 import { channelMessageActivity, messageObjectId, withParentObjectIds } from './channelMessageActivity.js';
 import { withCardActors } from '../utils/cardUsers.js';
@@ -72,7 +73,7 @@ import {
 
 const router = Router();
 
-// channels.type: 0 = text, 1 = voice, 2 = category.
+// channels.type: 0 = text, 1 = voice, 2 = category, 15 = forum (described as text, forumFederation.ts).
 const CHANNEL_TYPE_VOICE = 1;
 const CHANNEL_TYPE_CATEGORY = 2;
 
@@ -120,6 +121,7 @@ function serverToGroup(
         'TextChannel': 'harmony:TextChannel',
         'VoiceChannel': 'harmony:VoiceChannel',
         'channels': 'harmony:channels',
+        'forum': 'harmony:forum',
         'memberCount': 'harmony:memberCount',
         'federationEnabled': 'harmony:federationEnabled',
       },
@@ -553,6 +555,9 @@ router.get(
       ...await channelFlagProperties(supabase, listedChannels.map(c => c.id)),
       ...await categoryFlagProperties(supabase, listedCategories.map(cat => cat.id)),
     ]);
+    for (const [id, forum] of await forumProperties(supabase, listedChannels.map(c => c.id), serverUrl)) {
+      flags.set(id, { ...(flags.get(id) ?? {}), ...forum });
+    }
 
     const group = serverToGroup(
       server,
@@ -617,6 +622,7 @@ router.get(
       ? 'harmony:VoiceChannel'
       : 'harmony:TextChannel';
     const flags = await channelFlagProperties(supabase, [channelId]);
+    const forum = (await forumProperties(supabase, [channelId], serverUrl)).get(channelId) ?? {};
 
     res.setHeader('Content-Type', 'application/activity+json');
     // 60s: channel metadata changes rarely.
@@ -628,6 +634,7 @@ router.get(
           harmony: HARMONY_NS,
           'TextChannel': 'harmony:TextChannel',
           'VoiceChannel': 'harmony:VoiceChannel',
+          'forum': 'harmony:forum',
         },
       ],
       id: channelUrl,
@@ -641,6 +648,7 @@ router.get(
       position: channel.order || 0,
       published: channel.created_at,
       ...(flags.get(channelId) ?? {}),
+      ...forum,
       // Collection of messages in this channel
       replies: `${channelUrl}/messages`,
     });
@@ -1067,7 +1075,7 @@ router.get(
           published: message.created_at,
           to: [`${serverUrl}/members`],
           cc: [],
-          object: { ...note, 'harmony:channelName': message.channel?.name, 'harmony:serverId': serverId },
+          object: { ...note, audience: serverUrl, 'harmony:channelName': message.channel?.name, 'harmony:serverId': serverId },
         }];
       }
       // A bot, webhook or bridged message is the Group's (groupAuthor.ts).

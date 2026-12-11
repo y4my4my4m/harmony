@@ -10,6 +10,7 @@ import { withInboundSticker } from '../utils/stickers.js';
 import { actorToProfile, asNoteObject, isPostObjectType, objectLanguage, noteToContent, extractFollowData, extractLikeData, extractAnnounceData, extractDeleteData, extractMediaAttachments, normalizeActor, parseAlsoKnownAs, parseMovedTo, noteQuoteUrl, ownNoteUrl, noteContext, noteAudience } from './converters/fromActivityPub.js';
 import { VoiceActivityHandler } from './VoiceActivityHandler.js';
 import { copyOfGroup } from './copyOfGroup.js';
+import { hasChatServerMarker, isChatServerObject } from './chatServerType.js';
 import { SignatureService } from './SignatureService.js';
 import config from '../config/index.js';
 import { harmonyVoiceMessageFromObject } from '../utils/voiceMessageFederation.js';
@@ -48,6 +49,7 @@ import {
 } from './copyMirror.js';
 import { HARMONY_WELCOME, parseGroupWelcome } from './groupWelcome.js';
 import { hostFlagsOf } from './channelFlags.js';
+import { applyForumToCopy, copyChannelType, FORUM_CHANNEL_TYPE, parseForum } from './forumFederation.js';
 import { audienceOf, authorActorUrl, recipientsOf, visibilityOf } from './audience.js';
 import { hasActivitySession, logNoticeOutcome, receiveActivityNotice } from '../activities/noticeInbound.js';
 import { profileIdsOfActors, storeRemoteSession } from '../activities/remoteSessions.js';
@@ -820,7 +822,9 @@ export class ActivityProcessor {
     if (object.type === 'ChatThread') {
       logger.info(`Routing Create ChatThread to handler: ${object.id}`);
       const { handleThreadActivity } = await import('./ThreadActivityHandler.js');
-      const result = await handleThreadActivity({ ...activity, object });
+      const result = await handleThreadActivity({ ...activity, object }, {
+        ensureRemoteUser: (url) => this.ensureRemoteUser(url),
+      });
       if (!result.success) {
         logger.warn(`Thread Create failed: ${result.error}`);
       }
@@ -1479,8 +1483,9 @@ export class ActivityProcessor {
         }
       }
 
-      const authorUrl = normalizeActor(remoteObject.attributedTo || remoteObject.actor);
-      if (!sameOrigin(authorUrl, apId)) {
+      // PeerTube attributes a Video to its account and its channel; the account is the author.
+      const authorUrl = authorActorUrl(remoteObject, { actor: remoteObject.actor });
+      if (!authorUrl || !sameOrigin(authorUrl, apId)) {
         logger.warn(`Remote post ${apId} attributed to ${authorUrl} on another host, skipping`);
         return null;
       }
@@ -1631,9 +1636,9 @@ export class ActivityProcessor {
       return;
     }
 
-    // Bot accounts are `Service` (Mastodon) or `Application`; Group is a
-    // Harmony server and handled below.
-    if (['Person', 'Service', 'Application', 'Organization'].includes(object.type)) {
+    // Bot accounts are `Service` (Mastodon) or `Application`. A chat server (chatServerType.ts)
+    // is handled below, whether typed Group or Organization.
+    if (['Person', 'Service', 'Application', 'Organization'].includes(object.type) && !hasChatServerMarker(object)) {
       // The object is the actor being updated; the signer must equal it.
       if (!SignatureService.verifyActorMatch(actorUrl, object.id || '')) {
         logger.warn(
@@ -1745,7 +1750,7 @@ export class ActivityProcessor {
       await this.handleGroupConversationUpdate(activity, object);
     } else if (['harmony:TextChannel', 'harmony:VoiceChannel', 'harmony:Category'].includes(object.type)) {
       await this.processHarmonyChannelUpdate(activity, object);
-    } else if (object.type === 'Group' || object['harmony:ChatServer']) {
+    } else if (isChatServerObject(object)) {
       logger.info(`Processing server update: ${object.id}`);
       
       const serverIdMatch = object.id?.match(/\/servers\/([a-f0-9-]{36})$/i);
@@ -3097,15 +3102,20 @@ export class ActivityProcessor {
         logger.info(`Created remote category: ${object.name}`);
       }
     } else {
-      const channelType = object.type === 'harmony:VoiceChannel' ? 1 : 0;
+      const channelType = copyChannelType(object, actorUrl);
+      const forum = parseForum(object, actorUrl);
 
       const { data: existing } = await supabase
         .from('channels')
-        .select('id')
+        .select('id, server_id')
         .eq('ap_id', object.id)
         .maybeSingle();
 
       if (existing) {
+        if (forum && existing.server_id === serverId) {
+          await supabase.from('channels').update({ type: channelType }).eq('id', existing.id);
+          await applyForumToCopy(supabase, existing.id, serverId, forum);
+        }
         logger.info(`Channel already exists: ${object.name}`);
         return;
       }
@@ -3137,10 +3147,11 @@ export class ActivityProcessor {
       };
       if (entityUuid) insertData.id = entityUuid;
 
-      const { error } = await supabase.from('channels').insert(insertData);
+      const { data: created, error } = await supabase.from('channels').insert(insertData).select('id').single();
       if (error) {
         logger.error(`Failed to create channel ${object.name}:`, error);
       } else {
+        if (forum) await applyForumToCopy(supabase, created.id, serverId, forum);
         logger.info(`Created remote channel: ${object.name} (${object.type})`);
       }
     }
@@ -3222,6 +3233,7 @@ export class ActivityProcessor {
         }
       }
 
+      const forum = parseForum(object, actorUrl);
       if (channel) {
         await supabase
           .from('channels')
@@ -3231,11 +3243,13 @@ export class ActivityProcessor {
             order: parseChannelPosition(object),
             category: categoryId,
             host_flags: hostFlagsOf(object),
+            ...(forum ? { type: FORUM_CHANNEL_TYPE } : {}),
           })
           .eq('id', channel.id);
+        if (forum) await applyForumToCopy(supabase, channel.id, server.id, forum);
         logger.info(`Updated remote channel: ${object.name}`);
       } else {
-        const channelType = object.type === 'harmony:VoiceChannel' ? 1 : 0;
+        const channelType = copyChannelType(object, actorUrl);
         const insertData: any = {
           server_id: server.id,
           name: object.name,
@@ -3249,10 +3263,11 @@ export class ActivityProcessor {
         };
         if (entityUuid) insertData.id = entityUuid;
 
-        const { error } = await supabase.from('channels').insert(insertData);
+        const { data: created, error } = await supabase.from('channels').insert(insertData).select('id').single();
         if (error) {
           logger.error(`Failed to auto-create channel ${object.name}:`, error);
         } else {
+          if (forum) await applyForumToCopy(supabase, created.id, server.id, forum);
           logger.info(`Auto-created remote channel on Update: ${object.name}`);
         }
       }
@@ -4204,9 +4219,10 @@ export class ActivityProcessor {
     const supabase = getSupabaseClient();
     const actorUrl = normalizeActor(activity.actor);
     
-    // A relaying Group's copy decides: its id here can differ from the id on the Group's host.
-    const relayCopy = relay ? await copyOfGroup(supabase, relay.groupUrl) : null;
-    const serverId = relayCopy?.id ?? object['harmony:serverId'];
+    // A relaying Group's copy decides, else the copy of the Group in `audience`: its id here can
+    // differ from the id on the Group's host, which harmony:serverId carries.
+    const groupCopy = await copyOfGroup(supabase, relay?.groupUrl ?? noteAudience(object));
+    const serverId = groupCopy?.id ?? object['harmony:serverId'];
     const channelName = object['harmony:channelName'];
     
     // Extract channel ID from context URL (format: https://domain/servers/{serverId}/channels/{channelId})
@@ -4279,6 +4295,7 @@ export class ActivityProcessor {
       channelId,
       kind: threadApIdValue ? 'thread_message' : 'message',
       newUploads: federatedUploadUrls(object).length,
+      threadId: resolvedThreadId,
       ...relayedBy,
     });
     if (!authz.ok) {
@@ -4626,8 +4643,8 @@ export class ActivityProcessor {
   private static async processChannelMessageUpdate(activity: any, object: any, relay?: { groupUrl: string }): Promise<void> {
     const supabase = getSupabaseClient();
     const actorUrl = normalizeActor(activity.actor);
-    const relayCopy = relay ? await copyOfGroup(supabase, relay.groupUrl) : null;
-    const serverId = relayCopy?.id ?? object['harmony:serverId'];
+    const groupCopy = await copyOfGroup(supabase, relay?.groupUrl ?? noteAudience(object));
+    const serverId = groupCopy?.id ?? object['harmony:serverId'];
     if (typeof object.id !== 'string' || typeof serverId !== 'string') return;
 
     const message = await messageInServer(supabase, serverId, object.id, config.INSTANCE_DOMAIN);

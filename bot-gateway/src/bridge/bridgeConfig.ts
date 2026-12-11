@@ -255,8 +255,11 @@ function obj(value: unknown): Record<string, unknown> {
 export interface StatusReport {
   version: string | null
   status: Record<string, unknown>
-  snapshot: { guilds: unknown[] }
+  snapshot: { guilds: unknown[]; features?: string[] }
 }
+
+/** What a bridge says it relays beyond text and voice; the panel offers pairs it supports. */
+export const BRIDGE_FEATURES = ['forums'] as const
 
 /**
  * POST /bridge/v2/status body, reduced to the documented fields with bounded sizes. Unknown
@@ -324,6 +327,9 @@ export function sanitizeStatusReport(body: unknown): StatusReport | null {
     })
 
   const version = str(input.version, 64)
+  // Bridge 2.9.0: 'forums', Discord forums pair with Harmony forums. Absent from older bridges.
+  const features = (Array.isArray(input.features) ? input.features : [])
+    .filter((f): f is string => typeof f === 'string' && (BRIDGE_FEATURES as readonly string[]).includes(f))
   return {
     version,
     status: {
@@ -332,6 +338,6 @@ export function sanitizeStatusReport(body: unknown): StatusReport | null {
       harmony: { connected: obj(input.harmony).connected === true },
       problems,
     },
-    snapshot: { guilds },
+    snapshot: { guilds, ...(features.length > 0 ? { features: [...new Set(features)] } : {}) },
   }
 }

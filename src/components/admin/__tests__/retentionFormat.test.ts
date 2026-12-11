@@ -14,6 +14,8 @@ import {
 const cohort = (start: string, n: Partial<SignupCohort> = {}): SignupCohort => ({
   cohort_start: start,
   signups: 0,
+  suspended: 0,
+  not_suspended: 0,
   joined_server: 0,
   joined_other_server: 0,
   day1_eligible: 0,
@@ -115,6 +117,7 @@ describe('sumCohorts', () => {
     ])
     expect(total.signups).toBe(70)
     expect(total.wrote_day1).toBe(54)
+    expect(total.suspended).toBe(0)
     expect(rate(total.wrote_day1, total.day1_eligible)).toBeCloseTo(54 / 70, 6)
     expect('cohort_start' in total).toBe(false)
   })
@@ -139,6 +142,14 @@ describe('RETENTION_METRICS', () => {
     expect(byKey.wrote_day1).toBe('day1_eligible')
     expect(byKey.active_days8_30).toBe('days8_30_eligible')
     expect(byKey.answered_24h).toBe('first_message_eligible')
-    expect(byKey.has_push).toBe('signups')
+    expect(byKey.has_push).toBe('not_suspended')
+  })
+
+  it('divides current-state counts by the accounts not suspended, never by signups', () => {
+    const byKey = Object.fromEntries(RETENTION_METRICS.map(m => [m.numerator, m.denominator]))
+    for (const key of ['joined_server', 'joined_other_server', 'has_push', 'follows_anyone']) {
+      expect(byKey[key]).toBe('not_suspended')
+    }
+    expect(RETENTION_METRICS.some(m => m.denominator === 'signups')).toBe(false)
   })
 })

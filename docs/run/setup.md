@@ -34,7 +34,7 @@ There is no limit on how many servers you can own.
 
 ### Create a server from a template
 
-Harmony has no built-in templates. A template is a `.harmony-template.json` file exported from another Harmony server: its roles and their permissions, categories, channels and their permission overrides, settings, welcome screen and AutoMod rules.
+Harmony has no built-in templates. A template is a `.harmony-template.json` file exported from another Harmony server: its roles and their permissions, categories, channels and their permission overrides, forums with their tags and settings, settings, welcome screen and AutoMod rules.
 
 1. In the create form, under **Create from template**, select **Choose file** and pick the file.
 2. The card shows "From the template of …", how many roles, categories and channels it holds, and "Structure only: messages, members, emojis and images are not included."
@@ -46,7 +46,7 @@ A template file can be at most 2 MB and hold at most 250 roles, 25 categories an
 
 ### Export a template
 
-In **Server settings** → **Advanced settings**, the **Server template** card has **Export template**. It downloads `<server name>.harmony-template.json`. Exporting needs **Manage Server**. Messages, members, role assignments, emoji, icon, banner, invites, bans, bots, bridges and encryption settings are not exported.
+In **Server settings** → **Advanced settings**, the **Server template** card has **Export template**. It downloads `<server name>.harmony-template.json`. Exporting needs **Manage Server**. Messages, members, role assignments, emoji, icon, banner, invites, bans, bots, bridges and encryption settings are not exported. A forum's tags and default reaction keep their unicode emoji; a custom emoji on them is left out.
 
 ## Channels
 

@@ -58,7 +58,7 @@
                   <!-- The author and time are the jump control; the list item stays clickable for the pointer. -->
                   <button type="button" class="message-info jump-btn" @click.stop="jumpToMessage(message.id)">
                     <span class="message-author" :style="{ color: getAuthorColor(message) }">
-                      <template v-if="foreignAuthorOf(message)">{{ foreignAuthorOf(message)!.name }}</template>
+                      <DisplayName v-if="foreignAuthorOf(message)" :fallback="foreignAuthorOf(message)!.name" />
                       <DisplayName v-else :userId="message.user_id" :fallback="getUserDisplayName(message.user_id)" />
                       <BridgeSourceBadge v-if="getBridgeSource(message)" :source="getBridgeSource(message)!" />
                     </span>
@@ -96,7 +96,9 @@
                 </div>
                 <div v-if="message.metadata?.pinner" class="pinned-by">
                   <Icon name="pin" :size="10" aria-hidden="true" />
-                  {{ t('chatNav.pinned.by', { name: message.metadata.pinner.display_name || message.metadata.pinner.username }) }}
+                  <i18n-t keypath="chatNav.pinned.by" scope="global" tag="span">
+                    <template #name><DisplayName :user-id="message.pinned_by" :fallback="message.metadata.pinner.display_name || message.metadata.pinner.username" /></template>
+                  </i18n-t>
                 </div>
               </li>
             </ul>
@@ -127,10 +129,11 @@ import DisplayName from '@/components/DisplayName.vue'
 import UnifiedMessageContent from '@/components/UnifiedMessageContent.vue'
 import type { Message } from '@/types'
 import { isUndecrypted } from '@/utils/channelEncryption'
-import { getBridgedAuthor, getBridgeSource, getForeignAuthor, getWebhookAuthor, isBotAuthorMessage, isBridgedAuthorMessage, messageDrawsCards } from '@/utils/messageAuthor'
+import { botAuthorId, getBridgedAuthor, getBridgeSource, getForeignAuthor, isBotAuthorMessage, isBridgedAuthorMessage, messageDrawsCards } from '@/utils/messageAuthor'
 import { bridgedAuthorColor } from '@/services/bridgedChannelUsersService'
-import { ensureBot, getCachedBot } from '@/composables/useMessageAuthorPresentation'
+import { userDataService } from '@/services/userDataService'
 import { BOT_NAME_COLOR } from '@/utils/botUtils'
+import { useNameColor } from '@/composables/useNameColor'
 import BridgeSourceBadge from '@/components/messages/BridgeSourceBadge.vue'
 
 interface Props {
@@ -154,8 +157,8 @@ const { canPinMessages: canPinInChannel } = useChannelMessagePermissions(
   () => (props.conversationId ? null : props.channelId),
 )
 const { 
+  getUser,
   getUserDisplayName: getDisplayName, 
-  getUserColor: getColor,
   getUserAvatarUrl: getAvatarUrl
 } = useUserData()
 
@@ -224,11 +227,6 @@ const getUserDisplayName = (userId?: string) => {
   return getDisplayName(userId).value
 }
 
-const getUserColorValue = (userId?: string) => {
-  if (!userId) return undefined
-  return getColor(userId).value
-}
-
 const getUserAvatar = (userId?: string) => {
   if (!userId) return '/default_avatar.webp'
   return getAvatarUrl(userId).value
@@ -236,21 +234,18 @@ const getUserAvatar = (userId?: string) => {
 
 // Bridged people and webhooks have no profile: their message carries the name shown in chat
 // (metadata.discord_user, metadata.matrix_user, metadata.webhook), as useMessageAuthorPresentation reads it. A bot's
-// row carries neither, and the pins query joins no bot: its name comes from the bot cache.
-const isPlainBotPin = (message: Message) =>
-  !!message.bot_id && !isBridgedAuthorMessage(message) && !getWebhookAuthor(message)
-
+// row carries neither, and the pins query joins no bot: its name comes from the user cache (isBot).
 watch(pinnedMessages, (messages) => {
-  for (const message of messages) {
-    if (isPlainBotPin(message)) void ensureBot(message.bot_id!)
-  }
+  const botIds = [...new Set(messages.map(botAuthorId).filter((id): id is string => !!id))]
+  if (botIds.length > 0) void userDataService.ensureBotsLoaded(botIds)
 }, { immediate: true })
 
 const foreignAuthorOf = (message: Message) => {
   const foreign = getForeignAuthor(message)
-  const bot = foreign && isPlainBotPin(message) ? getCachedBot(message.bot_id!) : undefined
+  const botId = foreign ? botAuthorId(message) : null
+  const bot = botId ? getUser(botId).value : null
   if (!bot) return foreign
-  return { name: bot.display_name || bot.username || foreign!.name, avatar_url: bot.avatar_url || null }
+  return { name: bot.displayName || foreign!.name, avatar_url: bot.avatarUrl || null }
 }
 
 const getAuthorAvatar = (message: Message) => {
@@ -259,13 +254,14 @@ const getAuthorAvatar = (message: Message) => {
   return getUserAvatar(message.user_id)
 }
 
+const { nameColor } = useNameColor()
 const getAuthorColor = (message: Message) => {
   if (isBridgedAuthorMessage(message)) {
     const bridged = getBridgedAuthor(message)
     return bridgedAuthorColor(bridged?.platform, bridged?.id)
   }
   if (isBotAuthorMessage(message)) return BOT_NAME_COLOR
-  return getUserColorValue(message.user_id)
+  return message.user_id ? nameColor(message.user_id, props.conversationId ? null : serverChannelStore.currentServerId) : undefined
 }
 
 const formatTimestamp = (date: Date | string) => {

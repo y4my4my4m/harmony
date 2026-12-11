@@ -409,7 +409,7 @@ export function useUserData() {
     
     switch (user.status) {
       case UserStatus.Online:
-        return 'online'
+        return user.isIdle ? 'away' : 'online'
       case UserStatus.Away:
         return 'away'
       case UserStatus.Busy:
@@ -418,6 +418,12 @@ export function useUserData() {
         // Present with unknown status.
         return 'online'
     }
+  })
+
+  /** Present from phones only (published_mobile); Avatar draws the phone beside online alone. */
+  const isOnPhone = (userId: string) => computed(() => {
+    forceUpdate.value
+    return userDataService.getUser(userId)?.isMobile === true
   })
 
   const unsubscribeFromProfilePresence = async (userId: string) => {
@@ -524,6 +530,7 @@ export function useUserData() {
     subscribeToProfilePresence,
     subscribeToFriendsPresence,
     getPresenceAwareStatus,
+    isOnPhone,
     refreshGlobalPresence: async () => {
       bindServiceListeners()
       return await userDataService.refreshGlobalPresence()

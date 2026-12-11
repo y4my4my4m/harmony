@@ -73,7 +73,7 @@ export interface ChannelHostFlags {
 export interface Channel {
   id: string;
   name: string;
-  // type: 0=text, 1=voice, 2=category
+  // type: 0 text, 1 voice, 15 forum (FORUM_CHANNEL_TYPE)
   type: number;
   // References channel_categories.id.
   // NOTE: the database column is `category`, not `category_id`.
@@ -228,6 +228,8 @@ export interface UserData {
   isModerator?: boolean
   /** Staff role a remote account holds on its own instance (profiles.instance_role). */
   instanceRole?: InstanceRole | null
+  /** A bot (public.bots) cached as a message author; never a member, mention target or presence. */
+  isBot?: boolean
   messageCount?: number
   voiceTime?: number
 
@@ -235,7 +237,8 @@ export interface UserData {
   status: UserStatus
   customStatus?: CustomUserStatus  // Custom status text (Discord-style)
   isOnline: boolean
-  isMobile: boolean  // Whether user is on mobile device
+  isMobile: boolean  // Others: shown with the phone (published_mobile). Self: this device is a phone.
+  isIdle?: boolean   // Self only: this device is idle (ActivityTracker)
   lastSeen: string
   lastHeartbeat: string
 
@@ -860,6 +863,10 @@ export interface Thread {
   member_count: number;
   last_message_id?: string;
   last_message_at?: string;
+  /** Forum post tags (forum_tags ids), in order; empty outside forums. */
+  applied_tags?: string[];
+  /** The forum's pinned post. */
+  pinned?: boolean;
   ap_id?: string;
   federation_status?: 'pending' | 'synced' | 'failed';
   federation_metadata?: Record<string, any>;

@@ -68,9 +68,9 @@ SELECT ok(NOT has_function_privilege('anon', 'public.create_channel_webhook(uuid
           AND NOT has_function_privilege('anon', 'public.list_channel_webhooks(uuid)', 'EXECUTE')
           AND NOT has_function_privilege('anon', 'public.delete_channel_webhook(uuid)', 'EXECUTE'),
           'anon cannot call the management RPCs');
-SELECT ok(NOT has_function_privilege('authenticated', 'public.execute_channel_webhook(uuid, text, text, text, text, boolean)', 'EXECUTE')
-          AND NOT has_function_privilege('anon', 'public.execute_channel_webhook(uuid, text, text, text, text, boolean)', 'EXECUTE')
-          AND has_function_privilege('service_role', 'public.execute_channel_webhook(uuid, text, text, text, text, boolean)', 'EXECUTE'),
+SELECT ok(NOT has_function_privilege('authenticated', 'public.execute_channel_webhook(uuid, text, text, text, text, boolean, uuid, text, uuid[])', 'EXECUTE')
+          AND NOT has_function_privilege('anon', 'public.execute_channel_webhook(uuid, text, text, text, text, boolean, uuid, text, uuid[])', 'EXECUTE')
+          AND has_function_privilege('service_role', 'public.execute_channel_webhook(uuid, text, text, text, text, boolean, uuid, text, uuid[])', 'EXECUTE'),
           'execute_channel_webhook is service_role only');
 SELECT ok(NOT has_table_privilege('authenticated', 'public.channel_webhooks', 'SELECT')
           AND NOT has_table_privilege('authenticated', 'public.channel_webhooks', 'INSERT')

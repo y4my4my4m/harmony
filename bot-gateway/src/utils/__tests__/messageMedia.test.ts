@@ -37,6 +37,7 @@ import {
   messageMediaRoom,
   stripBotSuppliedPaths,
   withSignedMessageMedia,
+  withSignedMessageMediaAll,
 } from '../messageMedia.js'
 import { applyBridgeAttachmentPolicy, isAnimatedPng } from '../mirrorExternalMedia.js'
 
@@ -128,6 +129,43 @@ describe('message media for bots', () => {
     const content = [{ type: 'text', text: 'hi' }]
     await expect(withSignedMessageMedia(content, { channel_id: CHANNEL })).resolves.toBe(content)
     expect(mocks.createSignedUrls).not.toHaveBeenCalled()
+  })
+
+  it('signs a page of messages in one batch, each part against its own message room', async () => {
+    const a = `c/${CHANNEL}/u/a.png`
+    const b = `c/${OTHER}/u/b.gif`
+    const plain = [{ type: 'text', text: 'hi' }]
+    const out = await withSignedMessageMediaAll([
+      { channel_id: CHANNEL, content: [{ type: 'file', fileType: 'image', url: 'old', path: a }, { type: 'file', fileType: 'image', url: 'kept', path: b }] },
+      { channel_id: OTHER, content: [{ type: 'file', fileType: 'image', url: 'old', path: b }] },
+      { channel_id: CHANNEL, content: plain },
+      { channel_id: CHANNEL, content: 'legacy' },
+    ]) as any[][]
+
+    expect(mocks.createSignedUrls).toHaveBeenCalledTimes(1)
+    expect(mocks.createSignedUrls).toHaveBeenCalledWith([a, b], BOT_MEDIA_URL_TTL_SECONDS)
+    expect(out[0][0].url).toBe(`https://db.harmony.test/storage/v1/object/sign/message_media/${a}?token=t`)
+    expect(out[0][1].url).toBe('kept')
+    expect(out[1][0].url).toBe(`https://db.harmony.test/storage/v1/object/sign/message_media/${b}?token=t`)
+    expect(out[2]).toBe(plain)
+    expect(out[3]).toBe('legacy')
+  })
+
+  it('signs at most eight renditions at once', async () => {
+    let inFlight = 0
+    let peak = 0
+    mocks.createSignedUrl.mockImplementation(async (path: string) => {
+      peak = Math.max(peak, ++inFlight)
+      await new Promise((r) => setTimeout(r, 5))
+      inFlight--
+      return { data: { signedUrl: `http://kong:8000/storage/v1/render/image/sign/message_media/${path}?token=r` }, error: null }
+    })
+    const content = Array.from({ length: 20 }, (_, i) => ({ type: 'file', fileType: 'image', url: 'old', path: `c/${CHANNEL}/u/${i}.png` }))
+    const out = await withSignedMessageMedia(content, { channel_id: CHANNEL }) as any[]
+
+    expect(mocks.createSignedUrl).toHaveBeenCalledTimes(20)
+    expect(peak).toBe(8)
+    expect(out.every((part) => part.render_url?.includes('/render/image/sign/'))).toBe(true)
   })
 
   it('drops bot-supplied paths', () => {

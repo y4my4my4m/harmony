@@ -5,12 +5,15 @@ import { OutgoingWebhookRoutes, OUTGOING_WEBHOOK_REFRESH_MS } from './outgoingWe
 import { withSignedMessageMedia } from '../utils/messageMedia.js'
 import { absoluteAvatarUrl } from '../utils/avatarUrl.js'
 import { upstream } from '../utils/upstreamBackoff.js'
+import { THREAD_IDLE_COLUMNS, archivedForInactivity, loadForums } from '../utils/forums.js'
+import { StampFeed, timestampMicros } from './stampFeed.js'
 import { bridgedMessageAuthor } from '../bridge/bridgeAuthors.js'
 import { bridgeMappingOf } from '../bridge/bridgeMapping.js'
 import {
   type ConsentSource,
   consentSubjects,
   consentingReaders,
+  WITHHELD_THREAD_NAME,
   namedThreadId,
   threadNameWithheldFrom,
   withoutThreadName,
@@ -116,15 +119,30 @@ interface FeedPosition {
   id: string
 }
 
-/**
- * Microseconds since the epoch of a timestamptz as Postgres renders it in JSON
- * ("2026-10-08T12:00:00.123456+00:00"); Date.parse keeps milliseconds only.
- */
-export function timestampMicros(ts: string): number {
-  const m = /^(.*T\d{2}:\d{2}:\d{2})(?:\.(\d+))?(.*)$/.exec(ts)
-  if (!m) return Date.parse(ts) * 1000
-  const fraction = Number((m[2] ?? '').padEnd(6, '0').slice(0, 6))
-  return Date.parse(m[1] + (m[3] || 'Z')) * 1000 + fraction
+export { timestampMicros }
+
+/** threads columns of THREAD_UPDATE (20261203200001_forum_bridge_feed.sql). */
+const THREAD_STATE_COLUMNS = `id, channel_id, parent_message_id, name, archived, locked, created_at, applied_tags, pinned, state_changed_at, ${THREAD_IDLE_COLUMNS}`
+
+interface ThreadStateRow extends Record<string, unknown> {
+  id: string
+  channel_id: string
+  parent_message_id: string | null
+  name: string
+  archived: boolean | null
+  locked: boolean | null
+  created_at: string
+  applied_tags: string[] | null
+  pinned: boolean | null
+  state_changed_at: string
+  archived_at: string | null
+  last_message_at: string | null
+  auto_archive_duration: number | null
+}
+
+interface ForumStampRow extends Record<string, unknown> {
+  channel_id: string
+  updated_at: string
 }
 
 export class EventDispatcher {
@@ -136,7 +154,17 @@ export class EventDispatcher {
   private webhookRefreshInterval: NodeJS.Timeout | null = null
   private memberPollingInterval: NodeJS.Timeout | null = null
   private moderationPollingInterval: NodeJS.Timeout | null = null
+  private threadPollingInterval: NodeJS.Timeout | null = null
+  private forumPollingInterval: NodeJS.Timeout | null = null
   private pollsInFlight = new Set<string>()
+  // A thread's name, archive, lock, pin or tags (THREAD_UPDATE), and a forum's settings or tags
+  // (FORUM_UPDATE). Both start at the change feed's database clock.
+  private threadFeed = new StampFeed<ThreadStateRow>({
+    table: 'threads', column: 'state_changed_at', key: 'id', columns: THREAD_STATE_COLUMNS,
+  })
+  private forumFeed = new StampFeed<ForumStampRow>({
+    table: 'forum_settings', column: 'updated_at', key: 'channel_id', columns: 'channel_id, updated_at',
+  })
   // Highest server_member_changes.id handled; null until read at start. Ids are taken at insert
   // and seen at commit, so each read goes MEMBER_ID_OVERLAP behind it; memberSeen holds the ids
   // handled inside that window and is pruned as the window moves, not by age: a row stays in the
@@ -227,6 +255,8 @@ export class EventDispatcher {
     }
     this.changeCursor = { at: data.now, id: NIL_UUID }
     this.changeFloorMicros = timestampMicros(data.now)
+    this.threadFeed.start(data.now)
+    this.forumFeed.start(data.now)
     return true
   }
 
@@ -249,6 +279,8 @@ export class EventDispatcher {
 
     this.memberPollingInterval = this.schedulePoll('members', 2000, () => this.pollMemberChanges())
     this.moderationPollingInterval = this.schedulePoll('moderation', 2000, () => this.pollModerationEvents())
+    this.threadPollingInterval = this.schedulePoll('threads', 2000, () => this.pollThreadChanges())
+    this.forumPollingInterval = this.schedulePoll('forums', 2000, () => this.pollForumChanges())
     this.webhookRefreshInterval = this.schedulePoll('webhook-routes', OUTGOING_WEBHOOK_REFRESH_MS, () => this.webhooks.refresh())
   }
 
@@ -410,6 +442,103 @@ export class EventDispatcher {
       const botIds = (await this.resolveBotPermissions(row.server_id)).map((r) => r.bot_id)
       if (botIds.length > 0 || this.webhooks.wants(type, row.server_id, botIds)) {
         await this.dispatch(type, row.server_id, null, botIds, await this.memberPayload(row.server_id, row.user_id))
+      }
+    }
+  }
+
+  // Threads and forums
+
+  private pollThreadChanges() {
+    return this.threadFeed.poll(rows => this.dispatchThreadUpdates(rows))
+  }
+
+  private pollForumChanges() {
+    return this.forumFeed.poll(rows => this.dispatchForumUpdates(rows))
+  }
+
+  /**
+   * THREAD_UPDATE to the bots reading each thread's channel: the thread object of GET /threads/:id.
+   * A bridge reader the name is withheld from gets WITHHELD_THREAD_NAME; the bot whose Discord
+   * bridge paired the thread gets its discord_thread_id, every other reader null.
+   */
+  private async dispatchThreadUpdates(rows: ThreadStateRow[]) {
+    const pairs = await this.discordThreadPairs(rows.map((r) => r.id))
+    for (const row of rows) {
+      try {
+        const serverId = await this.resolveServerId(row.channel_id)
+        if (!serverId) continue
+        const readers = await this.resolveReaders(serverId, row.channel_id)
+        if (readers.length === 0) continue
+        const withheld = (await threadNameWithheldFrom(readers, serverId, row.channel_id, [row.id])).get(row.id) ?? new Set<string>()
+        const pair = pairs.get(row.id) ?? null
+        const payload = (named: boolean, paired: boolean): Record<string, unknown> => ({
+          id: row.id,
+          channel_id: row.channel_id,
+          parent_message_id: row.parent_message_id,
+          name: named ? row.name : WITHHELD_THREAD_NAME,
+          archived: !!row.archived,
+          auto_archived: archivedForInactivity(row),
+          locked: !!row.locked,
+          created_at: row.created_at,
+          applied_tags: row.applied_tags ?? [],
+          pinned: !!row.pinned,
+          auto_archive_duration: row.auto_archive_duration ?? 1440,
+          discord_thread_id: paired && pair ? pair.discordThreadId : null,
+        })
+        const groups = new Map<string, { named: boolean; paired: boolean; ids: string[] }>()
+        for (const botId of readers) {
+          const named = !withheld.has(botId)
+          const paired = pair?.botId === botId
+          const key = `${named}:${paired}`
+          const group = groups.get(key) ?? { named, paired, ids: [] }
+          group.ids.push(botId)
+          groups.set(key, group)
+        }
+        // The named, unpaired payload also goes to the server's webhooks; the others to bots only.
+        const plain = groups.get('true:false')
+        await this.dispatch('THREAD_UPDATE', serverId, row.channel_id, plain?.ids ?? [], payload(true, false))
+        for (const [key, group] of groups) {
+          if (key === 'true:false') continue
+          const d = payload(group.named, group.paired)
+          this.gateway.sendToMultipleBots(group.ids, { op: 0, t: 'THREAD_UPDATE', d })
+          await this.webhooks.enqueue('THREAD_UPDATE', serverId, row.channel_id, group.ids, d, true)
+        }
+      } catch (error: any) {
+        console.error(`THREAD_UPDATE for thread ${row.id} failed:`, error?.message ?? error)
+      }
+    }
+  }
+
+  /** thread id -> the Discord bridge pair of it: the bridge's bot and the Discord thread. */
+  private async discordThreadPairs(threadIds: string[]): Promise<Map<string, { botId: string; discordThreadId: string }>> {
+    const out = new Map<string, { botId: string; discordThreadId: string }>()
+    if (threadIds.length === 0) return out
+    const { data: pairs, error } = await supabase
+      .from('discord_bridge_threads')
+      .select('thread_id, bridge_id, discord_thread_id')
+      .in('thread_id', threadIds)
+    if (error || !Array.isArray(pairs) || pairs.length === 0) return out
+    const bridgeIds = [...new Set(pairs.map((p: any) => p.bridge_id as string))]
+    const { data: bridges } = await supabase.from('discord_bridges').select('id, bot_id').in('id', bridgeIds)
+    const botOf = new Map(((bridges ?? []) as Array<{ id: string; bot_id: string | null }>).map((b) => [b.id, b.bot_id]))
+    for (const p of pairs as Array<{ thread_id: string; bridge_id: string; discord_thread_id: string }>) {
+      const botId = botOf.get(p.bridge_id)
+      if (botId) out.set(p.thread_id, { botId, discordThreadId: p.discord_thread_id })
+    }
+    return out
+  }
+
+  /** FORUM_UPDATE to the bots reading each forum: the forum object of GET /channels/:id/forum. */
+  private async dispatchForumUpdates(rows: ForumStampRow[]) {
+    const forums = await loadForums([...new Set(rows.map((r) => r.channel_id))])
+    for (const [channelId, forum] of forums) {
+      try {
+        const serverId = await this.resolveServerId(channelId)
+        if (!serverId) continue
+        const readers = await this.resolveReaders(serverId, channelId)
+        if (readers.length > 0) await this.dispatch('FORUM_UPDATE', serverId, channelId, readers, forum)
+      } catch (error: any) {
+        console.error(`FORUM_UPDATE for forum ${channelId} failed:`, error?.message ?? error)
       }
     }
   }
@@ -1186,11 +1315,16 @@ export class EventDispatcher {
       clearInterval(this.permissionRefreshInterval)
       this.permissionRefreshInterval = null
     }
-    for (const interval of [this.memberPollingInterval, this.moderationPollingInterval, this.webhookRefreshInterval]) {
+    for (const interval of [
+      this.memberPollingInterval, this.moderationPollingInterval, this.webhookRefreshInterval,
+      this.threadPollingInterval, this.forumPollingInterval,
+    ]) {
       if (interval) clearInterval(interval)
     }
     this.memberPollingInterval = null
     this.moderationPollingInterval = null
+    this.threadPollingInterval = null
+    this.forumPollingInterval = null
     this.webhookRefreshInterval = null
 
     for (const channel of this.subscriptions) {

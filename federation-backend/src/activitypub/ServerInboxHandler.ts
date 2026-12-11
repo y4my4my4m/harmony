@@ -11,6 +11,7 @@ import { logger } from '../utils/logger.js';
 import { actorHostname } from '../utils/mentionParts.js';
 import { inboundRawContent } from '../utils/inboundContent.js';
 import { copyOfGroup } from './copyOfGroup.js';
+import { isChatServerObject } from './chatServerType.js';
 import { ActivityProcessor } from './ActivityProcessor.js';
 import { DeliveryQueue } from './DeliveryQueue.js';
 import { SignatureService } from './SignatureService.js';
@@ -35,6 +36,7 @@ import {
 } from './channelWriteAuthz.js';
 import { HARMONY_CONTEXT } from './harmonyContext.js';
 import { parseChannelPosition } from './copyMirror.js';
+import { applyForumToCopy, FORUM_CHANNEL_TYPE, parseForum } from './forumFederation.js';
 import { groupIsPublic, HARMONY_PUBLIC } from './serverDirectory.js';
 import { isPollVoteNote, preparePoll, receivePollEnd, receivePollVote, storeInboundPoll } from './messagePolls.js';
 import { inboundEmojiOrigin, inboundEmojiRowId, ownEmojiId } from '../utils/emojiOrigin.js';
@@ -951,7 +953,10 @@ async function processCreateActivity(
       : (['thread_message', 'thread_create'] as const);
   const newUploads = federatedUploadUrls(object).length;
   for (const kind of kinds) {
-    const authz = await authorizeChannelWrite(supabase, { actorUrl, serverId, channelId: channel.id, kind, newUploads });
+    const authz = await authorizeChannelWrite(supabase, {
+      actorUrl, serverId, channelId: channel.id, kind, newUploads,
+      threadId: kind === 'thread_message' ? resolvedThreadId : undefined,
+    });
     if (!authz.ok) {
       logDenied('Create(Note)', actorUrl, authz.reason);
       return;
@@ -1172,8 +1177,8 @@ async function processUpdateActivity(
   }
 
   // AUTHZ: structural updates require host authority or MANAGE_CHANNELS.
-  const structuralTypes = ['harmony:Category', 'harmony:TextChannel', 'harmony:VoiceChannel', 'Group'];
-  if (structuralTypes.includes(object.type) || object['harmony:ChatServer']) {
+  const structuralTypes = ['harmony:Category', 'harmony:TextChannel', 'harmony:VoiceChannel'];
+  if (structuralTypes.includes(object.type) || isChatServerObject(object)) {
     const structActor = typeof activity.actor === 'string' ? activity.actor : activity.actor?.id;
     if (!(await actorIsServerModerator(supabase, serverId, server, structActor, PERM_MANAGE_CHANNELS))) {
       logger.warn(`Rejecting Update(${object.type}): ${structActor} lacks channel-management authority on server ${serverId}`);
@@ -1243,6 +1248,7 @@ async function processUpdateActivity(
       }
     }
 
+    const forum = copyForumOf(server, activity, object);
     if (channel) {
       await supabase
         .from('channels')
@@ -1251,12 +1257,14 @@ async function processUpdateActivity(
           description: object.description,
           order: parseChannelPosition(object),
           category: categoryId,
+          ...(forum ? { type: FORUM_CHANNEL_TYPE } : {}),
         })
         .eq('id', channel.id);
+      if (forum) await applyForumToCopy(supabase, channel.id, serverId, forum);
       logger.info(`Updated remote channel: ${object.name}`);
     } else {
       const entityUuidMatch = object.id?.match(/\/channels\/([a-f0-9-]{36})$/i);
-      const channelType = object.type === 'harmony:VoiceChannel' ? 1 : 0;
+      const channelType = forum ? FORUM_CHANNEL_TYPE : object.type === 'harmony:VoiceChannel' ? 1 : 0;
       const insertData: any = {
         server_id: serverId,
         name: object.name,
@@ -1269,17 +1277,18 @@ async function processUpdateActivity(
       };
       if (entityUuidMatch) insertData.id = entityUuidMatch[1];
 
-      const { error } = await supabase.from('channels').insert(insertData);
+      const { data: created, error } = await supabase.from('channels').insert(insertData).select('id').single();
       if (error) {
         logger.error(`Failed to auto-create channel ${object.name}:`, error);
       } else {
+        if (forum) await applyForumToCopy(supabase, created.id, serverId, forum);
         logger.info(`Auto-created remote channel on Update: ${object.name}`);
       }
     }
     return;
   }
 
-  if (object.type === 'Group' || object['harmony:ChatServer']) {
+  if (isChatServerObject(object)) {
     const serverIdMatch = object.id?.match(/\/servers\/([a-f0-9-]{36})$/i);
     if (!serverIdMatch) {
       logger.warn(`Cannot extract server ID from ap_id: ${object.id}`);
@@ -1610,6 +1619,14 @@ async function processReactionActivity(
   await relayToChannelReaders(serverId, message.channel_id, activity, actorUrl, 'reaction');
 }
 
+/** harmony:forum of a channel object the Group of copy `server` sends; null otherwise. */
+function copyForumOf(server: any, activity: any, object: any) {
+  const actor = typeof activity.actor === 'string' ? activity.actor : activity.actor?.id;
+  if (server.is_local_server !== false || !server.ap_id || !actor) return null;
+  if (!SignatureService.verifyActorMatch(actor, server.ap_id)) return null;
+  return parseForum(object, server.ap_id);
+}
+
 // Add creates a channel or a category.
 async function processAddActivity(
   serverId: string,
@@ -1672,7 +1689,8 @@ async function processAddActivity(
   }
 
   if (['harmony:TextChannel', 'harmony:VoiceChannel'].includes(objectType)) {
-    const channelType = objectType === 'harmony:VoiceChannel' ? 1 : 0;
+    const forum = copyForumOf(server, activity, object);
+    const channelType = forum ? FORUM_CHANNEL_TYPE : objectType === 'harmony:VoiceChannel' ? 1 : 0;
 
     // Category reference resolves to channel_categories by UUID.
     let categoryId = null;
@@ -1717,10 +1735,11 @@ async function processAddActivity(
       insertData.id = entityUuid;
     }
 
-    const { error: channelError } = await supabase.from('channels').insert(insertData);
+    const { data: created, error: channelError } = await supabase.from('channels').insert(insertData).select('id').single();
     if (channelError) {
       logger.error(`Failed to create channel ${object.name}:`, channelError);
     } else {
+      if (forum) await applyForumToCopy(supabase, created.id, serverId, forum);
       logger.info(`Created remote channel: ${object.name} (${objectType}, category: ${categoryId})`);
     }
   }

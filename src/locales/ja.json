@@ -1197,6 +1197,10 @@
           "label": "スレッドでメッセージを送信",
           "description": "スレッドで返信します"
         },
+        "MANAGE_THREADS": {
+          "label": "スレッドの管理",
+          "description": "スレッドとフォーラム投稿のロック、ピン留め、クローズ、削除、モデレート用タグの付与"
+        },
         "CONNECT": {
           "label": "接続",
           "description": "ボイスチャンネルに参加します"
@@ -1304,13 +1308,15 @@
   "channel": {
     "create": "チャンネルを作成",
     "createNew": "コミュニティが集まる新しい場所を追加",
+    "createIn": "{category} 内",
     "channelName": "チャンネル名",
     "channelType": "チャンネルタイプ",
     "text": "テキスト",
     "voice": "ボイス",
     "textDesc": "メッセージ、画像、GIF、絵文字、意見、ジョークを送信",
     "voiceDesc": "音声、ビデオ、画面共有で一緒に集まる",
-    "willBeAddedToCategory": "カテゴリに追加されます",
+    "forum": "フォーラム",
+    "forumDesc": "タイトルとタグ付きの投稿。投稿ごとに返信できます",
     "createButton": "チャンネルを作成",
     "delete": "チャンネルを削除",
     "settings": "チャンネル設定",
@@ -1360,6 +1366,7 @@
       },
       "textChannel": "テキストチャンネル",
       "voiceChannel": "ボイスチャンネル",
+      "forumChannel": "フォーラムチャンネル",
       "typeHint": "チャンネルの種類は作成後に変更できません",
       "noRoles": "ロールがありません",
       "loadingRoles": "ロールを読み込み中…",
@@ -1444,6 +1451,10 @@
         "SEND_MESSAGES_IN_THREADS": {
           "label": "スレッドで送信",
           "description": "スレッド内にメッセージを投稿します。"
+        },
+        "MANAGE_THREADS": {
+          "label": "スレッドの管理",
+          "description": "ここでスレッドと投稿のロック、ピン留め、クローズ、削除、モデレート用タグの付与ができます。"
         },
         "CONNECT": {
           "label": "接続",
@@ -1606,6 +1617,7 @@
       "slowmodeOn": "低速モード中: {seconds}秒ごとに1件",
       "checkingPermissions": "権限を確認中...",
       "noPermissionThread": "このスレッドでメッセージを送信する権限がありません。",
+      "threadLocked": "このスレッドはロックされています。スレッドを管理できるメンバーのみ返信できます。",
       "noPermissionChannel": "このチャンネルでメッセージを送信する権限がありません。",
       "tooLongCount": "メッセージが長すぎます ({count} / {max})",
       "tooLongToast": "メッセージが長すぎます ({count} / {max})。短くしてもう一度お試しください。",
@@ -2308,6 +2320,7 @@
     "status": "ステータス",
     "customStatus": "カスタムステータス",
     "online": "オンライン",
+    "onlineMobile": "モバイルでオンライン",
     "idle": "退席中",
     "dnd": "取り込み中",
     "offline": "オフライン",
@@ -3587,6 +3600,12 @@
       "known": "サーバーのメンバーとフォロー中の人",
       "following": "フォロー中の人のみ",
       "failed": "設定を保存できませんでした"
+    },
+    "presencePhone": {
+      "title": "プレゼンス",
+      "label": "スマートフォン利用中を表示する",
+      "description": "スマートフォンやタブレットだけでオンラインのとき、ほかの人にはステータスの点の代わりにスマートフォンが表示されます。",
+      "failed": "スマートフォン表示の設定を保存できませんでした"
     },
     "privacyPage": {
       "description": "誰があなたとやり取りできるかを管理し、アカウントのセキュリティやデータの使われ方を設定します。",
@@ -5460,7 +5479,8 @@
       "permission": "「Webhook の管理」権限が必要です。",
       "saveFailed": "Webhook を保存できませんでした"
     },
-    "disabledHere": "このインスタンスではWebhookがオフです。"
+    "disabledHere": "このインスタンスではWebhookがオフです。",
+    "forumHint": "フォーラムでは、Webhook が thread_name を送ると投稿を作成します（applied_tags にタグ ID を 5 つまで指定可能）。URL の末尾に ?thread_id= と投稿の ID を付けると、その投稿に書き込みます。"
   },
   "floatingVideo": {
     "region": "動画プレーヤー",
@@ -6278,10 +6298,12 @@
     "smallCohort": "登録数 {n} 未満",
     "noteSmall": "小さなコホートはばらつきが大きくなります：{n} 人のコホートでは、1アカウントで率が {points} ポイント変動します。",
     "noteWindows": "率は期間が終了したアカウントのみを集計します。ダッシュはまだ該当がないことを示します。サーバー、プッシュ、フォローの数値は現在の状態です。",
+    "noteSuspended": "停止中のアカウントは登録数と停止中にのみ数えられます。すべての率は停止されていないアカウントを対象にしています。",
     "legend": "各列の意味",
     "columns": {
       "cohort": "コホート",
       "signups": "登録数",
+      "suspended": "停止中",
       "joinedServer": "サーバーに参加",
       "joinedOther": "他人のサーバーに参加",
       "wroteDay1": "1日目に書き込み",
@@ -6295,6 +6317,7 @@
     },
     "help": {
       "signups": "期間中に作成されたローカルアカウント。",
+      "suspended": "現在停止中のコホートのアカウント。どの率にも含まれません。",
       "joinedServer": "現在、1つ以上のサーバーのメンバーである。",
       "joinedOther": "現在、自分が所有していないサーバーのメンバーである。",
       "wroteDay1": "登録から24時間以内にメッセージまたは投稿を送信した。",
@@ -7777,7 +7800,8 @@
       "databaseSize": "データベースのサイズ",
       "totalSize": "合計サイズ",
       "stats": {
-        "users": "ユーザー総数",
+        "users": "ローカルユーザー",
+        "federatedAccounts": "連合アカウント {count}",
         "servers": "チャットサーバー",
         "instances": "連合インスタンス",
         "posts": "投稿総数",
@@ -8143,9 +8167,11 @@
       "discordChannel": "Discord のチャンネル",
       "choose": "選択…",
       "optionWithIssue": "#{name}（{issue}）",
+      "forumName": "{name}（フォーラム）",
       "noHarmonyLeft": "このサーバーのテキストチャンネルはすべてペアになっています。",
       "noDiscordLeft": "ボットには {guild} でペアになっていないテキストチャンネルが見えません。Discord でボットに他のチャンネルへのアクセスを与えてください。このリストは自動で更新されます。",
       "validation": {
+        "forum": "Harmony のフォーラムは Discord のフォーラムとしかペアにできません。",
         "both": "Harmony のチャンネルと Discord のチャンネルを選んでください。",
         "blocked": "ボットはまだ {channel} を使えません。先に上の説明に従って Discord で権限を直してください。"
       },
@@ -8762,7 +8788,8 @@
       "thread": "スレッド",
       "dropHere": "ここにチャンネルをドロップ",
       "moved": "{name} を {total} 件中 {position} 番目に移動しました",
-      "moveFailed": "{name} を移動できませんでした"
+      "moveFailed": "{name} を移動できませんでした",
+      "forum": "フォーラムチャンネル"
     },
     "menu": {
       "editChannel": "チャンネルを編集",
@@ -10607,13 +10634,17 @@
   },
   "adminSignupProviders": {
     "title": "サインインサービスからの新規アカウント",
-    "intro": "各サービスでの初回サインインで、誰のアカウントを作るかを設定します。すでにアカウントを持つ人はどの設定でもサインインできます。",
+    "intro": "各プロバイダーで初めてサインインした人に新しいアカウントを作成するかどうかを選びます。すでにアカウントを持っている人はどちらの場合もサインインできます。",
     "follow": "登録設定に従う",
-    "open": "サインインした全員",
-    "domains": "これらのドメインの確認済みアドレス",
+    "open": "{provider} アカウントを持つ全員",
+    "domains": "指定ドメインの確認済みアドレス",
     "domainsLabel": "{provider} のメールドメイン",
     "domainsHint": "1 行に 1 つ、例：myschool.edu。サブドメインも含まれます。サービス側でアドレスが確認済みである必要があります。",
-    "publicOpen": "{provider} のアカウントを持つ人なら誰でもここでアカウントを作れるようになります。",
+    "followOpenHint": "登録は公開中です。{provider} アカウントを持つ人は誰でもここでアカウントを作成できます。",
+    "followInviteHint": "登録は招待制です。{provider} でサインインしても新しいアカウントは作成されません。",
+    "followClosedHint": "登録は停止中です。{provider} でサインインしても新しいアカウントは作成されません。",
+    "followHint": "登録ページでアカウントを作成できるときは、{provider} でのサインインでも作成されます。",
+    "openHint": "登録が停止中または招待制でも、{provider} アカウントを持つ人は誰でもここでアカウントを作成できます。",
     "switchOn": "認証サービスはまだすべての新規アカウントを拒否しています。この設定を有効にするには、サーバーで harmony registration を実行してください。",
     "save": "保存",
     "saved": "サインインサービスからの登録設定を保存しました",
@@ -11300,7 +11331,6 @@
     "activity": "アクティビティ",
     "messages": "メッセージ",
     "voiceTime": "ボイス時間",
-    "interactions": "インタラクション",
     "chooseServer": "サーバーを選択:",
     "activeNow": "1 時間以内にアクティブ",
     "activeToday": "今日アクティブ",
@@ -11500,6 +11530,111 @@
       "apReaction": "あなたの投稿にリアクションしました",
       "apFavorite": "あなたの投稿をお気に入りに追加しました",
       "apReblog": "あなたの投稿をブーストしました"
+    }
+  },
+  "forum": {
+    "newPost": {
+      "button": "新規投稿",
+      "heading": "新規投稿",
+      "titleLabel": "投稿タイトル",
+      "titlePlaceholder": "タイトル",
+      "messageLabel": "メッセージ",
+      "submit": "投稿",
+      "posting": "投稿中…",
+      "failed": "投稿を作成できませんでした。",
+      "titleRequired": "投稿にタイトルを付けてください。",
+      "messageRequired": "メッセージを書くか、ファイルを追加してください。"
+    },
+    "search": {
+      "placeholder": "検索、または投稿を作成…",
+      "label": "投稿を検索"
+    },
+    "sort": {
+      "label": "投稿の並べ替え",
+      "activity": "最近のアクティビティ",
+      "creation": "投稿日"
+    },
+    "layout": {
+      "label": "レイアウト",
+      "list": "リスト",
+      "gallery": "ギャラリー"
+    },
+    "tags": {
+      "pick": "タグ",
+      "required": "必須",
+      "pickHint": "{max} 個中 {count} 個を選択",
+      "moderated": "モデレート",
+      "filterLabel": "タグで投稿を絞り込む",
+      "clear": "クリア"
+    },
+    "guidelines": {
+      "title": "投稿ガイドライン",
+      "label": "投稿ガイドライン"
+    },
+    "list": {
+      "label": "投稿",
+      "loading": "投稿を読み込み中…",
+      "failed": "投稿を読み込めませんでした。",
+      "more": "もっと見る",
+      "emptyTitle": "まだ投稿はありません",
+      "empty": "最初の投稿を作成しましょう。",
+      "noMatchTitle": "一致する投稿はありません",
+      "noMatch": "別の言葉やタグを試してください。"
+    },
+    "closed": {
+      "title": "クローズした投稿",
+      "empty": "クローズした投稿はありません。"
+    },
+    "post": {
+      "pinned": "ピン留め",
+      "locked": "ロック中",
+      "closed": "クローズ",
+      "starterDeleted": "元のメッセージは削除されました",
+      "starterEncrypted": "暗号化されたメッセージ",
+      "replies": "返信 {count} 件",
+      "reactLabel": "フォーラムのリアクションで反応(現在 {count})",
+      "editTags": "タグを編集",
+      "pin": "投稿をピン留め",
+      "unpin": "投稿のピン留めを外す",
+      "tagsFailed": "タグを保存できませんでした。",
+      "pinFailed": "投稿をピン留めできませんでした。"
+    },
+    "errors": {
+      "FORUM_TAG_LIMIT": "投稿に付けられるタグは 5 個までです。",
+      "FORUM_TAG_UNKNOWN": "このフォーラムにないタグが含まれています。",
+      "FORUM_TAG_MODERATED": "このタグはスレッドを管理できるメンバーのみ付け外しできます。",
+      "FORUM_TAG_REQUIRED": "このフォーラムではタグが必須です。",
+      "FORUM_TAGS_LIMIT": "フォーラムのタグは 20 個までです。",
+      "FORUM_TAG_NAME": "タグ名は 1〜20 文字で入力してください。",
+      "FORUM_TAG_DUPLICATE": "同じ名前のタグが 2 つあります。",
+      "FORUM_EMOJI_UNKNOWN": "このサーバーの絵文字を選んでください。"
+    },
+    "settings": {
+      "tab": "フォーラム",
+      "tagsTitle": "タグ",
+      "tagsHint": "メンバーは投稿にタグを付け、タグで絞り込めます。最大 {max} 個。",
+      "tagEmoji": "{name} の絵文字",
+      "tagUnnamed": "新しいタグ",
+      "tagName": "タグ名",
+      "tagNamePlaceholder": "タグ名",
+      "moveUp": "上へ移動",
+      "moveDown": "下へ移動",
+      "clearEmoji": "絵文字を外す",
+      "removeTag": "タグを削除",
+      "addTag": "タグを追加",
+      "requireTag": "新しい投稿にタグを必須にする",
+      "reactionTitle": "デフォルトのリアクション",
+      "reactionHint": "すべての投稿に表示され、クリックで最初のメッセージにリアクションします。",
+      "reactionPick": "デフォルトのリアクションを選ぶ",
+      "reactionNone": "デフォルトのリアクションなし",
+      "sortTitle": "デフォルトの並び順",
+      "layoutTitle": "デフォルトのレイアウト",
+      "save": "フォーラム設定を保存",
+      "saved": "フォーラム設定を保存しました",
+      "failed": "フォーラム設定を保存できませんでした。",
+      "copyTagId": "タグ ID をコピー",
+      "tagIdCopied": "タグ ID をコピーしました",
+      "tagIdCopyFailed": "タグ ID をコピーできませんでした"
     }
   }
 }

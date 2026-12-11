@@ -727,8 +727,15 @@ export function useAutoSuggest(
     const target = currentBotTarget();
     const loaded = botCommands.value;
     if (!target || !loaded || loaded.key !== botTargetKey(target)) return [];
-    return loaded.items
-      .filter(item => item.command.name.toLowerCase().includes(query))
+    // A command whose name holds the query, then every command of a bot whose name starts with it:
+    // "/ody" lists Ody's commands.
+    const byName = (item: (typeof loaded.items)[number]) => item.command.name.toLowerCase().includes(query);
+    const byBot = (item: (typeof loaded.items)[number]) => {
+      if (!query) return false;
+      const bot = item.command.bot;
+      return [bot.username, bot.display_name].some(name => name?.trim().toLowerCase().startsWith(query));
+    };
+    return [...loaded.items.filter(byName), ...loaded.items.filter(item => !byName(item) && byBot(item))]
       .map(item => {
         const bot = item.command.bot;
         return {

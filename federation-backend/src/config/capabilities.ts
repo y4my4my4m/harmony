@@ -83,6 +83,12 @@ export const CAPABILITIES = [
   // heartbeat_dm_call, leave_dm_call and the call-membership broadcast on dm-call:<conversation>
   // (20261201100001). An app on an older instance reads membership from presence.
   'dm-call-membership',
+  // Bots as message authors, many per request: get_bot_authors (20261204100001). An app on an older
+  // instance reads each bot through get_bot_profile.
+  'bot-authors',
+  // presence_heartbeat takes p_platform and p_idle; profiles.presence_show_mobile (20261205200001).
+  // An app on an older instance sends the three-argument call, with away as status 2.
+  'presence-platforms',
 ] as const;
 
 export type Capability = (typeof CAPABILITIES)[number];

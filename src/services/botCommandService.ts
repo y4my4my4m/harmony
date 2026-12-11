@@ -6,6 +6,7 @@ import { supabase } from '@/supabase'
 import { hasCapability } from '@/services/instanceCapabilities'
 import { SERVER_BOT_CHANGE_EVENT } from '@/services/serverBotsService'
 import { debug } from '@/utils/debug'
+import { userDataService } from '@/services/userDataService'
 import type { MessagePart } from '@/types'
 
 /** Discord application command option types; 9 MENTIONABLE and 11 ATTACHMENT are refused by the gateway. */
@@ -240,6 +241,7 @@ export async function getChannelBotCommands(
       })
       if (error) throw error
       const commands = Array.isArray(data) ? (data as ChannelBotCommand[]) : []
+      userDataService.primeBots(commands.map(command => command.bot))
       if (generation === cacheGeneration) cache.set(key, { at: Date.now(), commands })
       return commands
     } catch (error) {

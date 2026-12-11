@@ -6,6 +6,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+vi.mock('@/components/DisplayName.vue', async () => ({ default: (await import('../../../tests/helpers/displayNameStub')).DisplayNameStub }))
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 

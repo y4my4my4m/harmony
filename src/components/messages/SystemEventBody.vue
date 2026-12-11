@@ -33,7 +33,7 @@
           :style="{ color: userColor(subject.id) }"
           @click="emit('showUserProfile', subject.id)"
         ><DisplayName :user-id="subject.id" /></button>
-        <span v-else class="system-user-name">{{ subject.name }}</span>
+        <span v-else class="system-user-name"><DisplayName :fallback="subject.name" /></span>
       </template>
       <template #actor>
         <button
@@ -43,7 +43,7 @@
           :style="{ color: userColor(actor.id) }"
           @click="emit('showUserProfile', actor.id)"
         ><DisplayName :user-id="actor.id" /></button>
-        <span v-else class="system-user-name">{{ actor.name }}<BridgeSourceBadge v-if="actor.source" :source="actor.source" /></span>
+        <span v-else class="system-user-name"><DisplayName :fallback="actor.name" /><BridgeSourceBadge v-if="actor.source" :source="actor.source" /></span>
         <span v-if="staffInstance" class="system-staff" data-testid="system-staff">{{ ' ' + t('hostStaff.systemActor', { instance: staffInstance }) }}</span>
       </template>
       <template #members>
@@ -108,7 +108,7 @@
       <span
         v-else-if="meta.automod?.author_name"
         class="system-user-mention"
-      >{{ meta.automod.author_name }} · Discord</span>
+      ><DisplayName :fallback="meta.automod.author_name" /> · Discord</span>
       <span v-else class="system-user-mention">{{ t('automod.alert.aBot') }}</span>
       <span class="automod-rule">{{ meta.automod?.rule_name }}</span>
       <span v-if="meta.automod?.actions?.includes('timeout')" class="automod-timeout">

@@ -7,6 +7,156 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Added
+
+- **Forum channels.** **Create channel** offers **Forum**: a channel of posts, each with a title, up
+  to five tags and a first message (images, files, GIFs and stickers included), and its own replies.
+  Posts are listed by latest activity or by date posted, as a list or a gallery of their first
+  images, with a tag filter, a search over titles and first messages, the forum's post guidelines,
+  one pinned post at the top and closed posts below. **Edit channel** → **Forum** sets up to 20 tags
+  with an emoji each, moderated tags that only members who can manage threads apply, a tag every new
+  post needs, a default reaction drawn on every post, and the default order and layout. Posting needs
+  **Send Messages**, replying **Send Messages in Threads**; roles, overrides, bans, timeouts, AutoMod,
+  slow mode and server rules apply as in any channel, and a refused first message leaves no post.
+  Members on other Harmony instances read, post and reply with their titles and tags; an instance
+  without forums shows a text channel whose posts open as threads. See [Forums](https://docs.mony.lol/use/forums)
+  and [Forum channels](https://docs.mony.lol/run/forums).
+- **Manage Threads permission.** Locks, pins, closes, renames and deletes other members' threads and
+  forum posts, and applies moderated tags, as on Discord. Roles and channel overrides that held
+  **Manage Channels** hold it too after the update. A thread's author renames, closes and reopens it
+  while it is unlocked, and deletes it.
+- **Webhooks and bots post in forums.** A webhook in a forum opens a post with `thread_name`, tagged
+  with `applied_tags`, or posts in one with `?thread_id=`, as on Discord; `?thread_id=` also posts in
+  a thread of a text channel. A bot opens a post with `applied_tags` on `POST /channels/{id}/threads`.
+  The forum's **Edit channel** offers the **Webhooks** tab, and **Forum** copies a tag's ID. See
+  [Webhooks API](https://docs.mony.lol/build/webhooks#threads-and-forum-posts).
+- **Server templates carry forums.** An exported template keeps each forum with its guidelines, tags
+  and settings, and a server created from it has them. Custom emoji on tags are left out, as
+  templates carry no emoji.
+- **Discord forums cross the bridge.** With bridge 2.9.0, the Discord bridge page pairs a Discord
+  forum with a Harmony forum: posts, replies, edits and reactions cross both ways, tags pair by name,
+  and locking, closing and pinning a post cross too. A Discord forum paired with a text channel
+  carries its posts as threads. `/bridge clone-server` creates a Harmony forum for each Discord forum
+  with its tags, guidelines and settings, and `/bridge sync-order` orders it. The bot's invite asks
+  for **Manage Threads**; a bot invited earlier still carries posts, and their lock, close, pin and
+  tags made on Harmony wait for a new invite. See [Forums](https://docs.mony.lol/run/discord-bridge#forums).
+- **Forum history import.** **Import history** brings in a paired Discord forum's posts, open and
+  closed, with their titles, first messages, replies, tags, lock and pin, under the same instance
+  setting, modes and second consent for a private forum as a channel. A forum paired with a text
+  channel imports its posts as threads. Instead of pinning a notice, the bridge opens a post titled
+  *Bridged to Harmony*, without a push notification.
+- **Bridges keep forums in step.** `GET` and `PATCH /channels/{id}/forum`, the forum tag routes and
+  `PATCH /threads/{id}` change a forum and the threads a bridge paired, and `THREAD_UPDATE` and
+  `FORUM_UPDATE` report Harmony's changes (capability `bridge_forums`). A thread carries
+  `auto_archive_duration`, and `auto_archived` when Harmony closed it for inactivity. See
+  [Bridges](https://docs.mony.lol/build/bridges#forums).
+- **Bots read attachments from message history.** `GET /channels/{id}/messages`, `GET /messages/{id}`
+  and the Discord ID lookup return `content_raw`, the message's parts with its attachments signed as
+  on `MESSAGE_CREATE`, and `GET /channels/{id}/messages` takes `thread_id` to read one thread
+  (capability `message_parts`). An image bot finds the last image of a channel, also one posted
+  before it started. See [REST API](https://docs.mony.lol/build/rest#message-object).
+- **Typing a bot's name after `/` lists its commands.** `/ody` offers every command of Ody, after any
+  command whose own name holds the text.
+- **A phone in place of the status dot.** Someone online only from the Android or iOS app or a
+  phone's browser shows a phone instead of the green dot in the member list, direct messages and
+  profile cards, as on Discord; away and do not disturb keep their dot. A narrow window or a touch
+  screen on a computer does not count as a phone. **Settings → Privacy → Show when I'm on my
+  phone** turns it off for you.
+- **PeerTube videos play in chat.** A link to a PeerTube video (`/w/…` or `/videos/watch/…`) in a
+  channel or direct message shows the video as a post: it plays in the message in Harmony's own
+  player, from the video's files, and you reply to it, favourite it, boost it and quote it as
+  yourself. A reply arrives under the video as a comment and a favourite as a like. A boost shows the
+  video to your followers; PeerTube counts shares from channels only. PeerTube has no emoji
+  reactions, so a reaction there counts as the like. Videos of PeerTube accounts you follow play on
+  the timeline the same way. A live stream shows its thumbnail and a link. See
+  [Fediverse posts and PeerTube videos](https://docs.mony.lol/use/messages#fediverse-posts-and-peertube-videos).
+
+### Changed
+
+- **Away follows every device, and idle never means offline.** Each device goes idle after five
+  minutes without input, and a phone as soon as the app goes to the background; you show as away
+  once all of them are idle. Before, one idle tab showed you away while you were using your phone,
+  and fifteen idle minutes took you offline with the tab still open. A status you choose (away,
+  do not disturb, invisible) still applies everywhere.
+- **Signup retention leaves suspended accounts out of its rates.** Admin → **Retention** shows a
+  **Suspended** column beside **Signups**, and every rate counts only the accounts not suspended,
+  so a wave of spam signups shows as signups without dragging down its month's rates.
+- **Admin Overview leads with local users.** The **Users** card counts accounts on this instance and
+  their signups in the last 24 hours, names the federated accounts known here, and opens **Users**
+  on its **Local** filter. **Chat servers** and **Federated instances** open their tabs.
+- **Sign-up through sign-in providers says what each choice does.** Admin → **Invites** lists each
+  provider with one choice: **Follow registration**, **Anyone with a <provider> account** or
+  **Verified addresses at chosen domains**, and under it what that means now, such as "Registration
+  is closed: signing in with Google creates no new account."
+- **Servers typed `Organization` are read.** A chat server whose actor is an `Organization` with a
+  Harmony chat marker is looked up, joined, listed and updated as a `Group` is. Harmony still sends
+  `Group`.
+
+### Fixed
+
+- **Quote from a post in chat.** A fediverse post shown under a link in a message offered **Quote**
+  in its boost menu, and choosing it opened nothing: the composer existed only in the social views.
+  It opens over the chat now, the same window as on the timeline, with the same quote approvals.
+- **PeerTube videos reached by a link, a boost or a search.** PeerTube names a video's account and
+  its channel as authors, and a video read that way was refused; only videos pushed by an account
+  you follow arrived. A video is stored under its account, and PeerTube accounts and channels show
+  their avatar.
+- **Messages from a third instance reach every member instance.** A message posted in a server by
+  someone whose instance does not host it named its channel under that instance's own address, and
+  the other member instances refused the host's relay of it. A channel message now names its server
+  by the Group's id (`audience`, FEP-1b12) and its channel under that id, from the host and from a
+  member's instance alike, and an instance on this version also takes the form older ones send. A
+  host on this version relays an older instance's message with the channel under its own id, which
+  older instances take: updating the host alone restores the servers it hosts.
+- **Members shown away or do not disturb stay so.** Reading a member's profile again, as a message
+  or a profile card does, replaced their live status with the one they last picked, so someone away
+  from every device showed online.
+- **Scheduled jobs stopped after a restore onto another database port.** Each job keeps the port of
+  the install it was scheduled on, so on an instance restored from one whose Postgres listened
+  elsewhere every run failed: people who closed their tab stayed online for good, voice channels
+  kept people who had left, and the automod, sign-up and invite purges stopped. `harmony update`,
+  `harmony restore` and `harmony repair` point jobs on the instance's own database at its port, and
+  `harmony doctor` reports jobs on another port and jobs whose last run failed.
+- **Names in staff and bridge screens draw their emoji.** Owners and message authors in **Servers
+  hosted here**, accounts in the anti-spam queue, reporters and announcement authors without an
+  account here, and bot names in the Matrix bridge settings showed `:shortcodes:` as text.
+- **The search box in Servers hosted here** draws its icon inside the box, clear of the text.
+- **A remote account's profile card lists its posts once.** Posts, Following and Followers sit in the
+  stats row; the Activity block, which repeated Posts and added an Interactions figure that was
+  followers plus following, shows only for accounts on this instance (Messages and Voice time).
+- **A locked thread stays locked.** Only members who can manage threads reply in a locked thread;
+  others see why the message box is closed. Before, the lock hid nothing and refused nothing.
+- **Role mentions in thread replies.** `@role` in a thread reply mentions the role, as in the channel.
+- **A new account's first messages to other instances go out at once.** When two of them were sent
+  together, for example a thread and its first message, one failed while the account's keys were
+  made and waited for a retry minutes later.
+- **Names draw their custom emoji and colour everywhere.** The line above a bot's answer to a slash
+  command ("*name* used /leaderboard") printed `:fire:` as text and the profile colour instead of the
+  member's role colour. The same raw shortcodes showed for bot, webhook, bridged and remote authors in
+  message headers, threads and pinned messages, the second and third names in "… are typing", the
+  member list's bots and bridged people, autocomplete, the command bar, notifications, system lines,
+  reactions, profile cards, link previews, Drive, moderation, settings and admin lists. Pinned
+  messages and thread headers now colour a member by role, as the channel does.
+- **An answer only you can see stays where it arrived.** A private reply to a slash command was
+  drawn after the newest message, so an earlier command's answer sat below a later public one. It now
+  sits among the messages at its time, as on Discord, and scrolls up with them.
+- The command bar's send button lines up with the option field instead of the hint below it.
+- **Bot names and avatars load once, like people's.** A bot's name and avatar were fetched again by
+  each message list, thread and slash command line, one or two requests per bot each time, and read
+  `Bot-1a2b3c4d` until they arrived. Thread headers and pins never named a private bot to members.
+  Bots now share the profile cache: one request for every bot a view shows, alongside the profiles
+  it loads, kept for five minutes. A bot removed from a server keeps its name on what it wrote. A
+  bridged Discord or Matrix person and a webhook still show as themselves; their relay bot is never
+  looked up.
+- **Bridged threads close when Discord closes them.** A thread from Discord, relayed or imported,
+  keeps its Discord auto-archive time, from an hour to a week, instead of a day. An imported thread
+  open on Discord stays open until it has gone that long without activity; before, one idle for more
+  than a day closed the first time anyone opened the channel list. Harmony closing an idle thread
+  leaves it open on Discord, as Discord closing one leaves it open on Harmony.
+- **Create channel** names the category it creates in under its title ("In Text Channels"), as on
+  Discord, instead of a "Will be added to category" badge with neither the name nor a readable icon.
+  A private category's note sits with the **Private channel** switch.
+
 ## [1.9.9] - 2026-12-02
 
 ### Added

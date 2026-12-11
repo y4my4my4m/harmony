@@ -76,6 +76,7 @@ vi.mock('@/composables/useUserData', async () => {
       subscribeToProfilePresence: vi.fn(async () => 'ctx'),
       unsubscribeFromProfilePresence: vi.fn(async () => {}),
       getPresenceAwareStatus: () => ref('offline'),
+      isOnPhone: () => ref(false),
       getCurrentUser: ref({ id: 'me' }),
     }),
   }
@@ -97,7 +98,16 @@ vi.mock('@/components/common/Icon.vue', () => stub('Icon'))
 vi.mock('@/components/common/Avatar.vue', () => stub('Avatar'))
 vi.mock('@/components/common/BannerImage.vue', () => stub('BannerImage'))
 vi.mock('@/components/common/SupporterBadge.vue', () => stub('SupporterBadge'))
-vi.mock('@/components/DisplayName.vue', () => stub('DisplayName'))
+vi.mock('@/components/DisplayName.vue', async () => {
+  const { defineComponent, h } = await import('vue')
+  return {
+    default: defineComponent({
+      name: 'DisplayName',
+      props: { userId: String, fallback: String, color: String },
+      setup: (props) => () => h('span', props.fallback),
+    }),
+  }
+})
 vi.mock('@/components/moderation/KickBanModal.vue', () => stub('KickBanModal'))
 vi.mock('@/components/messages/BridgeSourceBadge.vue', () => stub('BridgeSourceBadge'))
 vi.mock('@/components/activitypub/MovedAccountNotice.vue', () => stub('MovedAccountNotice'))

@@ -34,6 +34,16 @@ vi.mock('@/components/common/LoadingSpinner.vue', () => stub('LoadingSpinner'))
 vi.mock('@/components/common/Avatar.vue', () => stub('Avatar'))
 vi.mock('@/components/common/EmptyState.vue', () => stub('EmptyState'))
 vi.mock('../CopyIdButton.vue', () => stub('CopyIdButton'))
+vi.mock('@/components/DisplayName.vue', async () => {
+  const { defineComponent, h } = await import('vue')
+  return {
+    default: defineComponent({
+      name: 'DisplayName',
+      props: { userId: String, fallback: String },
+      setup: (props) => () => h('span', props.fallback),
+    }),
+  }
+})
 vi.mock('@/components/common/BaseModal.vue', async () => {
   const { defineComponent, h } = await import('vue')
   return {

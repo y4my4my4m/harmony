@@ -211,6 +211,7 @@ A channel entry also carries, each only when it holds:
 |---|---|
 | `harmony:encryption` | `{ "messages": true, "voice": true }`: end-to-end encrypted on the host. A key is absent when false, and `voice` holds for a voice channel alone |
 | `harmony:private` | `true`: `@everyone` cannot view the channel. Also on a category entry |
+| `harmony:forum` | The channel is a forum. See [Forum channels](#forum-channels) |
 
 A copy stores them display-only as `channels.host_flags` and `channel_categories.host_flags`: a lock or private mark on the channel, the voice channel's and composer's refusal explained. Encryption settings and permission overrides on the copy stay empty: a client would encrypt to local members only, and an `@everyone` deny there hides the channel. Every channel document of a Group replaces the stored value, so a flag the host turned off is an absent property. A Group without them (Harmony before 1.9.5) leaves a copy with none. A channel's `Add` and `Update` carry the same properties, and a read that fails on the host sends no document instead of one without them.
 
@@ -224,7 +225,31 @@ Each `harmony:emojis` entry is a `toot:Emoji` with `id` (`/servers/<uuid>/emojis
 
 A receiver reads whether a server is public from `harmony:public`. Without it, `discoverable: false` means private and anything else public, as Harmony before 1.9.3 wrote `discoverable`; a public Group that is not listed omits `discoverable`, so both readings agree. The Group's `Update` carries the same `discoverable` and `harmony:public`.
 
-`GET /servers/<uuid>/channels/<channel uuid>` serves one text or voice channel: `type`, `name`, `summary`, `context` and `attributedTo` (both the Group id), `position`, `published`, `replies`, the channel's message collection, and `harmony:encryption` and `harmony:private` when they hold.
+`GET /servers/<uuid>/channels/<channel uuid>` serves one text or voice channel: `type`, `name`, `summary`, `context` and `attributedTo` (both the Group id), `position`, `published`, `replies`, the channel's message collection, and `harmony:encryption`, `harmony:private` and `harmony:forum` when they hold.
+
+### Forum channels
+
+A forum is described as a text channel, `type: "harmony:TextChannel"` and `channelType: "text"`, with `harmony:forum`, on its `harmony:channels` entry, its channel document and its `Add` and `Update` objects:
+
+```json
+"harmony:forum": {
+  "sort": "activity",
+  "layout": "list",
+  "requireTag": false,
+  "defaultReaction": { "emoji": "👍" },
+  "tags": [
+    { "id": "<tag uuid>", "name": "question", "moderated": false, "emoji": "❓" },
+    { "id": "<tag uuid>", "name": "solved", "moderated": true,
+      "emoji": { "type": "Emoji", "id": "<group>/emojis/<uuid>", "name": ":check:", "icon": { "type": "Image", "url": "…" } } }
+  ]
+}
+```
+
+`sort` is `activity` (latest message first) or `creation`; `layout` is `list` or `gallery`; `defaultReaction` is null, `{ "emoji": "<unicode>" }` or a `toot:Emoji` of the Group's `harmony:emojis`. `tags` lists at most 20 tags in the forum's order, each with a unicode `emoji`, an `Emoji`, or none. The guidelines are the channel's `description`.
+
+A member instance stores the forum on its copy: channel type forum, its settings, and its tags under the host's ids, so a post's tags name the same tags on every instance. Each document replaces the stored forum; a tag it no longer lists is deleted and leaves the posts that carried it. A custom emoji resolves to the copy's emoji of that `id`, or is left out. An instance without forums reads a text channel; the forum's posts are threads there, each opened by a "started a thread" notice.
+
+A post is a thread with no parent message (`harmony:standalone`), opened in the forum. Its `ChatThread` carries `harmony:appliedTags` and `harmony:pinned` (see [ChatThread](#chatthread)). The host decides a post opened from another instance: opening needs **Send Messages** in the forum, and its first message by its author too; other messages need **Send Messages in Threads**, and any message in a locked post **Manage Threads**. A moderated tag, the lock and the pin change only by a member with **Manage Threads** on the host: a post that applies a moderated tag without it is refused, and an `Update` from the post's creator keeps the host's moderated tags, lock and pin. A locked post takes no change from its creator. A forum that requires a tag refuses an untagged post. The host takes no top-level message in a forum. Each instance counts a post's messages itself.
 
 ## Endpoints
 
@@ -375,7 +400,7 @@ Social activities:
 | `Delete` | `Tombstone` naming the post | A post is deleted | Followers and mentioned accounts, for every visibility |
 | `Announce` / `Undo` | Post id / the `Announce` | A boost is made or removed | Followers and the original author |
 | `Like` | Post id | A favourite; for Misskey-family receivers also a reaction, with `_misskey_reaction` | The post's author when remote, and the shared inboxes of the author's remote followers |
-| `EmojiReact` | Post id | An emoji reaction, to software outside the Mastodon and Misskey families | As `Like` |
+| `EmojiReact` | Post id | An emoji reaction, to software outside the Mastodon and Misskey families and other than PeerTube | As `Like` |
 | `Undo` | The `Like` or `EmojiReact`, same id | A favourite or reaction is removed | As `Like` |
 | `Follow` / `Undo` | Account, or a community's `Group` (Lemmy, PieFed, Mbin) | A follow is made or withdrawn. The `Follow` id is `https://<domain>/activities/follow/<follow uuid>`, new for each follow; the `Undo` embeds the same id. | Followed account |
 | `Accept` / `Reject` | The received `Follow` | A follow is accepted or declined | Follower |
@@ -410,10 +435,11 @@ Chat-server activities:
 | `Create` / `Update` | Group | System notice `Note` with `harmony:activitySession` | An activity starts in a channel here, its players change, or it ends (see [Play together](#play-together)) | Each instance whose accepted members can all view the channel |
 | `Delete` | `https://<sending domain>/servers/<uuid>` | Message id | A message is deleted | As `Create` |
 | `Like` / `Undo` | Reactor | Message id | A reaction is added or removed | Host: each instance whose accepted members can all view the channel. Member: the Group inbox |
-| `Announce` | Group | A member's `Create`, `Update` or `Delete` of a message, a reaction, or the `Undo` of one, embedded unchanged | The host accepted it on the Group inbox | Each other member instance whose accepted members can all view the channel, at its copy's inbox |
+| `Announce` | Group | A member's `Create`, `Update` or `Delete` of a message, a reaction, or the `Undo` of one, embedded (see [Group relay](#group-relay)) | The host accepted it on the Group inbox | Each other member instance whose accepted members can all view the channel, at its copy's inbox |
 | `Create` / `Update` | Thread creator | `ChatThread` | A thread is created or changed | As channel messages |
+| `Create` / `Update` | Group | `ChatThread` of a thread opened by a member of another instance, under its own `id` and `attributedTo` | A thread a member instance opened in a server hosted here is relayed to the other member instances (`Create`, not to the instance that opened it), or such a thread changes here, by a moderator included (`Update`, to every member instance) | Each instance whose accepted members can all view the channel |
 | `Delete` | `https://<sending domain>/servers/<uuid>` | `ChatThread` with `id` and `context` | A thread of a server hosted here is deleted: from its menu, or by the deletion of its last message | Each instance whose accepted members can all view the channel |
-| `Add` / `Update` / `Remove` | Group | `harmony:TextChannel`, `harmony:VoiceChannel`, `harmony:Category` | A channel or category is created, changed or removed, or its encryption or `@everyone`'s view of it changes. A channel's `Add` or `Update` follows an `Update` of its category. The object carries `position` and `order`, both the same number, and `harmony:encryption` and `harmony:private` when they hold | `Add` and `Update`: instances whose accepted members can all view the channel, or for a category a channel in it. `Remove`: member instances |
+| `Add` / `Update` / `Remove` | Group | `harmony:TextChannel`, `harmony:VoiceChannel`, `harmony:Category` | A channel or category is created, changed or removed, or its encryption, `@everyone`'s view of it, or a forum's settings or tags change. A channel's `Add` or `Update` follows an `Update` of its category. The object carries `position` and `order`, both the same number, and `harmony:encryption`, `harmony:private` and `harmony:forum` when they hold | `Add` and `Update`: instances whose accepted members can all view the channel, or for a category a channel in it. `Remove`: member instances |
 | `Update` | Group | `Group`, with `harmony:roles`, `harmony:emojis`, `harmony:crossServerEmojis` and `harmony:welcome` | The server's name, description, icon, banner, public setting, **Discoverable across federation** or cross-server emoji setting changes, a role is created, changed or deleted, a custom emoji is added, renamed, given a new image, removed or restored, or the welcome screen or rules change. Changes within 5 seconds of the first go out as one `Update`; a change made while it is sent goes out in the next | Member instances |
 | `Update` | Group | `harmony:MemberRoles`: `member` (actor id) and `roles` (all the member's `harmony:Role` ids) | A member is given or loses a role | Member instances |
 | `Update` | Group | `Question`: a poll's message id with its counts and end, `context` and `harmony:serverId` | Votes change the counts of a channel poll the host holds, or it ends; the votes of 2 seconds go out as one | Instances whose accepted members can all view the channel |
@@ -440,13 +466,15 @@ What a member on one instance does in a channel reaches the members on other ins
 }
 ```
 
-The host relays the `Create`, `Update` and `Delete` of a channel message, reactions and the `Undo` of a reaction, once it has accepted them on the Group inbox. The `Announce` is signed with the Group's key and sent to the copy of the server on each other instance whose accepted members can all view the channel, at `https://<instance>/servers/<uuid>/inbox`; never to the sender's instance, and not to an instance known to run software other than Harmony. Its id derives from the inner activity's, so a redelivery is the same activity.
+The host relays the `Create`, `Update` and `Delete` of a channel message, reactions and the `Undo` of a reaction, once it has accepted them on the Group inbox. The `Announce` is signed with the Group's key and sent to the copy of the server on each other instance whose accepted members can all view the channel, at `https://<instance>/servers/<uuid>/inbox`; never to the sender's instance, and not to an instance known to run software other than Harmony. Its id derives from the inner activity's, so a redelivery is the same activity. The inner activity is relayed as received, except a `Note`'s `context` and `harmony:serverId`, which the host writes as its own channel URL and server id: a receiver before 1.9.10 refuses a `Create` whose `context` is not under the Group's id.
 
 A receiver takes the relay from the Group of a server it copies, signed with that Group's key, and applies the inner activity without checking channel permissions again, which its copy holds incompletely. It refuses:
 
 - an inner actor that is the Group, on the receiving instance, on a blocked instance, or suspended there;
 - an inner actor that is not a member: neither an accepted member of the copy nor listed by the Group's `members` collection, which is read signed as a local member and then recorded in the copy. A ban on the copy refuses;
-- a `Note` whose `harmony:serverId` is another server, whose `context` is not a channel of the Group, whose id is not on its author's host, or attributed to another actor;
+- a `Note` that names another server: its `audience` is not the Group's id, or, with no `audience` (Harmony before 1.9.10), its `harmony:serverId` is not the server's id on the Group's host;
+- a `Note` whose `context` is not a channel of the Group: a URL under the Group's id, or the same path on its author's host, as Harmony before 1.9.10 on a member's instance sends it;
+- a `Note` whose id is not on its author's host, or attributed to another actor;
 - an edit, delete, reaction or `Undo` naming no message in the server's channels; an edit or `Undo` of another actor's message or reaction.
 
 The inner object is not fetched from its origin: an instance serves a channel message only under its host's read rules. Harmony before 1.8.4 ignores activities on a copy's inbox.
@@ -465,8 +493,8 @@ Shared and personal inboxes:
 | `Create` | `Note`, `Article`, `Page`, `Video` | A post (public, unlisted, followers-only). A direct `Note` becomes a direct message; with several local recipients or `harmony:conversationType: "group"`, a group conversation. A `Note` with `harmony:serverId` is a channel message. The object id must be on the actor's host. See [Inbound posts](#inbound-posts). |
 | `Create` | `Question` | A post with a poll (`oneOf` or `anyOf`, `votersCount`, `endTime`, `closed`) local accounts vote on (see [Activities sent](#activities-sent)); a vote counts in the stored counts at once, until the author's next `Update` replaces them. A direct `Question` (addressed to accounts only) is a direct message holding the poll instead (see [Polls in messages](#polls-in-messages)). |
 | `Create` | Vote `Note` (`name`, `inReplyTo` a message's poll held here, no `content`) | A participant's vote on a direct message poll held here; one answer per `Note`. A vote naming no such poll is processed as any `Note`. |
-| `Create` | `ChatThread` | A thread in a channel of a server this instance mirrors |
-| `Update` | `Person`, `Service`, `Application`, `Organization` | Profile refreshed. The signer must be the actor. The custom emoji of the display name and bio are replaced by the actor's `Emoji` tags; an actor naming none has none. |
+| `Create` | `ChatThread` | A thread in a channel of a server this instance mirrors, by its creator, or by that server's `Group` for a thread another member instance opened |
+| `Update` | `Person`, `Service`, `Application`, `Organization` | Profile refreshed. An `Organization` carrying a Harmony chat marker (`harmony:ChatServer`, `harmony:type: "ChatServer"` or `harmony:channels`) is a server and read as a `Group`. The signer must be the actor. The custom emoji of the display name and bio are replaced by the actor's `Emoji` tags; an actor naming none has none. |
 | `Update` | `Note`, `Article`, `Page`, `Video`, `Question` | Post edited or poll counts refreshed, by its author only. A `Note` with `harmony:serverId` edits a channel message of a mirrored server, by its author on the server's host. A `Question` naming a message's poll held elsewhere sets its counts and end, from the poll's holder only. |
 | `Update` | `Group`, channel types, `ChatThread`, group conversation | Mirrored server, channel, thread or group conversation updated |
 | `Delete` | Post or message id, or a `ChatThread` | Soft-deleted, by its author. A channel message of a mirrored server is also deleted by that server's `Group`. A `ChatThread` is deleted by its creator, or in a mirrored server by that server's `Group`; a mirrored server's thread is never deleted by this instance on its own. |
@@ -496,7 +524,7 @@ A chat server inbox (`/servers/<uuid>/inbox`) accepts:
 | `Join` | Membership. A private server requires `harmony:inviteCode`, checked for expiry, use count and revocation and spent on success. Refused for suspended and banned accounts and accounts that moved from a banned one. Answered with `Accept` or `Reject`. |
 | `Leave` | Membership removed. Accepted even with federation off for the server. |
 | `Follow` | Of the Group: answered with the Group's `Reject`, with federation on or off |
-| `Create` | A `Note` with `context` a channel URL of the server, or a `ChatThread`. The author must be an accepted, unbanned member with **Send Messages** in the channel, or **Send Messages in Threads** for a thread message and **Create Public Threads** or **Create Private Threads** for a new thread. A vote `Note` on a poll in the server's channels is a vote (see [Polls in messages](#polls-in-messages)), never a message, and is not relayed. |
+| `Create` | A `Note` with `context` a channel URL of the server, or a `ChatThread`. The author must be an accepted, unbanned member with **Send Messages** in the channel, or **Send Messages in Threads** for a thread message and **Create Public Threads** or **Create Private Threads** for a new thread. In a forum, see [Forum channels](#forum-channels). A vote `Note` on a poll in the server's channels is a vote (see [Polls in messages](#polls-in-messages)), never a message, and is not relayed. |
 | `Update` | Message edit by its author; thread changes by the thread's rules; channel, category or server changes by a member with **Manage Channels**; a `Question` with `closed` ends its poll, by the poll's author |
 | `Delete` | Message deleted by its author or by a member with **Manage Messages** |
 | `Like`, `EmojiReact`, `EmojiReaction` | Reaction, by a member with **Add Reactions** |
@@ -529,7 +557,36 @@ Refused or dropped: relays from a Group no local account follows (accepted); vot
 - `content` is HTML; without it, the `contentMap` entry of the object's language is read, else its first non-empty entry.
 - `posts.language` is the first BCP 47 key of `contentMap`, else `language` as a tag or as Lemmy's `{ "identifier": "<tag>" }`; `und` names no language.
 - An http(s) `context` (FEP-7888), a URL or an embedded collection's id, is kept as `posts.metadata.ap_context`; a local reply in a thread whose root named one carries it.
-- `Article`, `Page` (Lemmy, Mbin, PieFed) and `Video` (PeerTube) lead with their `name` as a paragraph. A `Page`'s `Link` attachments (a link post) and a `Video`'s `text/html` `url` follow the body, and a `Video`'s largest `icon` is stored as its image, with the title as alt text. Their `summary` is an excerpt, kept as the content warning only with `sensitive: true`. Content marked `mediaType: "text/markdown"` or `"text/plain"` is read as text. The post's `ap_type` is the object type.
+- `Article`, `Page` (Lemmy, Mbin, PieFed) and `Video` (PeerTube) lead with their `name` as a paragraph. A `Page`'s `Link` attachments (a link post) follow the body. Their `summary` is an excerpt, kept as the content warning only with `sensitive: true`. Content marked `mediaType: "text/markdown"` or `"text/plain"` is read as text. The post's `ap_type` is the object type. A `Video` is read as [PeerTube videos](#peertube-videos) describes.
+- An attachment's `icon` (Mastodon's thumbnail of a video or audio file) is stored as its `preview_url`. An attachment whose `url` lists several `Link`s with a `video/*` or HLS media type keeps up to four of them, in order, as `sources`; a player tries them in that order.
+- An actor's `icon` or `image` given as a list of `Image`s by size: the avatar is the narrowest at least 96 px wide, the banner the widest.
+
+### PeerTube videos
+
+A `Video` is recognised by its type, whatever host serves it. It is stored as a post from a `Create`, from a boost, and when its link is read: `https://<instance>/w/<shortUUID>` and `/videos/watch/<uuid>` both answer the `Video` to an ActivityPub `Accept`, and the post is stored once under the object's `id`.
+
+| Read from | Stored as |
+|---|---|
+| `attributedTo`, a list of the account (`Person`) and the channel (`Group`) | The author is the first entry that is not a `Group`, on the object's host. The `audience`, the channel, is kept as `posts.metadata.ap_audience`. |
+| `name`, `content` (`text/markdown`) | The title as a paragraph, then the description as text |
+| `url`: `Link`s of `video/mp4` or `video/webm` (web videos) and one `application/x-mpegURL` playlist whose `tag` lists its fragmented MP4 files | One `Video` attachment with `sources` in play order: one MP4 file, then the playlist. The file is a web video if the object has one, else a fragmented file; of several heights, the tallest at or under 720 px, else the shortest. A playlist that has an audio-only file (`ffprobe_codec_type` of `audio` alone on a file's `attachment`) keeps sound and picture apart: only the playlist is a source. |
+| `icon`, thumbnails by size | The widest is the attachment's `preview_url`, the player's poster |
+| `duration` (`PT113S`) | The attachment's `duration` in seconds |
+| `url` of `text/html` | `posts.url`, the watch page. It is not repeated in the content. |
+| `isLiveBroadcast: true`, or no file as above | No player: the widest `icon` as an image, and the watch page as a link after the body |
+
+The post plays in Harmony's player from those files, in a `<video>` element whose `<source>` list is `sources`. PeerTube's embed page (`embedUrl`) is not framed: a `Video` can name any host, and a frame would run that host's script inside the apps. A browser without HLS plays the MP4 file. Firefox reads a fragmented file without a duration; the player takes the stored `duration`.
+
+Timelines, threads, profiles and chat messages draw the stored post with one component, so the video plays the same in each. A link to a video in a chat message is previewed as a fediverse post (`provider: "fediverse-post"`, `fediverse.platform` the NodeInfo software name of the link's origin), and the message shows the stored post with its actions. A link preview reads any post object through the same conversion as the inbox.
+
+What a local account's actions send to the video's instance, and what PeerTube does with them:
+
+| Action | Sent | PeerTube |
+|---|---|---|
+| Reply | `Create` of a `Note` with `inReplyTo` the `Video` id, to the account's shared inbox, for a public or unlisted reply (see [Activities sent](#activities-sent)) | Fetches the `Note` from its `id` and stores it as a comment: `to` or `cc` must hold Public, `attributedTo` must be one actor on the `Note`'s host, `published`, `content` and `url` must be present. It answers with `ApproveReply`, which this instance ignores. |
+| Favourite | `Like` of the `Video` id, to the account's inbox; removal is the `Undo` of that `Like` | Counts a like per account. An emoji reaction sends nothing more: PeerTube has no reactions and refuses `EmojiReact`, and the favourite a reaction implies is the `Like`. |
+| Boost | `Announce` of the `Video` id, to the account's shared inbox | Validates it and records a share only when the announcer is a `Group` or an `Application`; a `Person`'s is dropped. |
+| Quote | `Create` of a `Note` with `quote` the `Video` id, and a `QuoteRequest` | Neither is a comment or a known type; both are refused. The quote stands on this instance. |
 
 ### Note (post)
 
@@ -603,6 +660,7 @@ Inbound, visibility is read the same way: Public in `to` is public, Public in `c
     "attributedTo": "https://chat.example.com/users/alice",
     "content": "<p>Hello</p>",
     "harmony:rawContent": [{ "type": "text", "text": "Hello" }],
+    "audience": "https://chat.example.com/servers/<server>",
     "context": "https://chat.example.com/servers/<server>/channels/<channel>",
     "harmony:channelName": "general",
     "harmony:channelType": "text",
@@ -714,7 +772,9 @@ Inbound, a receiver keeps the first well-formed sticker part (string `id` of 1 t
 
 ### ChatThread
 
-`type: "ChatThread"`, `id` `https://<domain>/threads/<uuid>`, `name`, `context` (channel id), `inReplyTo` (parent message id), `attributedTo`, `published`, `updated`, `archived`, `locked`, `autoArchiveDuration` (minutes), `messageCount`, `memberCount`, `lastMessageAt`, and `harmony:serverId`, `harmony:channelName`, `harmony:channelId`, `harmony:standalone` (a thread started without a parent message).
+`type: "ChatThread"`, `id` `https://<domain>/threads/<uuid>`, `name`, `context` (channel id), `inReplyTo` (parent message id), `attributedTo`, `published`, `updated`, `archived`, `locked`, `autoArchiveDuration` (minutes), `messageCount`, `memberCount`, `lastMessageAt`, and `harmony:serverId`, `harmony:channelName`, `harmony:channelId`, `harmony:standalone` (a thread started without a parent message), `harmony:appliedTags` (the ids of a forum post's tags, at most 5, in order; `[]` outside a forum) and `harmony:pinned` (the forum's pinned post). A receiver leaves a thread's tags and pin as they are when the properties are absent, and drops tag ids its copy of the forum does not hold.
+
+A thread of a server is changed by its creator, or by the server's `Group`, whose `Update` carries the host's state of the thread, a moderator's lock or pin included. A member instance applies a `Group`'s `Create` or `Update` for a thread of that Group's server: the `Create` of a thread another member instance opened stores it for its `attributedTo`, who must be a member of the server.
 
 ### QuoteAuthorization
 
@@ -909,6 +969,7 @@ Harmony before 1.8.12 binds the prefix to `https://har.mony.lol/ns#` in `Person`
 | `harmony:pins` | `harmony:channels` entries | The channel's pins collection, its `totalItems` and newest pin time |
 | `harmony:encryption` | `harmony:channels` entries, channel document, channel `Add` and `Update` objects | `{ messages, voice }`, end-to-end encrypted on the host; absent when neither |
 | `harmony:private` | `harmony:channels` entries, channel document, channel and category `Add` and `Update` objects | `true` when `@everyone` cannot view it; absent otherwise |
+| `harmony:forum` | `harmony:channels` entries, channel document, channel `Add` and `Update` objects | The channel is a forum: `{ sort, layout, requireTag, defaultReaction, tags }`; see [Forum channels](#forum-channels) |
 | `harmony:pinnedAt` | `Note` in a pins collection | When the message was pinned |
 | `harmony:memberRoles` | Members collection page | `{ member, roles }` per member holding a role |
 | `harmony:MemberRoles` | `Update` object | `member` and all of its `roles` |
@@ -919,7 +980,7 @@ Harmony before 1.8.12 binds the prefix to `https://har.mony.lol/ns#` in `Person`
 | `harmony:poll` | Channel message and direct message `Note` | The message's poll: `name` and a `Question`'s poll fields; see [Polls in messages](#polls-in-messages) |
 | `harmony:polls` | `Group` | `true` when polls in its channels federate |
 | `harmony:channelName`, `harmony:channelType` | Channel message `Note` | Channel name; `"text"` |
-| `harmony:serverId`, `harmony:serverName` | Channel message `Note`, `ChatThread` | The host's server UUID; server name |
+| `harmony:serverId`, `harmony:serverName` | Channel message `Note`, `ChatThread` | The host's server UUID; server name. A channel message also names the Group's id in `audience` ([FEP-1b12](https://codeberg.org/fediverse/fep/src/branch/main/fep/1b12/fep-1b12.md)), from the host and from a member's instance alike |
 | `harmony:threadId`, `harmony:parentMessageId` | Channel message `Note` | The thread's id and the thread's parent message id, for a message in a thread |
 | `harmony:encrypted` | Channel message and direct message `Note` | `true` for end-to-end encrypted content, which receivers cannot decrypt |
 | `harmony:voiceMessage` | Channel message `Note` | `{ duration, waveform }` of a voice message |
@@ -931,6 +992,7 @@ Harmony before 1.8.12 binds the prefix to `https://har.mony.lol/ns#` in `Person`
 | `harmony:updateType` | Group conversation `Update` | `name`, `icon` or `icon_removed` |
 | `ChatThread` (`harmony:ChatThread`) | Thread object | A thread; `autoArchiveDuration`, `messageCount`, `memberCount`, `lastMessageAt` map to `harmony:` terms |
 | `harmony:channelId`, `harmony:standalone` | `ChatThread` | Channel UUID; `true` for a thread without a parent message |
+| `harmony:appliedTags`, `harmony:pinned` | `ChatThread` | A forum post's tag ids; `true` for the forum's pinned post |
 | `harmony:VoiceCallInvite`, `harmony:VoiceCallAccept`, `harmony:VoiceCallReject`, `harmony:VoiceCallEnd` | Activity types | Direct-message calls |
 | `harmony:VoiceChannelJoin`, `harmony:VoiceChannelLeave`, `harmony:VoiceChannelJoinAccept`, `harmony:VoiceChannelJoinReject` | Activity types | Voice channels |
 | `harmony:VoiceMemberMove`, `harmony:VoiceMemberDisconnect`, `harmony:VoiceMemberState` | Activity types | Voice moderation of a member |
@@ -945,7 +1007,7 @@ Harmony also writes and reads terms from other software: Mastodon's `Emoji`, `bl
 | FEP | Use |
 |---|---|
 | [FEP-044f](https://codeberg.org/fediverse/fep/src/branch/main/fep/044f/fep-044f.md) | Quote posts and quote approvals, sent and received: `quote`, `quoteAuthorization`, `QuoteRequest`, `QuoteAuthorization`, `interactionPolicy.canQuote` |
-| [FEP-c0e0](https://codeberg.org/fediverse/fep/src/branch/main/fep/c0e0/fep-c0e0.md) | Emoji reactions as `EmojiReact`, sent to software outside the Mastodon and Misskey families and received from any |
+| [FEP-c0e0](https://codeberg.org/fediverse/fep/src/branch/main/fep/c0e0/fep-c0e0.md) | Emoji reactions as `EmojiReact`, sent to software outside the Mastodon and Misskey families and other than PeerTube, and received from any |
 | [FEP-1b12](https://codeberg.org/fediverse/fep/src/branch/main/fep/1b12/fep-1b12.md) | Group federation: chat servers relay their members' channel activities ([Group relay](#group-relay)); communities of other software are followed and their relays received ([Community relays](#community-relays)) |
 | [FEP-7888](https://codeberg.org/fediverse/fep/src/branch/main/fep/7888/fep-7888.md) | `context` on local posts, served as the thread's `OrderedCollection`; a remote root's `context` kept and carried by local replies |
 | [FEP-2c59](https://codeberg.org/fediverse/fep/src/branch/main/fep/2c59/fep-2c59.md) | Received only: a remote actor's `webfinger` property starts the check that confirms its canonical handle. Harmony's own actors do not publish it. |

@@ -284,6 +284,7 @@ async function federateSystemNotice(
     cc: [],
     object: {
       ...note,
+      audience: serverUrl,
       'harmony:channelName': channelName,
       'harmony:serverId': serverId,
       'harmony:serverName': server.name,
