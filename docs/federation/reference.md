@@ -435,7 +435,7 @@ Chat-server activities:
 | `Create` / `Update` | Group | System notice `Note` with `harmony:activitySession` | An activity starts in a channel here, its players change, or it ends (see [Play together](#play-together)) | Each instance whose accepted members can all view the channel |
 | `Delete` | `https://<sending domain>/servers/<uuid>` | Message id | A message is deleted | As `Create` |
 | `Like` / `Undo` | Reactor | Message id | A reaction is added or removed | Host: each instance whose accepted members can all view the channel. Member: the Group inbox |
-| `Announce` | Group | A member's `Create`, `Update` or `Delete` of a message, a reaction, or the `Undo` of one, embedded unchanged | The host accepted it on the Group inbox | Each other member instance whose accepted members can all view the channel, at its copy's inbox |
+| `Announce` | Group | A member's `Create`, `Update` or `Delete` of a message, a reaction, or the `Undo` of one, embedded (see [Group relay](#group-relay)) | The host accepted it on the Group inbox | Each other member instance whose accepted members can all view the channel, at its copy's inbox |
 | `Create` / `Update` | Thread creator | `ChatThread` | A thread is created or changed | As channel messages |
 | `Create` / `Update` | Group | `ChatThread` of a thread opened by a member of another instance, under its own `id` and `attributedTo` | A thread a member instance opened in a server hosted here is relayed to the other member instances (`Create`, not to the instance that opened it), or such a thread changes here, by a moderator included (`Update`, to every member instance) | Each instance whose accepted members can all view the channel |
 | `Delete` | `https://<sending domain>/servers/<uuid>` | `ChatThread` with `id` and `context` | A thread of a server hosted here is deleted: from its menu, or by the deletion of its last message | Each instance whose accepted members can all view the channel |
@@ -466,13 +466,15 @@ What a member on one instance does in a channel reaches the members on other ins
 }
 ```
 
-The host relays the `Create`, `Update` and `Delete` of a channel message, reactions and the `Undo` of a reaction, once it has accepted them on the Group inbox. The `Announce` is signed with the Group's key and sent to the copy of the server on each other instance whose accepted members can all view the channel, at `https://<instance>/servers/<uuid>/inbox`; never to the sender's instance, and not to an instance known to run software other than Harmony. Its id derives from the inner activity's, so a redelivery is the same activity.
+The host relays the `Create`, `Update` and `Delete` of a channel message, reactions and the `Undo` of a reaction, once it has accepted them on the Group inbox. The `Announce` is signed with the Group's key and sent to the copy of the server on each other instance whose accepted members can all view the channel, at `https://<instance>/servers/<uuid>/inbox`; never to the sender's instance, and not to an instance known to run software other than Harmony. Its id derives from the inner activity's, so a redelivery is the same activity. The inner activity is relayed as received, except a `Note`'s `context` and `harmony:serverId`, which the host writes as its own channel URL and server id: a receiver before 1.9.10 refuses a `Create` whose `context` is not under the Group's id.
 
 A receiver takes the relay from the Group of a server it copies, signed with that Group's key, and applies the inner activity without checking channel permissions again, which its copy holds incompletely. It refuses:
 
 - an inner actor that is the Group, on the receiving instance, on a blocked instance, or suspended there;
 - an inner actor that is not a member: neither an accepted member of the copy nor listed by the Group's `members` collection, which is read signed as a local member and then recorded in the copy. A ban on the copy refuses;
-- a `Note` whose `harmony:serverId` is another server, whose `context` is not a channel of the Group, whose id is not on its author's host, or attributed to another actor;
+- a `Note` that names another server: its `audience` is not the Group's id, or, with no `audience` (Harmony before 1.9.10), its `harmony:serverId` is not the server's id on the Group's host;
+- a `Note` whose `context` is not a channel of the Group: a URL under the Group's id, or the same path on its author's host, as Harmony before 1.9.10 on a member's instance sends it;
+- a `Note` whose id is not on its author's host, or attributed to another actor;
 - an edit, delete, reaction or `Undo` naming no message in the server's channels; an edit or `Undo` of another actor's message or reaction.
 
 The inner object is not fetched from its origin: an instance serves a channel message only under its host's read rules. Harmony before 1.8.4 ignores activities on a copy's inbox.
@@ -492,7 +494,7 @@ Shared and personal inboxes:
 | `Create` | `Question` | A post with a poll (`oneOf` or `anyOf`, `votersCount`, `endTime`, `closed`) local accounts vote on (see [Activities sent](#activities-sent)); a vote counts in the stored counts at once, until the author's next `Update` replaces them. A direct `Question` (addressed to accounts only) is a direct message holding the poll instead (see [Polls in messages](#polls-in-messages)). |
 | `Create` | Vote `Note` (`name`, `inReplyTo` a message's poll held here, no `content`) | A participant's vote on a direct message poll held here; one answer per `Note`. A vote naming no such poll is processed as any `Note`. |
 | `Create` | `ChatThread` | A thread in a channel of a server this instance mirrors, by its creator, or by that server's `Group` for a thread another member instance opened |
-| `Update` | `Person`, `Service`, `Application`, `Organization` | Profile refreshed. The signer must be the actor. The custom emoji of the display name and bio are replaced by the actor's `Emoji` tags; an actor naming none has none. |
+| `Update` | `Person`, `Service`, `Application`, `Organization` | Profile refreshed. An `Organization` carrying a Harmony chat marker (`harmony:ChatServer`, `harmony:type: "ChatServer"` or `harmony:channels`) is a server and read as a `Group`. The signer must be the actor. The custom emoji of the display name and bio are replaced by the actor's `Emoji` tags; an actor naming none has none. |
 | `Update` | `Note`, `Article`, `Page`, `Video`, `Question` | Post edited or poll counts refreshed, by its author only. A `Note` with `harmony:serverId` edits a channel message of a mirrored server, by its author on the server's host. A `Question` naming a message's poll held elsewhere sets its counts and end, from the poll's holder only. |
 | `Update` | `Group`, channel types, `ChatThread`, group conversation | Mirrored server, channel, thread or group conversation updated |
 | `Delete` | Post or message id, or a `ChatThread` | Soft-deleted, by its author. A channel message of a mirrored server is also deleted by that server's `Group`. A `ChatThread` is deleted by its creator, or in a mirrored server by that server's `Group`; a mirrored server's thread is never deleted by this instance on its own. |
@@ -629,6 +631,7 @@ Inbound, visibility is read the same way: Public in `to` is public, Public in `c
     "attributedTo": "https://chat.example.com/users/alice",
     "content": "<p>Hello</p>",
     "harmony:rawContent": [{ "type": "text", "text": "Hello" }],
+    "audience": "https://chat.example.com/servers/<server>",
     "context": "https://chat.example.com/servers/<server>/channels/<channel>",
     "harmony:channelName": "general",
     "harmony:channelType": "text",
@@ -948,7 +951,7 @@ Harmony before 1.8.12 binds the prefix to `https://har.mony.lol/ns#` in `Person`
 | `harmony:poll` | Channel message and direct message `Note` | The message's poll: `name` and a `Question`'s poll fields; see [Polls in messages](#polls-in-messages) |
 | `harmony:polls` | `Group` | `true` when polls in its channels federate |
 | `harmony:channelName`, `harmony:channelType` | Channel message `Note` | Channel name; `"text"` |
-| `harmony:serverId`, `harmony:serverName` | Channel message `Note`, `ChatThread` | The host's server UUID; server name |
+| `harmony:serverId`, `harmony:serverName` | Channel message `Note`, `ChatThread` | The host's server UUID; server name. A channel message also names the Group's id in `audience` ([FEP-1b12](https://codeberg.org/fediverse/fep/src/branch/main/fep/1b12/fep-1b12.md)), from the host and from a member's instance alike |
 | `harmony:threadId`, `harmony:parentMessageId` | Channel message `Note` | The thread's id and the thread's parent message id, for a message in a thread |
 | `harmony:encrypted` | Channel message and direct message `Note` | `true` for end-to-end encrypted content, which receivers cannot decrypt |
 | `harmony:voiceMessage` | Channel message `Note` | `{ duration, waveform }` of a voice message |

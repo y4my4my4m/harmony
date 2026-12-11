@@ -18,6 +18,7 @@ import { harmonyPollExtension, type FederatedPoll } from './messagePolls.js';
 import { HARMONY_NS } from './harmonyContext.js';
 import { HARMONY_AUTHOR, wireGroupAuthor, type GroupAuthor } from './groupAuthor.js';
 import { contentWithCardActors } from '../utils/cardUsers.js';
+import { groupIdOf, hostServerId, type GroupRow } from './groupId.js';
 
 /**
  * The Note id of a stored message: the id another instance sent it under (metadata.ap_id), else
@@ -55,15 +56,19 @@ export async function withParentObjectIds(supabase: any, rows: any[]): Promise<v
  */
 export function channelMessageActivity(
   message: any,
-  server: { id: string; name?: string | null },
+  server: GroupRow & { name?: string | null },
   channelId: string,
   channelName: string | null | undefined,
   activityType: 'Create' | 'Update',
   audience: string,
 ): any {
   const hostDomain = config.INSTANCE_DOMAIN;
+  // Ids minted here: the activity's, and the actor of a bot, webhook or bridged message.
   const serverUrl = `https://${hostDomain}/servers/${server.id}`;
-  const channelUrl = `${serverUrl}/channels/${channelId}`;
+  // The server, its channel and its members are named under the Group's id, which a copy takes
+  // from its host: the host and every member instance send the same strings.
+  const groupUrl = groupIdOf(server);
+  const channelUrl = `${groupUrl}/channels/${channelId}`;
   const messageUrl = messageObjectId(message.id, message.metadata?.ap_id);
   const activityId = `${serverUrl}/activities/${message.id}`;
 
@@ -155,11 +160,13 @@ export function channelMessageActivity(
       content: contentHtml,
       'harmony:rawContent': federatedContent, // Send transformed content with absolute emoji URLs
       
-      // Channel context
+      // FEP-1b12 audience: the Group. harmony:serverId is its id on the Group's host, read by
+      // Harmony before 1.9.10.
+      audience: groupUrl,
       context: channelUrl,
       'harmony:channelName': channelName,
       'harmony:channelType': 'text',
-      'harmony:serverId': server.id,
+      'harmony:serverId': hostServerId(server),
       'harmony:serverName': server.name,
 
       // Timestamps
@@ -185,7 +192,7 @@ export function channelMessageActivity(
     },
 
     // Addressing - to server members
-    to: [`${serverUrl}/members`],
+    to: [`${groupUrl}/members`],
     cc: [],
   };
 }

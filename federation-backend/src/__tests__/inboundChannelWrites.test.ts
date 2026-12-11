@@ -384,6 +384,21 @@ describe('shared inbox: channel messages', () => {
     await P.processCreate(note(STRAY, R, CR))
     expect(newMessages()).toHaveLength(0)
   })
+
+  // harmony:serverId is the id on the Group's host; a copy stored under another id is found by
+  // the Group in `audience`.
+  it('places a message in the copy of the Group its audience names', async () => {
+    const hostId = '00000000-0000-4000-8000-00000000aaaa'
+    const group = `https://remote.test/servers/${hostId}`
+    tables.servers!.find((s) => s.id === R)!.ap_id = group
+    const context = `${group}/channels/${CR}`
+
+    await P.processCreate(note(HOSTU, hostId, CR, { context }))
+    expect(newMessages()).toHaveLength(0)
+
+    await P.processCreate(note(HOSTU, hostId, CR, { context, audience: group }))
+    expect(newMessages().map((m) => m.channel_id)).toEqual([CR])
+  })
 })
 
 describe('shared inbox: bot, webhook and bridged messages on a copy', () => {

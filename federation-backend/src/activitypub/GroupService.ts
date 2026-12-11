@@ -1075,7 +1075,7 @@ router.get(
           published: message.created_at,
           to: [`${serverUrl}/members`],
           cc: [],
-          object: { ...note, 'harmony:channelName': message.channel?.name, 'harmony:serverId': serverId },
+          object: { ...note, audience: serverUrl, 'harmony:channelName': message.channel?.name, 'harmony:serverId': serverId },
         }];
       }
       // A bot, webhook or bridged message is the Group's (groupAuthor.ts).

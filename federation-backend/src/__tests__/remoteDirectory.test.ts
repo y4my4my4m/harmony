@@ -284,4 +284,9 @@ describe('directory domain and entry', () => {
     }), 'peer.test')
     expect(entry).toMatchObject({ icon: null, summary: 'line\nnext x', memberCount: null, category: 'gaming' })
   })
+
+  it('lists an item typed Organization, and no other type', () => {
+    expect(directoryEntry(group('https://peer.test/servers/a', { type: 'Organization' }), 'peer.test')?.id).toBe('https://peer.test/servers/a')
+    expect(directoryEntry(group('https://peer.test/servers/a', { type: 'Person' }), 'peer.test')).toBeNull()
+  })
 })

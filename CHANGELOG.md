@@ -80,9 +80,19 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   provider with one choice: **Follow registration**, **Anyone with a <provider> account** or
   **Verified addresses at chosen domains**, and under it what that means now, such as "Registration
   is closed: signing in with Google creates no new account."
+- **Servers typed `Organization` are read.** A chat server whose actor is an `Organization` with a
+  Harmony chat marker is looked up, joined, listed and updated as a `Group` is. Harmony still sends
+  `Group`.
 
 ### Fixed
 
+- **Messages from a third instance reach every member instance.** A message posted in a server by
+  someone whose instance does not host it named its channel under that instance's own address, and
+  the other member instances refused the host's relay of it. A channel message now names its server
+  by the Group's id (`audience`, FEP-1b12) and its channel under that id, from the host and from a
+  member's instance alike, and an instance on this version also takes the form older ones send. A
+  host on this version relays an older instance's message with the channel under its own id, which
+  older instances take: updating the host alone restores the servers it hosts.
 - **Members shown away or do not disturb stay so.** Reading a member's profile again, as a message
   or a profile card does, replaced their live status with the one they last picked, so someone away
   from every device showed online.

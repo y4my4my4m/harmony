@@ -10,6 +10,7 @@ import { withInboundSticker } from '../utils/stickers.js';
 import { actorToProfile, asNoteObject, isPostObjectType, objectLanguage, noteToContent, extractFollowData, extractLikeData, extractAnnounceData, extractDeleteData, extractMediaAttachments, normalizeActor, parseAlsoKnownAs, parseMovedTo, noteQuoteUrl, ownNoteUrl, noteContext, noteAudience } from './converters/fromActivityPub.js';
 import { VoiceActivityHandler } from './VoiceActivityHandler.js';
 import { copyOfGroup } from './copyOfGroup.js';
+import { hasChatServerMarker, isChatServerObject } from './chatServerType.js';
 import { SignatureService } from './SignatureService.js';
 import config from '../config/index.js';
 import { harmonyVoiceMessageFromObject } from '../utils/voiceMessageFederation.js';
@@ -1634,9 +1635,9 @@ export class ActivityProcessor {
       return;
     }
 
-    // Bot accounts are `Service` (Mastodon) or `Application`; Group is a
-    // Harmony server and handled below.
-    if (['Person', 'Service', 'Application', 'Organization'].includes(object.type)) {
+    // Bot accounts are `Service` (Mastodon) or `Application`. A chat server (chatServerType.ts)
+    // is handled below, whether typed Group or Organization.
+    if (['Person', 'Service', 'Application', 'Organization'].includes(object.type) && !hasChatServerMarker(object)) {
       // The object is the actor being updated; the signer must equal it.
       if (!SignatureService.verifyActorMatch(actorUrl, object.id || '')) {
         logger.warn(
@@ -1748,7 +1749,7 @@ export class ActivityProcessor {
       await this.handleGroupConversationUpdate(activity, object);
     } else if (['harmony:TextChannel', 'harmony:VoiceChannel', 'harmony:Category'].includes(object.type)) {
       await this.processHarmonyChannelUpdate(activity, object);
-    } else if (object.type === 'Group' || object['harmony:ChatServer']) {
+    } else if (isChatServerObject(object)) {
       logger.info(`Processing server update: ${object.id}`);
       
       const serverIdMatch = object.id?.match(/\/servers\/([a-f0-9-]{36})$/i);
@@ -4217,9 +4218,10 @@ export class ActivityProcessor {
     const supabase = getSupabaseClient();
     const actorUrl = normalizeActor(activity.actor);
     
-    // A relaying Group's copy decides: its id here can differ from the id on the Group's host.
-    const relayCopy = relay ? await copyOfGroup(supabase, relay.groupUrl) : null;
-    const serverId = relayCopy?.id ?? object['harmony:serverId'];
+    // A relaying Group's copy decides, else the copy of the Group in `audience`: its id here can
+    // differ from the id on the Group's host, which harmony:serverId carries.
+    const groupCopy = await copyOfGroup(supabase, relay?.groupUrl ?? noteAudience(object));
+    const serverId = groupCopy?.id ?? object['harmony:serverId'];
     const channelName = object['harmony:channelName'];
     
     // Extract channel ID from context URL (format: https://domain/servers/{serverId}/channels/{channelId})
@@ -4640,8 +4642,8 @@ export class ActivityProcessor {
   private static async processChannelMessageUpdate(activity: any, object: any, relay?: { groupUrl: string }): Promise<void> {
     const supabase = getSupabaseClient();
     const actorUrl = normalizeActor(activity.actor);
-    const relayCopy = relay ? await copyOfGroup(supabase, relay.groupUrl) : null;
-    const serverId = relayCopy?.id ?? object['harmony:serverId'];
+    const groupCopy = await copyOfGroup(supabase, relay?.groupUrl ?? noteAudience(object));
+    const serverId = groupCopy?.id ?? object['harmony:serverId'];
     if (typeof object.id !== 'string' || typeof serverId !== 'string') return;
 
     const message = await messageInServer(supabase, serverId, object.id, config.INSTANCE_DOMAIN);

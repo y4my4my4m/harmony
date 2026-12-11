@@ -14,6 +14,7 @@ import config from '../config/index.js';
 import { validateExternalHostname, safeFetch } from '../utils/ssrfProtection.js';
 import { discoveryLimiter } from '../middleware/rateLimit.js';
 import { sameOrigin, urlHost } from '../utils/apOrigin.js';
+import { isChatServerObject, isChatServerTypeName } from '../activitypub/chatServerType.js';
 import { clearJoinInFlight, markJoinInFlight } from '../activitypub/joinsInFlight.js';
 import { SignatureService } from '../activitypub/SignatureService.js';
 import { loadGroupAccess } from '../activitypub/groupAccess.js';
@@ -1495,7 +1496,7 @@ export class ServerDiscoveryService {
       );
 
       const groupLink =
-        selfLinks.find((link: any) => link.properties?.[AS_TYPE] === 'Group') ||
+        selfLinks.find((link: any) => isChatServerTypeName(link.properties?.[AS_TYPE])) ||
         // Only accept an untyped link if it's unambiguous (no Person sibling).
         (selfLinks.length === 1 && !selfLinks[0].properties?.[AS_TYPE]
           ? selfLinks[0]
@@ -1539,8 +1540,8 @@ export class ServerDiscoveryService {
       let server = await fetchDocument(url);
       if (!server) return null;
 
-      if (server.type !== 'Group') {
-        logger.warn(`URL does not point to a Group: ${server.type}`);
+      if (!isChatServerObject(server)) {
+        logger.warn(`URL does not point to a chat server: ${server.type}`);
         return null;
       }
 
@@ -1557,7 +1558,7 @@ export class ServerDiscoveryService {
       if (server.id !== url) {
         const canonicalId = server.id;
         server = await fetchDocument(canonicalId);
-        if (server?.type !== 'Group' || server.id !== canonicalId || !sameOrigin(server.inbox, server.id)) {
+        if (!isChatServerObject(server) || server.id !== canonicalId || !sameOrigin(server.inbox, server.id)) {
           logger.warn(`Document at ${url} names Group ${canonicalId}, which does not confirm it`);
           return null;
         }

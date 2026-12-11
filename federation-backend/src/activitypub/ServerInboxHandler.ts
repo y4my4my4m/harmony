@@ -11,6 +11,7 @@ import { logger } from '../utils/logger.js';
 import { actorHostname } from '../utils/mentionParts.js';
 import { inboundRawContent } from '../utils/inboundContent.js';
 import { copyOfGroup } from './copyOfGroup.js';
+import { isChatServerObject } from './chatServerType.js';
 import { ActivityProcessor } from './ActivityProcessor.js';
 import { DeliveryQueue } from './DeliveryQueue.js';
 import { SignatureService } from './SignatureService.js';
@@ -1176,8 +1177,8 @@ async function processUpdateActivity(
   }
 
   // AUTHZ: structural updates require host authority or MANAGE_CHANNELS.
-  const structuralTypes = ['harmony:Category', 'harmony:TextChannel', 'harmony:VoiceChannel', 'Group'];
-  if (structuralTypes.includes(object.type) || object['harmony:ChatServer']) {
+  const structuralTypes = ['harmony:Category', 'harmony:TextChannel', 'harmony:VoiceChannel'];
+  if (structuralTypes.includes(object.type) || isChatServerObject(object)) {
     const structActor = typeof activity.actor === 'string' ? activity.actor : activity.actor?.id;
     if (!(await actorIsServerModerator(supabase, serverId, server, structActor, PERM_MANAGE_CHANNELS))) {
       logger.warn(`Rejecting Update(${object.type}): ${structActor} lacks channel-management authority on server ${serverId}`);
@@ -1287,7 +1288,7 @@ async function processUpdateActivity(
     return;
   }
 
-  if (object.type === 'Group' || object['harmony:ChatServer']) {
+  if (isChatServerObject(object)) {
     const serverIdMatch = object.id?.match(/\/servers\/([a-f0-9-]{36})$/i);
     if (!serverIdMatch) {
       logger.warn(`Cannot extract server ID from ap_id: ${object.id}`);
