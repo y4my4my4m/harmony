@@ -46,6 +46,17 @@ Bots added to a server can offer their own slash commands. They are listed under
 
 A link to a profile on your instance, `https://<your instance>/@name` or `https://<your instance>/@name@example.social` for an account on another server, shows a profile card: avatar, display name, full handle, the start of the bio, counts, **Follow** and **Open profile**. An account that is suspended or unknown shows **This profile isn't available**. A link to a post, `/@name/ID`, shows the post. See [Addresses and handles](/use/social#addresses-and-handles).
 
+## Fediverse posts and PeerTube videos
+
+A link to a post on Mastodon, Misskey or another fediverse server shows the post itself, with its buttons: **Reply** opens a reply box under it, the heart favourites it, and the boost button offers **Boost** and **Quote**. **Quote** opens the quote window over the chat. What you do goes out from your own account, as from the timeline; see [Social](/use/social).
+
+A link to a PeerTube video, `https://<instance>/w/<id>` or `https://<instance>/videos/watch/<id>`, shows the video the same way and plays it in the message, in Harmony's own player. The video comes from the PeerTube instance's files; nothing from that instance runs inside Harmony. It is the same post the timeline shows: videos of a PeerTube account you follow, and videos someone you follow boosts, play there in the same player.
+
+- A reply appears under the video on PeerTube as a comment, when the reply is public or unlisted. PeerTube takes no followers-only comments.
+- A favourite counts as a like on the video. PeerTube has no emoji reactions: a reaction counts as the like.
+- A boost shows the video to your followers. PeerTube lists shares from channels only, so yours does not show there.
+- A live stream, and a video whose files your browser cannot play, shows the thumbnail and a link to its page.
+
 ## Music links
 
 A link to a music service plays in that service's own player inside the message, in place of the preview card:

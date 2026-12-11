@@ -1483,8 +1483,9 @@ export class ActivityProcessor {
         }
       }
 
-      const authorUrl = normalizeActor(remoteObject.attributedTo || remoteObject.actor);
-      if (!sameOrigin(authorUrl, apId)) {
+      // PeerTube attributes a Video to its account and its channel; the account is the author.
+      const authorUrl = authorActorUrl(remoteObject, { actor: remoteObject.actor });
+      if (!authorUrl || !sameOrigin(authorUrl, apId)) {
         logger.warn(`Remote post ${apId} attributed to ${authorUrl} on another host, skipping`);
         return null;
       }

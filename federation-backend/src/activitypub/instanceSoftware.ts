@@ -21,8 +21,12 @@ import { logger } from '../utils/logger.js';
 
 export type EngagementFamily = 'mastodon' | 'misskey' | 'emojiReact';
 
-/** One favourite per account and status; any Undo Like removes it; no emoji reactions. */
-const MASTODON_FAMILY = new Set(['mastodon', 'glitch-soc', 'hometown', 'gotosocial']);
+/**
+ * One favourite per account and status; any Undo Like removes it; no emoji reactions.
+ * PeerTube: one like per account and video, and its inbox refuses EmojiReact as an unknown
+ * activity type.
+ */
+const MASTODON_FAMILY = new Set(['mastodon', 'glitch-soc', 'hometown', 'gotosocial', 'peertube']);
 
 /** One reaction per account and note; any Like replaces it, any Undo deletes it. */
 const MISSKEY_FAMILY = new Set([

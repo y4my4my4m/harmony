@@ -400,7 +400,7 @@ Social activities:
 | `Delete` | `Tombstone` naming the post | A post is deleted | Followers and mentioned accounts, for every visibility |
 | `Announce` / `Undo` | Post id / the `Announce` | A boost is made or removed | Followers and the original author |
 | `Like` | Post id | A favourite; for Misskey-family receivers also a reaction, with `_misskey_reaction` | The post's author when remote, and the shared inboxes of the author's remote followers |
-| `EmojiReact` | Post id | An emoji reaction, to software outside the Mastodon and Misskey families | As `Like` |
+| `EmojiReact` | Post id | An emoji reaction, to software outside the Mastodon and Misskey families and other than PeerTube | As `Like` |
 | `Undo` | The `Like` or `EmojiReact`, same id | A favourite or reaction is removed | As `Like` |
 | `Follow` / `Undo` | Account, or a community's `Group` (Lemmy, PieFed, Mbin) | A follow is made or withdrawn. The `Follow` id is `https://<domain>/activities/follow/<follow uuid>`, new for each follow; the `Undo` embeds the same id. | Followed account |
 | `Accept` / `Reject` | The received `Follow` | A follow is accepted or declined | Follower |
@@ -557,7 +557,36 @@ Refused or dropped: relays from a Group no local account follows (accepted); vot
 - `content` is HTML; without it, the `contentMap` entry of the object's language is read, else its first non-empty entry.
 - `posts.language` is the first BCP 47 key of `contentMap`, else `language` as a tag or as Lemmy's `{ "identifier": "<tag>" }`; `und` names no language.
 - An http(s) `context` (FEP-7888), a URL or an embedded collection's id, is kept as `posts.metadata.ap_context`; a local reply in a thread whose root named one carries it.
-- `Article`, `Page` (Lemmy, Mbin, PieFed) and `Video` (PeerTube) lead with their `name` as a paragraph. A `Page`'s `Link` attachments (a link post) and a `Video`'s `text/html` `url` follow the body, and a `Video`'s largest `icon` is stored as its image, with the title as alt text. Their `summary` is an excerpt, kept as the content warning only with `sensitive: true`. Content marked `mediaType: "text/markdown"` or `"text/plain"` is read as text. The post's `ap_type` is the object type.
+- `Article`, `Page` (Lemmy, Mbin, PieFed) and `Video` (PeerTube) lead with their `name` as a paragraph. A `Page`'s `Link` attachments (a link post) follow the body. Their `summary` is an excerpt, kept as the content warning only with `sensitive: true`. Content marked `mediaType: "text/markdown"` or `"text/plain"` is read as text. The post's `ap_type` is the object type. A `Video` is read as [PeerTube videos](#peertube-videos) describes.
+- An attachment's `icon` (Mastodon's thumbnail of a video or audio file) is stored as its `preview_url`. An attachment whose `url` lists several `Link`s with a `video/*` or HLS media type keeps up to four of them, in order, as `sources`; a player tries them in that order.
+- An actor's `icon` or `image` given as a list of `Image`s by size: the avatar is the narrowest at least 96 px wide, the banner the widest.
+
+### PeerTube videos
+
+A `Video` is recognised by its type, whatever host serves it. It is stored as a post from a `Create`, from a boost, and when its link is read: `https://<instance>/w/<shortUUID>` and `/videos/watch/<uuid>` both answer the `Video` to an ActivityPub `Accept`, and the post is stored once under the object's `id`.
+
+| Read from | Stored as |
+|---|---|
+| `attributedTo`, a list of the account (`Person`) and the channel (`Group`) | The author is the first entry that is not a `Group`, on the object's host. The `audience`, the channel, is kept as `posts.metadata.ap_audience`. |
+| `name`, `content` (`text/markdown`) | The title as a paragraph, then the description as text |
+| `url`: `Link`s of `video/mp4` or `video/webm` (web videos) and one `application/x-mpegURL` playlist whose `tag` lists its fragmented MP4 files | One `Video` attachment with `sources` in play order: one MP4 file, then the playlist. The file is a web video if the object has one, else a fragmented file; of several heights, the tallest at or under 720 px, else the shortest. A playlist that has an audio-only file (`ffprobe_codec_type` of `audio` alone on a file's `attachment`) keeps sound and picture apart: only the playlist is a source. |
+| `icon`, thumbnails by size | The widest is the attachment's `preview_url`, the player's poster |
+| `duration` (`PT113S`) | The attachment's `duration` in seconds |
+| `url` of `text/html` | `posts.url`, the watch page. It is not repeated in the content. |
+| `isLiveBroadcast: true`, or no file as above | No player: the widest `icon` as an image, and the watch page as a link after the body |
+
+The post plays in Harmony's player from those files, in a `<video>` element whose `<source>` list is `sources`. PeerTube's embed page (`embedUrl`) is not framed: a `Video` can name any host, and a frame would run that host's script inside the apps. A browser without HLS plays the MP4 file. Firefox reads a fragmented file without a duration; the player takes the stored `duration`.
+
+Timelines, threads, profiles and chat messages draw the stored post with one component, so the video plays the same in each. A link to a video in a chat message is previewed as a fediverse post (`provider: "fediverse-post"`, `fediverse.platform` the NodeInfo software name of the link's origin), and the message shows the stored post with its actions. A link preview reads any post object through the same conversion as the inbox.
+
+What a local account's actions send to the video's instance, and what PeerTube does with them:
+
+| Action | Sent | PeerTube |
+|---|---|---|
+| Reply | `Create` of a `Note` with `inReplyTo` the `Video` id, to the account's shared inbox, for a public or unlisted reply (see [Activities sent](#activities-sent)) | Fetches the `Note` from its `id` and stores it as a comment: `to` or `cc` must hold Public, `attributedTo` must be one actor on the `Note`'s host, `published`, `content` and `url` must be present. It answers with `ApproveReply`, which this instance ignores. |
+| Favourite | `Like` of the `Video` id, to the account's inbox; removal is the `Undo` of that `Like` | Counts a like per account. An emoji reaction sends nothing more: PeerTube has no reactions and refuses `EmojiReact`, and the favourite a reaction implies is the `Like`. |
+| Boost | `Announce` of the `Video` id, to the account's shared inbox | Validates it and records a share only when the announcer is a `Group` or an `Application`; a `Person`'s is dropped. |
+| Quote | `Create` of a `Note` with `quote` the `Video` id, and a `QuoteRequest` | Neither is a comment or a known type; both are refused. The quote stands on this instance. |
 
 ### Note (post)
 
@@ -978,7 +1007,7 @@ Harmony also writes and reads terms from other software: Mastodon's `Emoji`, `bl
 | FEP | Use |
 |---|---|
 | [FEP-044f](https://codeberg.org/fediverse/fep/src/branch/main/fep/044f/fep-044f.md) | Quote posts and quote approvals, sent and received: `quote`, `quoteAuthorization`, `QuoteRequest`, `QuoteAuthorization`, `interactionPolicy.canQuote` |
-| [FEP-c0e0](https://codeberg.org/fediverse/fep/src/branch/main/fep/c0e0/fep-c0e0.md) | Emoji reactions as `EmojiReact`, sent to software outside the Mastodon and Misskey families and received from any |
+| [FEP-c0e0](https://codeberg.org/fediverse/fep/src/branch/main/fep/c0e0/fep-c0e0.md) | Emoji reactions as `EmojiReact`, sent to software outside the Mastodon and Misskey families and other than PeerTube, and received from any |
 | [FEP-1b12](https://codeberg.org/fediverse/fep/src/branch/main/fep/1b12/fep-1b12.md) | Group federation: chat servers relay their members' channel activities ([Group relay](#group-relay)); communities of other software are followed and their relays received ([Community relays](#community-relays)) |
 | [FEP-7888](https://codeberg.org/fediverse/fep/src/branch/main/fep/7888/fep-7888.md) | `context` on local posts, served as the thread's `OrderedCollection`; a remote root's `context` kept and carried by local replies |
 | [FEP-2c59](https://codeberg.org/fediverse/fep/src/branch/main/fep/2c59/fep-2c59.md) | Received only: a remote actor's `webfinger` property starts the check that confirms its canonical handle. Harmony's own actors do not publish it. |

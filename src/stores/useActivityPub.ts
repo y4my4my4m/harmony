@@ -2277,6 +2277,7 @@ export const useActivityPubStore = defineStore('activitypub', {
          sensitive: false,
          language: 'en',
          replyTo: undefined,
+         replyToPost: undefined,
          mediaAttachments: [],
          quotePost: undefined,
          quoteAuthor: undefined

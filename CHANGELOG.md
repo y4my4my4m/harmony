@@ -62,6 +62,14 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   profile cards, as on Discord; away and do not disturb keep their dot. A narrow window or a touch
   screen on a computer does not count as a phone. **Settings → Privacy → Show when I'm on my
   phone** turns it off for you.
+- **PeerTube videos play in chat.** A link to a PeerTube video (`/w/…` or `/videos/watch/…`) in a
+  channel or direct message shows the video as a post: it plays in the message in Harmony's own
+  player, from the video's files, and you reply to it, favourite it, boost it and quote it as
+  yourself. A reply arrives under the video as a comment and a favourite as a like. A boost shows the
+  video to your followers; PeerTube counts shares from channels only. PeerTube has no emoji
+  reactions, so a reaction there counts as the like. Videos of PeerTube accounts you follow play on
+  the timeline the same way. A live stream shows its thumbnail and a link. See
+  [Fediverse posts and PeerTube videos](https://docs.mony.lol/use/messages#fediverse-posts-and-peertube-videos).
 
 ### Changed
 
@@ -86,6 +94,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- **Quote from a post in chat.** A fediverse post shown under a link in a message offered **Quote**
+  in its boost menu, and choosing it opened nothing: the composer existed only in the social views.
+  It opens over the chat now, the same window as on the timeline, with the same quote approvals.
+- **PeerTube videos reached by a link, a boost or a search.** PeerTube names a video's account and
+  its channel as authors, and a video read that way was refused; only videos pushed by an account
+  you follow arrived. A video is stored under its account, and PeerTube accounts and channels show
+  their avatar.
 - **Messages from a third instance reach every member instance.** A message posted in a server by
   someone whose instance does not host it named its channel under that instance's own address, and
   the other member instances refused the host's relay of it. A channel message now names its server

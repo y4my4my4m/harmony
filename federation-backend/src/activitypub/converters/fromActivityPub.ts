@@ -116,13 +116,98 @@ function largestIcon(object: any): any | null {
   return icons.reduce((best: any, icon: any) => (Number(icon.width) || 0) > (Number(best.width) || 0) ? icon : best);
 }
 
+/** Tallest file an inline player is given, in pixels. */
+const INLINE_VIDEO_MAX_HEIGHT = 720;
+
+/** Media types of an HLS playlist: PeerTube's, and the registered one. */
+const HLS_MEDIA_TYPES = new Set(['application/x-mpegurl', 'application/vnd.apple.mpegurl']);
+
+/** A file a <video> element plays. */
+export interface VideoSource {
+  url: string;
+  mediaType: string;
+  width?: number;
+  height?: number;
+}
+
+function linkMediaType(link: any): string {
+  return typeof link?.mediaType === 'string' ? link.mediaType.toLowerCase() : '';
+}
+
+/** A Link as a source; null without an http(s) `href`. */
+function linkSource(link: any): VideoSource | null {
+  const url = typeof link?.href === 'string' && /^https?:\/\//i.test(link.href) ? link.href : null;
+  if (!url || typeof link.mediaType !== 'string') return null;
+  const width = positiveNumber(link.width);
+  const height = positiveNumber(link.height);
+  return { url, mediaType: link.mediaType, ...(width ? { width } : {}), ...(height ? { height } : {}) };
+}
+
+/**
+ * Track kinds of a PeerTube file Link: the `ffprobe_codec_type` PropertyValues of its
+ * `attachment` (PeerTube 6.3+). Empty on older versions, whose files hold both tracks.
+ */
+function fileTrackKinds(link: any): string[] {
+  return attachmentList(link?.attachment)
+    .filter((item) => item.type === 'PropertyValue' && item.name === 'ffprobe_codec_type' && typeof item.value === 'string')
+    .map((item) => item.value);
+}
+
+/** The tallest file at or under INLINE_VIDEO_MAX_HEIGHT, else the shortest. */
+function inlineFile(files: VideoSource[]): VideoSource | null {
+  if (files.length === 0) return null;
+  const byHeight = [...files].sort((a, b) => (a.height ?? 0) - (b.height ?? 0));
+  const fitting = byHeight.filter((file) => (file.height ?? 0) <= INLINE_VIDEO_MAX_HEIGHT);
+  return fitting.length > 0 ? fitting[fitting.length - 1] : byHeight[0];
+}
+
+/**
+ * Files of a Video object (PeerTube) a <video> element plays, in the order it tries them:
+ * one MP4 file, then the HLS playlist. `url` lists Links: `video/mp4` or `video/webm` web
+ * videos, and an `application/x-mpegURL` playlist whose `tag` lists its fragmented MP4 files.
+ * A web video is preferred to a fragmented file. A playlist with an audio-only file keeps
+ * sound and picture apart; none of its files is listed, only the playlist. A live broadcast
+ * has no source.
+ */
+export function videoObjectSources(object: any): VideoSource[] {
+  if (!object || object.isLiveBroadcast === true) return [];
+  const links = attachmentList(object.url);
+  const isFile = (link: any) => /^video\/(mp4|webm)$/.test(linkMediaType(link));
+  const sourcesOf = (items: any[]) => items.map(linkSource).filter((source): source is VideoSource => source !== null);
+
+  const playlistLink = links.find((link) => HLS_MEDIA_TYPES.has(linkMediaType(link)));
+  const playlist = playlistLink ? linkSource(playlistLink) : null;
+  const webVideo = inlineFile(sourcesOf(links.filter(isFile)));
+  if (webVideo) return playlist ? [webVideo, playlist] : [webVideo];
+
+  const fragments = attachmentList(playlistLink?.tag).filter(isFile);
+  const split = fragments.some((link) => {
+    const kinds = fileTrackKinds(link);
+    return kinds.length > 0 && !kinds.includes('video');
+  });
+  const fragment = split ? null : inlineFile(sourcesOf(fragments));
+  return [fragment, playlist].filter((source): source is VideoSource => source !== null);
+}
+
+/** Seconds of an ISO 8601 duration of hours, minutes and seconds (PeerTube: `PT113S`); null otherwise. */
+export function durationSeconds(value: unknown): number | null {
+  if (typeof value !== 'string') return null;
+  const match = /^PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+(?:\.\d+)?)S)?$/.exec(value);
+  if (!match || (match[1] === undefined && match[2] === undefined && match[3] === undefined)) return null;
+  const seconds = Number(match[1] ?? 0) * 3600 + Number(match[2] ?? 0) * 60 + Number(match[3] ?? 0);
+  return seconds > 0 ? seconds : null;
+}
+
 /**
  * An object as the Note a post is built from. `content` falls back to `contentMap`. An
  * Article, Page or Video leads with its `name` as a paragraph; a Page's Link attachments
- * (a Lemmy link post) and a Video's page follow the body, and a Video's largest `icon` is
- * its image attachment, with the title as alt text. On those types `summary` is an excerpt,
- * kept as the content warning only with `sensitive: true`. `type` is kept. Objects of other
- * types are returned as given.
+ * (a Lemmy link post) follow the body. A Video's files (videoObjectSources) are one Video
+ * attachment: `url` lists them as Links, `icon` is the object's largest `icon`, `duration`
+ * seconds; it has no `name`, the title being the post's first line. A Video without a file a
+ * <video> plays has its page after the body and its largest `icon` as an image attachment,
+ * the title its alt text. On those types `summary` is an
+ * excerpt, kept as the content warning only with `sensitive: true`. `type` is kept. Objects
+ * of other types are returned as given.
  */
 export function asNoteObject(object: any): any {
   if (!object || typeof object !== 'object' || !isPostObjectType(object.type)) return object;
@@ -142,7 +227,8 @@ export function asNoteObject(object: any): any {
       if (item.type === 'Link' && typeof item.href === 'string' && /^https?:\/\//i.test(item.href)) links.add(item.href);
     }
   }
-  if (object.type === 'Video') {
+  const sources = object.type === 'Video' ? videoObjectSources(object) : [];
+  if (object.type === 'Video' && sources.length === 0) {
     const page = noteUrl(object);
     if (page) links.add(page);
   }
@@ -150,15 +236,27 @@ export function asNoteObject(object: any): any {
 
   const attachment = attachmentList(object.attachment).filter((item) => item.type !== 'Link');
   const thumbnail = object.type === 'Video' ? largestIcon(object) : null;
-  if (thumbnail) {
+  const title = typeof object.name === 'string' ? object.name.trim() : undefined;
+  const image = thumbnail ? {
+    type: 'Image',
+    mediaType: typeof thumbnail.mediaType === 'string' ? thumbnail.mediaType : 'image/jpeg',
+    url: attachmentUrl(thumbnail),
+    width: thumbnail.width,
+    height: thumbnail.height,
+  } : null;
+  if (sources.length > 0) {
+    const duration = durationSeconds(object.duration);
     attachment.push({
-      type: 'Image',
-      mediaType: typeof thumbnail.mediaType === 'string' ? thumbnail.mediaType : 'image/jpeg',
-      url: attachmentUrl(thumbnail),
-      name: typeof object.name === 'string' ? object.name.trim() : undefined,
-      width: thumbnail.width,
-      height: thumbnail.height,
+      type: 'Video',
+      mediaType: sources[0].mediaType,
+      url: sources.map((source) => ({ type: 'Link', href: source.url, mediaType: source.mediaType })),
+      width: sources[0].width ?? thumbnail?.width,
+      height: sources[0].height ?? thumbnail?.height,
+      ...(duration ? { duration } : {}),
+      ...(image ? { icon: image } : {}),
     });
+  } else if (image) {
+    attachment.push({ ...image, name: title });
   }
 
   const note = { ...object, content: blocks.join(''), attachment };
@@ -514,7 +612,7 @@ function attachmentList(value: unknown): any[] {
 }
 
 /** http(s) URL of an attachment: `url` as a string, a Link (`href`) or an array of either. */
-function attachmentUrl(attachment: any): string | null {
+export function attachmentUrl(attachment: any): string | null {
   const candidates = Array.isArray(attachment?.url) ? attachment.url : [attachment?.url];
   for (const candidate of candidates) {
     const url = typeof candidate === 'string' ? candidate : candidate?.href;
@@ -525,7 +623,7 @@ function attachmentUrl(attachment: any): string | null {
 
 function mediaFileType(mediaType: string, url: string): 'image' | 'video' | 'audio' | 'file' {
   if (mediaType.startsWith('image/')) return 'image';
-  if (mediaType.startsWith('video/')) return 'video';
+  if (mediaType.startsWith('video/') || HLS_MEDIA_TYPES.has(mediaType.toLowerCase())) return 'video';
   if (mediaType.startsWith('audio/')) return 'audio';
   const ext = url.split('?')[0].split('.').pop()?.toLowerCase() || '';
   if (['jpg', 'jpeg', 'png', 'gif', 'webp', 'avif', 'svg', 'bmp'].includes(ext)) return 'image';
@@ -568,12 +666,19 @@ function positiveNumber(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null;
 }
 
+/** Most sources kept on one row. */
+const MAX_ROW_SOURCES = 4;
+
 /**
  * `posts.media_attachments` rows of an object's attachments, in the composer row shape
  * `{ type, mediaType, url, description, width, height, blurhash, focalPoint }`. The AP
  * `name` of an attachment is its alt text and is stored as `description`; `name` on a
  * composer row is the upload's file name. The same attachments are the file parts of
  * noteToContent.
+ *
+ * `preview_url` is the attachment's `icon` (Mastodon's thumbnail of a video or audio file).
+ * An attachment whose `url` lists several video or HLS Links has them as `sources`
+ * `{ url, mediaType }`, in order; `url` is the first. `duration` is seconds.
  */
 export function extractMediaAttachments(attachments: unknown): any[] {
   const rows: any[] = [];
@@ -581,6 +686,14 @@ export function extractMediaAttachments(attachments: unknown): any[] {
     const url = attachmentUrl(attachment);
     if (!url) continue;
     const alt = typeof attachment.name === 'string' ? attachment.name.trim() : '';
+    const preview = attachmentUrl(largestIcon(attachment));
+    const sources = attachmentList(attachment.url)
+      .filter((link) => linkMediaType(link).startsWith('video/') || HLS_MEDIA_TYPES.has(linkMediaType(link)))
+      .map(linkSource)
+      .filter((source): source is VideoSource => source !== null)
+      .slice(0, MAX_ROW_SOURCES)
+      .map((source) => ({ url: source.url, mediaType: source.mediaType }));
+    const duration = positiveNumber(attachment.duration);
     rows.push({
       type: typeof attachment.type === 'string' && attachment.type ? attachment.type : 'Document',
       mediaType: typeof attachment.mediaType === 'string' && attachment.mediaType
@@ -592,6 +705,9 @@ export function extractMediaAttachments(attachments: unknown): any[] {
       height: positiveNumber(attachment.height),
       blurhash: typeof attachment.blurhash === 'string' ? attachment.blurhash : null,
       focalPoint: parseFocalPoint(attachment.focalPoint),
+      ...(preview ? { preview_url: preview } : {}),
+      ...(sources.length > 1 ? { sources } : {}),
+      ...(duration ? { duration } : {}),
     });
   }
   return rows;
@@ -633,6 +749,25 @@ export function parseMovedTo(value: unknown): string | null {
 function collectionIri(value: unknown): string | undefined {
   const iri = typeof value === 'string' ? value : (value as { id?: unknown } | null)?.id;
   return typeof iri === 'string' && iri !== '' ? iri : undefined;
+}
+
+/** Narrowest avatar taken from a list of sizes, in pixels. */
+const AVATAR_MIN_WIDTH = 96;
+
+/**
+ * URL of an actor's `icon` or `image`: a string, an Image, or a list of Images by size
+ * (PeerTube: 120 and 1500 px). From a list, the narrowest at least `minWidth` wide, else the
+ * widest.
+ */
+export function actorImageUrl(value: unknown, minWidth: number): string | null {
+  if (typeof value === 'string') return value || null;
+  const images = (Array.isArray(value) ? value : [value])
+    .filter((image: any) => image && typeof image === 'object' && typeof image.url === 'string' && image.url);
+  if (images.length === 0) return null;
+  const width = (image: any) => Number(image.width) || 0;
+  const byWidth = [...images].sort((a: any, b: any) => width(a) - width(b));
+  const chosen = byWidth.find((image: any) => width(image) >= minWidth) ?? byWidth[byWidth.length - 1];
+  return chosen.url;
 }
 
 /**
@@ -699,17 +834,11 @@ export function actorToProfile(actor: any): {
     profile.bio = bio.trim().slice(0, 500);
   }
 
-  if (typeof actor.icon === 'string') {
-    profile.avatar = actor.icon;
-  } else if (actor.icon?.url) {
-    profile.avatar = actor.icon.url;
-  }
+  const avatar = actorImageUrl(actor.icon, AVATAR_MIN_WIDTH);
+  if (avatar) profile.avatar = avatar;
 
-  if (typeof actor.image === 'string') {
-    profile.banner = actor.image;
-  } else if (actor.image?.url) {
-    profile.banner = actor.image.url;
-  }
+  const banner = actorImageUrl(actor.image, Infinity);
+  if (banner) profile.banner = banner;
 
   // Harmony extension: profile color
   if (actor['harmony:profileColor']) {

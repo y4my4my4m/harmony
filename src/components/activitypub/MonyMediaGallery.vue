@@ -76,8 +76,10 @@
 
       <!-- Video / GIFV played in place (a single video) -->
       <template v-else-if="isVideoMedia(media)">
+        <!-- Several sources (a PeerTube video: an MP4 file, then its HLS playlist): the
+             element takes the first it plays. `src` would bypass the list. -->
         <video
-          :src="media.url"
+          :src="media.sources?.length ? undefined : media.url"
           :poster="media.preview_url"
           class="media-video"
           :style="coverStyle(media)"
@@ -87,14 +89,19 @@
           :autoplay="media.type === 'gifv'"
           :muted="media.type === 'gifv'"
           :aria-label="mediaName(media)"
+          data-testid="post-video"
           @error="handleVideoError"
         >
-          <source :src="media.url" :type="media.mime_type || 'video/mp4'">
+          <template v-if="media.sources?.length">
+            <source v-for="source in media.sources" :key="source.url" :src="source.url" :type="source.mediaType">
+          </template>
+          <source v-else :src="media.url" :type="media.mime_type || 'video/mp4'">
           {{ t('a11y.lightbox.videoUnsupported') }}
         </video>
         <VideoControls
           v-if="media.type !== 'gifv' && !nativeVideoControls"
           :label="mediaName(media)"
+          :stated-duration="media.duration"
           expandable
           @expand="openMedia(index, $event)"
         />

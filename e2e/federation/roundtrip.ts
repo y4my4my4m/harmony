@@ -45,6 +45,8 @@
 //     against that member's published key.
 // Remote follow, votes on remote polls, follows of Lemmy communities (FEP-1b12) and thread
 // contexts (FEP-7888) run against a community host of their own (cases/remoteInteractions.ts).
+// A PeerTube video link in a chat message becomes a playable post card, and a reply, favourite
+// and boost of it pass PeerTube's own inbox checks at a stand-in instance (cases/peertube.ts).
 // A Mastodon quote of a local post, its QuoteRequest and Create in either order, is accepted,
 // stored as a quote and notifies the quoted author once (cases/notif.ts).
 // Reply chains fetched from a second instance, and parents fetched after their replies, are
@@ -144,6 +146,7 @@ import { caseApConformance } from './cases/apConformance.ts'
 import { caseInstanceName } from './cases/instanceName.ts'
 import { caseApInbound } from './cases/apInbound.ts'
 import { caseRemoteInteractions } from './cases/remoteInteractions.ts'
+import { casePeerTube } from './cases/peertube.ts'
 import { caseAccountMoveImport } from './cases/accountMoveImport.ts'
 import { caseMemberRemoval } from './cases/memberRemoval.ts'
 import { caseSystemEvents } from './cases/systemEvents.ts'
@@ -3024,6 +3027,15 @@ async function main() {
       db, peer, localUrl, instanceDomain: INSTANCE_DOMAIN, backendRoot: BACKEND_ROOT, env, post, get, signedHeaders,
       verifySignature: backend.verifySignature, assert, eq, fail,
       ids: { alice: ALICE, aliceAuth: ALICE_AUTH, bob: BOB, bobAuth: BOB_AUTH, remote: REMOTE },
+      asUser: (auth) => createClient(env.HMFED_SUPABASE_URL, env.HMFED_SUPABASE_ANON_KEY, {
+        auth: { autoRefreshToken: false, persistSession: false },
+        global: { headers: { Authorization: `Bearer ${userToken(auth, env.HMFED_JWT_SECRET)}` } },
+      }),
+    })
+    await casePeerTube({
+      db, peer, localUrl, instanceDomain: INSTANCE_DOMAIN, backendRoot: BACKEND_ROOT, get, post, signedHeaders,
+      verifySignature: backend.verifySignature, assert, eq, fail,
+      ids: { alice: ALICE, aliceAuth: ALICE_AUTH, channel: PUB_GENERAL },
       asUser: (auth) => createClient(env.HMFED_SUPABASE_URL, env.HMFED_SUPABASE_ANON_KEY, {
         auth: { autoRefreshToken: false, persistSession: false },
         global: { headers: { Authorization: `Bearer ${userToken(auth, env.HMFED_JWT_SECRET)}` } },
