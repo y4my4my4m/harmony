@@ -15,6 +15,7 @@ import { logger } from '../utils/logger.js';
 import { convertContentToHTML, extractActivityPubTags, extractAttachments } from '../utils/contentUtils.js';
 import { stickerNoteExtension } from '../utils/stickers.js';
 import { fileAttachmentsToAp } from '../utils/privateMedia.js';
+import { contentWithDriveFiles, withDriveLinkFiles } from '../activitypub/driveLinkFiles.js';
 import { isAuthServiceLink, linkPreviewService } from '../services/LinkPreviewService.js';
 import { ActivityProcessor } from '../activitypub/ActivityProcessor.js';
 import { getFullServerBannerUrl, getFullServerIconUrl } from '../utils/urlUtils.js';
@@ -1296,6 +1297,11 @@ export async function handleNewDM(message: any): Promise<void> {
       .update({ metadata: updatedMetadata })
       .eq('id', message.id);
 
+    // Public Drive files its links name (federation_drive_link_files answers a conversation
+    // those alone).
+    await withDriveLinkFiles(supabase, [message]);
+    const sentContent = contentWithDriveFiles(message.content, message.drive_link_files);
+
     for (const profile of remoteUsers) {
       // A DM addresses one actor, so the personal inbox comes first; sharedInbox is
       // the fallback and is read off the actor document, which is where ActivityPub
@@ -1307,7 +1313,7 @@ export async function handleNewDM(message: any): Promise<void> {
       // Attachment URLs name the recipient's instance.
       const recipientNote = {
         ...note,
-        attachment: [...attachments, ...fileAttachmentsToAp(message.content, String(profile.domain).toLowerCase())],
+        attachment: [...attachments, ...fileAttachmentsToAp(sentContent, String(profile.domain).toLowerCase())],
       };
       const recipientActivity = {
         ...activity,

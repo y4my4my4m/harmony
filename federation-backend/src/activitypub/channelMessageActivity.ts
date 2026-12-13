@@ -19,6 +19,7 @@ import { HARMONY_NS } from './harmonyContext.js';
 import { HARMONY_AUTHOR, wireGroupAuthor, type GroupAuthor } from './groupAuthor.js';
 import { contentWithCardActors } from '../utils/cardUsers.js';
 import { groupIdOf, hostServerId, type GroupRow } from './groupId.js';
+import { contentWithDriveFiles } from './driveLinkFiles.js';
 
 /**
  * The Note id of a stored message: the id another instance sent it under (metadata.ap_id), else
@@ -54,6 +55,8 @@ export async function withParentObjectIds(supabase: any, rows: any[]): Promise<v
  * `message.card_actors` maps them (utils/cardUsers.ts withCardActors); unloaded, they are left out. `message.poll`, when the caller loaded
  * it (messagePolls.ts withMessagePolls), goes out as `harmony:poll`; the poll part stays out of
  * harmony:rawContent, whose text part spells the poll out for Harmony before 1.9.3.
+ * `message.drive_link_files`, when the caller loaded them (driveLinkFiles.ts withDriveLinkFiles),
+ * go out as file parts and attachments.
  */
 export function channelMessageActivity(
   message: any,
@@ -84,15 +87,17 @@ export function channelMessageActivity(
 
   const contentHtml = convertContentToHTML(message.content);
   const tags = extractActivityPubTags(message.content);
+  // The files of its Drive links (message.drive_link_files, driveLinkFiles.ts withDriveLinkFiles).
+  const content = contentWithDriveFiles(message.content, message.drive_link_files);
   const attachments = [
-    ...extractAttachments(message.content),
-    ...fileAttachmentsToAp(message.content, audience),
+    ...extractAttachments(content),
+    ...fileAttachmentsToAp(content, audience),
   ];
 
   // Emoji URLs become absolute; attachments carry the audience's capability URLs; card accounts
   // are actor URLs (message.card_actors, utils/cardUsers.ts withCardActors).
-  const federatedContent = Array.isArray(message.content)
-    ? federateContentParts(withoutPollParts(contentWithCardActors(message.content, message.card_actors)), audience).map((item: any) => {
+  const federatedContent = Array.isArray(content)
+    ? federateContentParts(withoutPollParts(contentWithCardActors(content, message.card_actors)), audience).map((item: any) => {
         if (item.type === 'emoji' && item.emoji?.url) {
           let emojiUrl = item.emoji.url;
           if (!emojiUrl.startsWith('http://') && !emojiUrl.startsWith('https://')) {
@@ -109,7 +114,7 @@ export function channelMessageActivity(
         }
         return item;
       })
-    : message.content;
+    : content;
 
   let inReplyTo: string | undefined;
   if (message.reply_to) {

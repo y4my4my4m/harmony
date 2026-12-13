@@ -512,7 +512,7 @@ drive_hash_blocked	definer	boolean	authenticated+service_role	client	rpc in src/
 drive_hash_pending	definer	TABLE(id uuid, bucket text, path text, size_bytes bigint)	service_role	client	rpc in federation-backend/src/queue/handlers/driveHandler.ts
 drive_keep_files	definer	integer	authenticated+service_role	client	named in src/services/drive/driveService.ts
 drive_link_create	definer	jsonb	authenticated+service_role	http authenticated	nothing references it
-drive_link_public_file	definer	SETOF drive_files	service_role	client	called by drive_file_card, drive_link_resolve, drive_link_target
+drive_link_public_file	definer	SETOF drive_files	service_role	client	called by drive_file_card, drive_link_resolve, drive_link_target, +2
 drive_link_reset	definer	jsonb	authenticated+service_role	client	rpc in src/services/drive/driveService.ts
 drive_link_resolve	definer	jsonb	anon+authenticated+service_role	client	rpc in federation-backend/src/services/driveLinkPage.ts, src/services/drive/driveService.ts
 drive_link_set	definer	jsonb	authenticated+service_role	client	rpc in src/services/drive/driveService.ts
@@ -596,6 +596,7 @@ federate_server_encryption	definer	trigger	service_role	trigger	trigger public.s
 federation_category_recipients	definer	TABLE(instance text, member_ap_ids text[], member_count integer, shared_inbox text)	service_role	client	rpc in federation-backend/src/utils/federationUtils.ts
 federation_channel_recipients	definer	TABLE(instance text, member_ap_ids text[], member_count integer, shared_inbox text)	service_role	client	rpc in federation-backend/src/utils/federationUtils.ts
 federation_conversation_access	definer	boolean	service_role	client	named in federation-backend/src/__tests__/messageObjectAccess.test.ts, federation-backend/src/activitypub/postAccess.ts
+federation_drive_link_files	definer	TABLE(link_token text, file_id uuid, path text, name text, mime_type text, size_bytes bigint)	service_role	client	rpc in federation-backend/src/activitypub/driveLinkFiles.ts
 federation_group_access	definer	TABLE(is_public boolean, member_id uuid, everyone_channel_ids uuid[], member_channel_ids uuid[])	service_role	client	rpc in federation-backend/src/activitypub/groupAccess.ts
 federation_history_cutoffs	definer	jsonb	service_role	client	rpc in federation-backend/src/activitypub/groupAccess.ts
 federation_media_access	definer	boolean	service_role	client	rpc in federation-backend/src/routes/media.ts

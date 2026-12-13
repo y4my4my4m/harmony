@@ -70,6 +70,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   reactions, so a reaction there counts as the like. Videos of PeerTube accounts you follow play on
   the timeline the same way. A live stream shows its thumbnail and a link. See
   [Fediverse posts and PeerTube videos](https://docs.mony.lol/use/messages#fediverse-posts-and-peertube-videos).
+- **Drive links reach members on other instances.** A link to a Drive file posted in a channel
+  shows members on other Harmony instances the file itself, as it shows members here, while the file
+  is shared with the channel or its server or open to anyone with the link. Removing the share stops
+  it loading there too. A file shared with nobody still reaches them as its link. In a direct message
+  with someone on another instance, a file open to anyone with the link arrives as a file. See
+  [Drive](https://docs.mony.lol/use/drive).
 
 ### Changed
 

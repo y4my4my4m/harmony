@@ -680,6 +680,8 @@ https://<domain>/api/federation/media/<path>?to=<receiving domain>&sig=<HMAC>
 
 A link answers while that instance still receives the channel, with a redirect to a short-lived storage URL. Fetching it needs no signature.
 
+A link to a Drive file of the sending instance (`https://<domain>/d/<token>`, or `https://<domain>/drive/file/<uuid>` from 1.8.11) carries the file under such a capability link while the file is open to anyone with its link or shared with the channel or the channel's server: a `file` part in `harmony:rawContent`, in place of a link that is the whole message and after the content otherwise, and an `attachment`. The capability link answers while that still holds and the receiving instance receives the channel, or, for a server share, has a member in the server; a public file's answers for any instance. A direct message `Note` carries public files only, as attachments. `content` keeps the link.
+
 ### System notice Note
 
 A join, leave, kick, ban, thread, or channel encryption notice has no author. The Group attributes it to itself and names the people in `harmony:system` by actor id:

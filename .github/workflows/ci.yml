@@ -324,7 +324,7 @@ jobs:
       - run: npm run e2e:seed
       - run: bash e2e/pair/pair.sh up
 
-      - run: npx playwright test --project=journeys e2e/specs/play-together-federated.spec.ts e2e/specs/forum-federated.spec.ts
+      - run: npx playwright test --project=journeys e2e/specs/play-together-federated.spec.ts e2e/specs/forum-federated.spec.ts e2e/specs/drive-federated.spec.ts
         env:
           CI: true
 

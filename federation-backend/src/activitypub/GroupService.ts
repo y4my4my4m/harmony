@@ -40,6 +40,7 @@ import { categoryFlagProperties, channelFlagProperties } from './channelFlags.js
 import { forumProperties } from './forumFederation.js';
 import { groupDiscoverability, instanceFederationOpen } from './serverDirectory.js';
 import { channelMessageActivity, messageObjectId, withParentObjectIds } from './channelMessageActivity.js';
+import { withDriveLinkFiles } from './driveLinkFiles.js';
 import { withCardActors } from '../utils/cardUsers.js';
 import { withMessagePolls } from './messagePolls.js';
 import { groupAuthorOf } from './groupAuthor.js';
@@ -673,6 +674,7 @@ async function channelNotes(
 ): Promise<any[]> {
   const hostDomain = config.INSTANCE_DOMAIN;
   await withParentObjectIds(supabase, rows.filter((m: any) => !m.is_system));
+  await withDriveLinkFiles(supabase, rows.filter((m: any) => !m.is_system));
   await withCardActors(supabase, rows.filter((m: any) => !m.is_system));
   await withMessagePolls(supabase, rows);
   const people = await loadSystemPeople(supabase, rows.filter((m: any) => m.is_system));
@@ -1054,6 +1056,7 @@ router.get(
     }
 
     await withParentObjectIds(supabase, messages.filter((m: any) => !m.is_system));
+    await withDriveLinkFiles(supabase, messages.filter((m: any) => !m.is_system));
     await withCardActors(supabase, messages.filter((m: any) => !m.is_system));
     await withMessagePolls(supabase, messages);
     const server = await serverNameRow(supabase, serverId);

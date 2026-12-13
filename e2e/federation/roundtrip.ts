@@ -152,6 +152,7 @@ import { caseAccountMoveImport } from './cases/accountMoveImport.ts'
 import { caseMemberRemoval } from './cases/memberRemoval.ts'
 import { caseSystemEvents } from './cases/systemEvents.ts'
 import { caseGroupAuthored } from './cases/groupAuthored.ts'
+import { caseDriveLinks } from './cases/driveLinks.ts'
 import { caseFederationSwitches } from './cases/federationSwitches.ts'
 import { caseCopyAuthority } from './cases/copyAuthority.ts'
 import { caseServerReports } from './cases/serverReports.ts'
@@ -3073,6 +3074,14 @@ async function main() {
       },
     })
     await caseGroupAuthored({
+      db, peer, localUrl, instanceDomain: INSTANCE_DOMAIN, backendRoot: BACKEND_ROOT, post, get, signedHeaders, signedGetHeaders,
+      bearer: (auth) => userToken(auth, env.HMFED_JWT_SECRET), assert, eq,
+      ids: {
+        alice: ALICE, bob: BOB, bobAuth: BOB_AUTH, carol: CAROL, remote: REMOTE,
+        hostedServer: PRIV_SERVER, hostedChannel: PRIV_GENERAL, remoteRef: REMOTE_REF, remoteChannel: REMOTE_CHANNEL,
+      },
+    })
+    await caseDriveLinks({
       db, peer, localUrl, instanceDomain: INSTANCE_DOMAIN, backendRoot: BACKEND_ROOT, post, get, signedHeaders, signedGetHeaders,
       bearer: (auth) => userToken(auth, env.HMFED_JWT_SECRET), assert, eq,
       ids: {
