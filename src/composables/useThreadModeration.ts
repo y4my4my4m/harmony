@@ -17,7 +17,8 @@ interface ModeratedThread {
  * What the viewer may do to a thread, as the threads policies and guard_thread_client_write
  * decide (Discord's rules): MANAGE_THREADS in the thread's channel does everything; the author
  * renames, closes and reopens it while it is unlocked, and deletes it; locking and pinning are
- * MANAGE_THREADS only. On a server hosted elsewhere MANAGE_THREADS is the host's.
+ * MANAGE_THREADS only. On a server hosted elsewhere MANAGE_THREADS is the host's. On an instance
+ * before 1.9.10 canManageThreads is MANAGE_CHANNELS, as that instance's threads policies read.
  */
 export function useThreadModeration(thread: MaybeRefOrGetter<ModeratedThread | null | undefined>) {
   const profileStore = useProfileStore()

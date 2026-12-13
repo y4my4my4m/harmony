@@ -35,6 +35,8 @@ export const FORUM_CHANNEL_TYPE = 15;
 export const HARMONY_FORUM = 'harmony:forum';
 export const HARMONY_APPLIED_TAGS = 'harmony:appliedTags';
 export const HARMONY_PINNED = 'harmony:pinned';
+/** A closed ChatThread: the idle sweep closed it (threads.auto_archived), not a person. */
+export const HARMONY_AUTO_ARCHIVED = 'harmony:autoArchived';
 
 /** save_forum_tags: at most 20 tags in a forum. */
 export const MAX_FORUM_TAGS = 20;

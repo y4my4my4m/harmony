@@ -1110,7 +1110,10 @@ watch(() => props.replyToPost, (replyPost) => {
   display: flex;
   align-items: center;
   justify-content: center;
-  z-index: 1000;
+  /* The modal layer: among modals the one mounted last is in front, so the composer covers a
+     modal it was opened from and a modal opened from it covers the composer. Its pickers and
+     menus sit above this layer. */
+  z-index: var(--z-modal-backdrop);
   padding: 1rem;
 }
 

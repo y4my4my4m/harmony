@@ -1,18 +1,32 @@
 -- Discord bridge forum pairs: change feeds the bot gateway polls, and the bridge's writes.
 --
--- threads.state_changed_at: when the thread's name, archive state, lock, pin or tags last changed
---   (THREAD_UPDATE). updated_at moves with every message of the thread
+-- threads.state_changed_at: when the thread's name, archive state, lock, pin or tags last changed,
+--   or the cause of its close (threads.auto_archived) (THREAD_UPDATE). updated_at moves with every message of the thread
 --   (update_threads_updated_at), so it cannot tell these apart. Only the trigger writes it: an
 --   inserted row starts NULL and a supplied value is replaced. clock_timestamp(), not now(): a long
 --   transaction's change is stamped near its commit. A history import's writes are not stamped.
 -- forum_settings.updated_at moves with every change to the forum's settings or tags (FORUM_UPDATE),
 --   whoever writes them: settings RPCs, federation, the bridge.
+-- thread_state_changes, forum_setting_changes: those two feeds a page at a time, rows after
+--   (stamp, id) in that order, with the database clock; as channel_message_changes (20261009000001).
 -- bot_update_thread: a Discord bridge bot changes a thread its bridge paired (discord_bridge_threads):
 --   name, archived, locked, auto_archive_duration, and in a forum pinned and applied_tags. Pinning
 --   unpins the forum's other post. A bridged thread keeps moderated tags, as bot_create_thread;
---   require_tag is not applied.
+--   require_tag is not applied. A name is its Discord author's text: it is stored as 'Thread' where
+--   bridge_privacy_hides hides the words of the thread's starter (the notice's discord_user, or the
+--   patch's) or of the author of the message it is on, written now; a thread opened or erased as
+--   'Thread' names no starter and keeps that title unless the patch names one.
 -- bot_create_thread: p_auto_archive_duration (60, 1440, 4320 or 10080 minutes; 1440 without it). A
 --   bridged thread idles out on Harmony when its Discord thread does.
+-- bot_post_starts: forum posts a bot opened whose first message has not arrived. bot_create_thread
+--   adds the row with what reopens the post (args: its stored title, tags, Discord pair and named
+--   starter; no starter and 'Thread' where the title was withheld).
+--   bot_discard_post_start removes such a post of the bot, with its notice, while it holds no
+--   message, and keeps the row (discarded_at). bot_reopen_post_start opens a discarded post again
+--   under its id, or answers the post its Discord thread is paired with now. bot_sweep_post_starts
+--   discards the posts opened more than p_grace_seconds ago, drops the rows of posts that hold a
+--   message or are gone, drops discarded rows after 30 days, and clears the title and starter of a
+--   row whose starter bridge_privacy_hides hides.
 -- bot_save_forum_tag, bot_delete_forum_tag: a Discord bridge bot whose bridge pairs the forum
 --   (discord_bridge_channels) creates, changes or deletes one of its tags, then forum_changed.
 -- bot_update_forum_settings: the same bridge sets the forum's require_tag, default sort and layout,
@@ -65,7 +79,8 @@ BEGIN
        OR NEW.archived IS DISTINCT FROM OLD.archived
        OR NEW.locked IS DISTINCT FROM OLD.locked
        OR NEW.pinned IS DISTINCT FROM OLD.pinned
-       OR NEW.applied_tags IS DISTINCT FROM OLD.applied_tags THEN
+       OR NEW.applied_tags IS DISTINCT FROM OLD.applied_tags
+       OR NEW.auto_archived IS DISTINCT FROM OLD.auto_archived THEN
         NEW.state_changed_at := clock_timestamp();
     ELSE
         NEW.state_changed_at := OLD.state_changed_at;
@@ -122,6 +137,65 @@ CREATE TRIGGER z_forum_tags_touch_forum
     AFTER INSERT OR UPDATE OR DELETE ON public.forum_tags
     FOR EACH ROW EXECUTE FUNCTION public.forum_tags_touch_forum();
 
+CREATE INDEX IF NOT EXISTS idx_forum_settings_updated
+    ON public.forum_settings(updated_at, channel_id);
+
+-- Each element of 'rows' is to_jsonb of a threads row. A NULL position returns no rows.
+CREATE OR REPLACE FUNCTION public.thread_state_changes(
+    p_after_at timestamptz,
+    p_after_id uuid,
+    p_limit integer DEFAULT 200)
+RETURNS jsonb
+LANGUAGE sql
+STABLE
+SET search_path = public, pg_temp
+AS $$
+    SELECT jsonb_build_object(
+        'now', now(),
+        'rows', COALESCE((
+            SELECT jsonb_agg(to_jsonb(t) ORDER BY t.state_changed_at, t.id)
+              FROM (SELECT *
+                      FROM public.threads
+                     WHERE state_changed_at IS NOT NULL
+                       AND (state_changed_at, id) > (p_after_at, p_after_id)
+                     ORDER BY state_changed_at, id
+                     LIMIT LEAST(GREATEST(COALESCE(p_limit, 200), 1), 1000)) t
+        ), '[]'::jsonb));
+$$;
+
+COMMENT ON FUNCTION public.thread_state_changes(timestamptz, uuid, integer) IS
+    'Threads whose state_changed_at is after a (stamp, id) position, in that order, with the database clock (bot gateway, service role).';
+REVOKE ALL ON FUNCTION public.thread_state_changes(timestamptz, uuid, integer) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.thread_state_changes(timestamptz, uuid, integer) TO service_role;
+
+-- Each element of 'rows' is {channel_id, updated_at}. A NULL position returns no rows.
+CREATE OR REPLACE FUNCTION public.forum_setting_changes(
+    p_after_at timestamptz,
+    p_after_id uuid,
+    p_limit integer DEFAULT 200)
+RETURNS jsonb
+LANGUAGE sql
+STABLE
+SET search_path = public, pg_temp
+AS $$
+    SELECT jsonb_build_object(
+        'now', now(),
+        'rows', COALESCE((
+            SELECT jsonb_agg(jsonb_build_object('channel_id', f.channel_id, 'updated_at', f.updated_at)
+                             ORDER BY f.updated_at, f.channel_id)
+              FROM (SELECT channel_id, updated_at
+                      FROM public.forum_settings
+                     WHERE (updated_at, channel_id) > (p_after_at, p_after_id)
+                     ORDER BY updated_at, channel_id
+                     LIMIT LEAST(GREATEST(COALESCE(p_limit, 200), 1), 1000)) f
+        ), '[]'::jsonb));
+$$;
+
+COMMENT ON FUNCTION public.forum_setting_changes(timestamptz, uuid, integer) IS
+    'Forums whose settings or tags changed after an (updated_at, channel_id) position, in that order, with the database clock (bot gateway, service role).';
+REVOKE ALL ON FUNCTION public.forum_setting_changes(timestamptz, uuid, integer) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.forum_setting_changes(timestamptz, uuid, integer) TO service_role;
+
 -- ---------------------------------------------------------------------------
 -- Bridge writes
 -- ---------------------------------------------------------------------------
@@ -136,16 +210,23 @@ DECLARE
     v_thread public.threads%ROWTYPE;
     v_type smallint;
     v_local boolean;
+    v_server uuid;
     v_key text;
     v_name text;
     v_tags uuid[];
+    v_notice jsonb;
+    v_starter text;
+    v_message_author text;
 BEGIN
     IF p_patch IS NULL OR jsonb_typeof(p_patch) <> 'object' THEN
         RAISE EXCEPTION 'p_patch must be an object' USING ERRCODE = '22023';
     END IF;
     FOR v_key IN SELECT jsonb_object_keys(p_patch) LOOP
-        IF v_key NOT IN ('name', 'archived', 'locked', 'pinned', 'applied_tags', 'auto_archive_duration') THEN
+        IF v_key NOT IN ('name', 'archived', 'locked', 'pinned', 'applied_tags', 'auto_archive_duration', 'discord_user') THEN
             RAISE EXCEPTION 'Unknown thread field %', v_key USING ERRCODE = '22023';
+        END IF;
+        IF v_key = 'discord_user' AND jsonb_typeof(p_patch -> v_key) <> 'object' THEN
+            RAISE EXCEPTION 'discord_user must be an object' USING ERRCODE = '22023';
         END IF;
         IF v_key IN ('archived', 'locked', 'pinned') AND jsonb_typeof(p_patch -> v_key) <> 'boolean' THEN
             RAISE EXCEPTION '% must be a boolean', v_key USING ERRCODE = '22023';
@@ -167,7 +248,7 @@ BEGIN
         RAISE EXCEPTION 'BRIDGE_THREAD_NOT_PAIRED' USING ERRCODE = '42501',
             HINT = 'Only the bridge that paired the thread changes it.';
     END IF;
-    SELECT c.type, s.is_local_server INTO v_type, v_local
+    SELECT c.type, s.is_local_server, s.id INTO v_type, v_local, v_server
       FROM public.channels c JOIN public.servers s ON s.id = c.server_id
      WHERE c.id = v_thread.channel_id;
     IF v_local IS NOT TRUE THEN
@@ -181,6 +262,24 @@ BEGIN
         v_name := CASE WHEN jsonb_typeof(p_patch -> 'name') = 'string' THEN left(btrim(p_patch ->> 'name'), 100) END;
         IF COALESCE(v_name, '') = '' THEN
             RAISE EXCEPTION 'Thread name must be 1 to 100 characters' USING ERRCODE = '22023';
+        END IF;
+        -- As bot_create_thread, for words written now. The notice of a thread opened or erased as
+        -- 'Thread' names no starter (messages_thread_created_notice).
+        SELECT n.metadata INTO v_notice
+          FROM public.messages n
+         WHERE n.metadata ->> 'type' = 'thread_created'
+           AND n.metadata ->> 'thread_id' = p_thread_id::text
+         LIMIT 1;
+        SELECT m.metadata #>> '{discord_user,id}' INTO v_message_author
+          FROM public.messages m
+         WHERE m.id = v_thread.parent_message_id AND m.is_system IS NOT TRUE;
+        v_starter := COALESCE(
+            CASE WHEN p_patch #>> '{discord_user,id}' ~ '^[0-9]{1,20}$' THEN p_patch #>> '{discord_user,id}' END,
+            v_notice #>> '{discord_user,id}');
+        IF public.bridge_privacy_hides(v_server, 'discord', v_starter, now())
+           OR public.bridge_privacy_hides(v_server, 'discord', v_message_author, now())
+           OR (v_starter IS NULL AND v_thread.name = 'Thread' AND v_notice ->> 'bridge_source' = 'discord') THEN
+            v_name := 'Thread';
         END IF;
     END IF;
 
@@ -232,6 +331,31 @@ COMMENT ON FUNCTION public.bot_update_thread(uuid, uuid, jsonb) IS
 REVOKE ALL ON FUNCTION public.bot_update_thread(uuid, uuid, jsonb) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.bot_update_thread(uuid, uuid, jsonb) TO service_role;
 
+-- thread_id carries no foreign key: a discarded post's row outlives its thread.
+CREATE TABLE IF NOT EXISTS public.bot_post_starts (
+    thread_id uuid PRIMARY KEY,
+    bot_id uuid NOT NULL REFERENCES public.bots(id) ON DELETE CASCADE,
+    channel_id uuid NOT NULL REFERENCES public.channels(id) ON DELETE CASCADE,
+    args jsonb NOT NULL,
+    opened_at timestamptz NOT NULL DEFAULT now(),
+    discarded_at timestamptz
+);
+
+COMMENT ON TABLE public.bot_post_starts IS
+    'Forum posts a bot opened whose first message has not arrived, and those discarded without one.';
+
+CREATE INDEX IF NOT EXISTS idx_bot_post_starts_opened
+    ON public.bot_post_starts(opened_at) WHERE discarded_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_bot_post_starts_bot ON public.bot_post_starts(bot_id);
+CREATE INDEX IF NOT EXISTS idx_bot_post_starts_channel ON public.bot_post_starts(channel_id);
+
+ALTER TABLE public.bot_post_starts ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS bot_post_starts_service_role ON public.bot_post_starts;
+CREATE POLICY bot_post_starts_service_role ON public.bot_post_starts
+    AS PERMISSIVE FOR ALL TO service_role USING (true) WITH CHECK (true);
+REVOKE ALL ON public.bot_post_starts FROM PUBLIC, anon, authenticated;
+GRANT ALL ON public.bot_post_starts TO service_role;
+
 DROP FUNCTION IF EXISTS public.bot_create_thread(uuid, uuid, text, uuid, text, jsonb, timestamptz, text, uuid[]);
 
 -- As 20261203100002_forum_bot_posts.sql, with p_auto_archive_duration: a bridged thread keeps its
@@ -263,6 +387,7 @@ DECLARE
     v_notice_id uuid;
     v_notice jsonb;
     v_opted boolean;
+    v_withheld boolean;
     v_starter_author text;
     v_starter_at timestamptz;
 BEGIN
@@ -329,7 +454,8 @@ BEGIN
         v_starter_author := p_starter_discord_user_id;
         v_starter_at := to_timestamp(((floor(p_discord_thread_id::numeric / 4194304) + 1420070400000) / 1000)::double precision);
     END IF;
-    IF v_opted OR public.bridge_privacy_hides(v_server_id, 'discord', v_starter_author, v_starter_at) THEN
+    v_withheld := v_opted OR public.bridge_privacy_hides(v_server_id, 'discord', v_starter_author, v_starter_at);
+    IF v_withheld THEN
         v_name := 'Thread';
     END IF;
 
@@ -379,7 +505,8 @@ BEGIN
                     v_notice || jsonb_build_object('thread_id', v_thread_id));
         END IF;
     ELSE
-        v_thread_id := gen_random_uuid();
+        -- harmony.post_start_thread_id: the id a reopened post keeps (bot_reopen_post_start).
+        v_thread_id := COALESCE(NULLIF(current_setting('harmony.post_start_thread_id', true), '')::uuid, gen_random_uuid());
         INSERT INTO public.messages (channel_id, content, is_system, metadata)
         VALUES (p_channel_id,
                 '[{"type": "text", "text": "started a thread"}]'::jsonb, true,
@@ -390,6 +517,20 @@ BEGIN
         INSERT INTO public.threads (id, channel_id, parent_message_id, name, created_by, auto_archive_duration, applied_tags)
         VALUES (v_thread_id, p_channel_id, v_notice_id, v_name, NULL, COALESCE(p_auto_archive_duration, 1440), v_tags);
         PERFORM set_config('harmony.forum_post_open', '', true);
+
+        -- A post awaits its first message. A withheld title keeps neither the title nor its author.
+        IF v_type = 15 THEN
+            INSERT INTO public.bot_post_starts (thread_id, bot_id, channel_id, args)
+            VALUES (v_thread_id, p_bot_id, p_channel_id, jsonb_strip_nulls(jsonb_build_object(
+                'name', v_name,
+                'discord_thread_id', p_discord_thread_id,
+                'discord_user', CASE WHEN NOT v_withheld THEN v_notice -> 'discord_user' END,
+                'starter_discord_user_id', CASE WHEN NOT v_withheld THEN p_starter_discord_user_id END,
+                'created_at', p_created_at,
+                'applied_tags', to_jsonb(v_tags),
+                'auto_archive_duration', p_auto_archive_duration)))
+            ON CONFLICT (thread_id) DO UPDATE SET args = EXCLUDED.args, opened_at = now(), discarded_at = NULL;
+        END IF;
     END IF;
 
     IF v_bridge_id IS NOT NULL THEN
@@ -406,6 +547,149 @@ COMMENT ON FUNCTION public.bot_create_thread(uuid, uuid, text, uuid, text, jsonb
 
 REVOKE ALL ON FUNCTION public.bot_create_thread(uuid, uuid, text, uuid, text, jsonb, timestamptz, text, uuid[], integer) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.bot_create_thread(uuid, uuid, text, uuid, text, jsonb, timestamptz, text, uuid[], integer) TO service_role;
+
+-- True: the post of the bot_post_starts row went, with its notice, and the row is kept as
+-- discarded, with the post's title, tags and archive duration as they were. False: the post holds
+-- a message or is gone, and the row went. The thread's row lock waits for a message insert in
+-- flight (messages.thread_id's key share), as delete_emptied_thread.
+CREATE OR REPLACE FUNCTION public.post_start_discard(p_thread_id uuid)
+RETURNS boolean
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+    v_thread public.threads%ROWTYPE;
+BEGIN
+    SELECT * INTO v_thread FROM public.threads t WHERE t.id = p_thread_id FOR UPDATE;
+    IF FOUND AND NOT EXISTS (SELECT 1 FROM public.messages m
+                              WHERE m.thread_id = p_thread_id AND m.is_system IS NOT TRUE) THEN
+        -- The thread goes with its notice (threads_parent_message_id_fkey): a cascade, which
+        -- discord_bridge_note_thread_deleted does not record as a person's delete.
+        DELETE FROM public.messages m
+         WHERE m.id = v_thread.parent_message_id AND m.is_system IS TRUE
+           AND m.metadata ->> 'type' = 'thread_created';
+        IF NOT EXISTS (SELECT 1 FROM public.threads t WHERE t.id = p_thread_id) THEN
+            UPDATE public.bot_post_starts s
+               SET discarded_at = now(),
+                   args = s.args || jsonb_build_object(
+                       'name', v_thread.name,
+                       'applied_tags', to_jsonb(v_thread.applied_tags),
+                       'auto_archive_duration', v_thread.auto_archive_duration)
+             WHERE s.thread_id = p_thread_id;
+            RETURN true;
+        END IF;
+    END IF;
+    DELETE FROM public.bot_post_starts WHERE thread_id = p_thread_id;
+    RETURN false;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.post_start_discard(uuid) FROM PUBLIC, anon, authenticated, service_role;
+
+CREATE OR REPLACE FUNCTION public.bot_discard_post_start(p_bot_id uuid, p_thread_id uuid)
+RETURNS boolean
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+BEGIN
+    PERFORM 1 FROM public.bot_post_starts s
+      WHERE s.thread_id = p_thread_id AND s.bot_id = p_bot_id AND s.discarded_at IS NULL
+        FOR UPDATE;
+    IF NOT FOUND THEN
+        RETURN false;
+    END IF;
+    RETURN public.post_start_discard(p_thread_id);
+END;
+$$;
+
+COMMENT ON FUNCTION public.bot_discard_post_start(uuid, uuid) IS
+    'Remove a forum post the bot opened that holds no message (bot gateway, service role).';
+REVOKE ALL ON FUNCTION public.bot_discard_post_start(uuid, uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.bot_discard_post_start(uuid, uuid) TO service_role;
+
+-- NULL without a discarded post of the bot under p_thread_id in the channel. bot_create_thread
+-- judges the title again; a Discord thread paired since answers its thread.
+CREATE OR REPLACE FUNCTION public.bot_reopen_post_start(p_bot_id uuid, p_channel_id uuid, p_thread_id uuid)
+RETURNS uuid
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+    v_args jsonb;
+    v_thread_id uuid;
+BEGIN
+    SELECT s.args INTO v_args
+      FROM public.bot_post_starts s
+     WHERE s.thread_id = p_thread_id AND s.bot_id = p_bot_id AND s.channel_id = p_channel_id
+       AND s.discarded_at IS NOT NULL
+       FOR UPDATE;
+    IF NOT FOUND THEN
+        RETURN NULL;
+    END IF;
+    PERFORM set_config('harmony.post_start_thread_id', p_thread_id::text, true);
+    v_thread_id := public.bot_create_thread(
+        p_bot_id, p_channel_id, v_args ->> 'name', NULL,
+        v_args ->> 'discord_thread_id', v_args -> 'discord_user', (v_args ->> 'created_at')::timestamptz,
+        v_args ->> 'starter_discord_user_id',
+        ARRAY(SELECT jsonb_array_elements_text(v_args -> 'applied_tags'))::uuid[],
+        (v_args ->> 'auto_archive_duration')::integer);
+    PERFORM set_config('harmony.post_start_thread_id', '', true);
+    RETURN v_thread_id;
+END;
+$$;
+
+COMMENT ON FUNCTION public.bot_reopen_post_start(uuid, uuid, uuid) IS
+    'Open again, under its id, a forum post of the bot that was discarded without a message (bot gateway, service role).';
+REVOKE ALL ON FUNCTION public.bot_reopen_post_start(uuid, uuid, uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.bot_reopen_post_start(uuid, uuid, uuid) TO service_role;
+
+-- Returns the number of posts discarded. At most 500 rows a call, oldest first.
+CREATE OR REPLACE FUNCTION public.bot_sweep_post_starts(p_grace_seconds integer)
+RETURNS integer
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+    v_thread_id uuid;
+    v_discarded integer := 0;
+BEGIN
+    FOR v_thread_id IN
+        SELECT s.thread_id
+          FROM public.bot_post_starts s
+         WHERE s.discarded_at IS NULL
+           AND s.opened_at < now() - make_interval(secs => GREATEST(COALESCE(p_grace_seconds, 0), 0))
+         ORDER BY s.opened_at
+         LIMIT 500
+           FOR UPDATE SKIP LOCKED
+    LOOP
+        IF public.post_start_discard(v_thread_id) THEN
+            v_discarded := v_discarded + 1;
+        END IF;
+    END LOOP;
+
+    DELETE FROM public.bot_post_starts s WHERE s.discarded_at < now() - interval '30 days';
+
+    UPDATE public.bot_post_starts s
+       SET args = (s.args - 'discord_user' - 'starter_discord_user_id') || jsonb_build_object('name', 'Thread')
+      FROM public.channels c
+     WHERE c.id = s.channel_id
+       AND (s.args ? 'discord_user' OR s.args ? 'starter_discord_user_id')
+       AND (public.bridge_privacy_hides(c.server_id, 'discord', s.args #>> '{discord_user,id}',
+                                        COALESCE((s.args ->> 'created_at')::timestamptz, s.opened_at))
+            OR public.bridge_privacy_hides(c.server_id, 'discord', s.args ->> 'starter_discord_user_id', s.opened_at));
+
+    RETURN v_discarded;
+END;
+$$;
+
+COMMENT ON FUNCTION public.bot_sweep_post_starts(integer) IS
+    'Discard the forum posts bots opened p_grace_seconds ago that still hold no message (bot gateway, service role).';
+REVOKE ALL ON FUNCTION public.bot_sweep_post_starts(integer) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.bot_sweep_post_starts(integer) TO service_role;
 
 -- Raises unless p_channel_id is a forum of a server hosted here that a bridge of p_bot_id pairs.
 CREATE OR REPLACE FUNCTION public.bridge_forum_checked(p_bot_id uuid, p_channel_id uuid)

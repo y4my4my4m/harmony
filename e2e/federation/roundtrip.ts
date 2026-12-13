@@ -142,6 +142,7 @@ import { casePrivateCategories } from './cases/privateCategories.ts'
 import { caseGroupRelay } from './cases/groupRelay.ts'
 import { caseThreadRoutes } from './cases/threadRoutes.ts'
 import { caseEmptyThread } from './cases/emptyThread.ts'
+import { caseThreadDeleteMessages } from './cases/threadDeleteMessages.ts'
 import { caseApConformance } from './cases/apConformance.ts'
 import { caseInstanceName } from './cases/instanceName.ts'
 import { caseApInbound } from './cases/apInbound.ts'
@@ -161,6 +162,7 @@ import { caseCopyEmojis } from './cases/copyEmojis.ts'
 import { caseServerWelcome } from './cases/serverWelcome.ts'
 import { caseChannelHostFlags } from './cases/channelHostFlags.ts'
 import { caseForumChannels } from './cases/forumChannels.ts'
+import { caseThreadAuthority } from './cases/threadAuthority.ts'
 import { caseStickers } from './cases/stickers.ts'
 import { caseDiscovery } from './cases/discovery.ts'
 import { caseRemoteInviteCard } from './cases/remoteInviteCard.ts'
@@ -3017,6 +3019,17 @@ async function main() {
         hostedServer: PRIV_SERVER, hostedChannel: PRIV_GENERAL, remoteRef: REMOTE_REF, remoteChannel: REMOTE_CHANNEL,
       },
     })
+    await caseThreadDeleteMessages({
+      db, peer, localUrl, instanceDomain: INSTANCE_DOMAIN, backendRoot: BACKEND_ROOT, post, signedHeaders, assert, eq,
+      asUser: (auth) => createClient(env.HMFED_SUPABASE_URL, env.HMFED_SUPABASE_ANON_KEY, {
+        auth: { autoRefreshToken: false, persistSession: false },
+        global: { headers: { Authorization: `Bearer ${userToken(auth, env.HMFED_JWT_SECRET)}` } },
+      }),
+      ids: {
+        alice: ALICE, aliceAuth: ALICE_AUTH, bob: BOB, bobAuth: BOB_AUTH, remote: REMOTE,
+        hostedServer: PRIV_SERVER, hostedChannel: PRIV_GENERAL, remoteRef: REMOTE_REF, remoteChannel: REMOTE_CHANNEL,
+      },
+    })
     await caseApConformance({
       db, peer, localUrl, instanceDomain: INSTANCE_DOMAIN, backendRoot: BACKEND_ROOT, post, signedHeaders, get, assert, eq,
       ids: { alice: ALICE, carol: CAROL, remote: REMOTE, pubServer: PUB_SERVER },
@@ -3128,6 +3141,14 @@ async function main() {
       db, peer, localUrl, instanceDomain: INSTANCE_DOMAIN, backendRoot: BACKEND_ROOT, post, get, signedHeaders, signedGetHeaders,
       assert, eq,
       ids: { alice: ALICE, bob: BOB, remote: REMOTE, hostedServer: PRIV_SERVER, remoteRef: REMOTE_REF, remoteChannel: REMOTE_CHANNEL },
+    })
+    await caseThreadAuthority({
+      db, peer, localUrl, instanceDomain: INSTANCE_DOMAIN, backendRoot: BACKEND_ROOT, post, signedHeaders, assert, eq,
+      asUser: (auth) => createClient(env.HMFED_SUPABASE_URL, env.HMFED_SUPABASE_ANON_KEY, {
+        auth: { autoRefreshToken: false, persistSession: false },
+        global: { headers: { Authorization: `Bearer ${userToken(auth, env.HMFED_JWT_SECRET)}` } },
+      }),
+      ids: { alice: ALICE, bob: BOB, bobAuth: BOB_AUTH, remote: REMOTE, hostedServer: PRIV_SERVER, remoteRef: REMOTE_REF },
     })
     await caseDiscovery({
       db, peer, localUrl, instanceDomain: INSTANCE_DOMAIN, backendRoot: BACKEND_ROOT, env, get, signedGetHeaders, assert, eq,

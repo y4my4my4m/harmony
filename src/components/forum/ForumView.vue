@@ -105,6 +105,7 @@
           :layout="layout"
           :server-id="serverId"
           :active="post.id === openPostId"
+          :unread="isUnread(post)"
           :media-hidden="mediaHidden"
           :reaction="defaultReaction"
           @open="openPost"
@@ -140,14 +141,15 @@
           <Icon :name="showClosed ? 'chevron-down' : 'chevron-right'" :size="14" aria-hidden="true" />
           {{ t('forum.closed.title') }}
         </button>
-        <ul v-if="showClosed && closedPosts.length" class="forum-posts" :class="layout" data-testid="forum-closed-posts">
+        <ul v-if="showClosed && shownClosed.length" class="forum-posts" :class="layout" data-testid="forum-closed-posts">
           <ForumPostCard
-            v-for="post in closedPosts"
+            v-for="post in shownClosed"
             :key="post.id"
             :post="post"
             :layout="layout"
             :server-id="serverId"
             :active="post.id === openPostId"
+            :unread="isUnread(post)"
             :media-hidden="mediaHidden"
             :reaction="defaultReaction"
             @open="openPost"
@@ -185,8 +187,14 @@ import { useForumStore } from '@/stores/useForum'
 import { useThreadsStore } from '@/stores/useThreads'
 import { useReactionsStore } from '@/stores/useReactions'
 import { useServerChannelStore } from '@/stores/useServerChannel'
+import { useNotificationStore } from '@/stores/useNotification'
 import { useChannelMessagePermissions } from '@/composables/useChannelMessagePermissions'
 import { useServerMediaHidden } from '@/composables/useInstanceMediaHidden'
+import { useUnreadCounts } from '@/composables/useUnreadCounts'
+import { markChannelRead } from '@/services/readState'
+import { threadService } from '@/services/ThreadService'
+import { userEventChannel } from '@/services/UserEventChannel'
+import { isPostUnread, mergeFirstPage, splitPosts } from '@/utils/forumPosts'
 import { userStorage } from '@/utils/userScopedStorage'
 import { debug } from '@/utils/debug'
 import type { Emoji } from '@/types'
@@ -265,6 +273,7 @@ const live = (post: ForumPost): ForumPost => {
     ...post,
     name: row.name ?? post.name,
     archived: row.archived ?? post.archived,
+    auto_archived: row.auto_archived ?? post.auto_archived,
     locked: row.locked ?? post.locked,
     pinned: (row as { pinned?: boolean }).pinned ?? post.pinned,
     applied_tags: (row as { applied_tags?: string[] }).applied_tags ?? post.applied_tags,
@@ -273,7 +282,29 @@ const live = (post: ForumPost): ForumPost => {
   }
 }
 
-const shownPosts = computed(() => posts.value.map(live).filter((p) => !p.archived))
+// Both lists come from every loaded row in its live state: a post a person closes or reopens,
+// here or elsewhere, changes list at once, and a reply or a pin moves it.
+const lists = computed(() => splitPosts([...posts.value, ...closedPosts.value].map(live), sort.value))
+const shownPosts = computed(() => lists.value.open)
+const shownClosed = computed(() => lists.value.closed)
+
+const isUnread = (post: ForumPost): boolean =>
+  post.id !== openPostId.value
+  && isPostUnread(post.last_message_at, forumStore.readAt[post.id] ?? post.last_read_at)
+
+// The panel's Close, Reopen and Lock write archived on the open post's entry; the row says whether
+// the close is a person's (auto_archived), which thread:update also delivers where Realtime runs.
+const openPostArchived = () =>
+  [openPostId.value, openPostId.value ? threadsStore.byId[openPostId.value]?.archived : undefined] as const
+watch(openPostArchived, async ([id, now], [previousId, before]) => {
+  if (!id || id !== previousId || now === undefined || before === undefined || now === before) return
+  try {
+    const row = await threadService.getThreadRow(id)
+    if (row) threadsStore.upsert(row)
+  } catch (error) {
+    debug.warn('Failed to read the post after its state changed:', error)
+  }
+})
 
 const emptyTitle = computed(() => (query.value.trim() || filterTags.value.length)
   ? t('forum.list.noMatchTitle') : t('forum.list.emptyTitle'))
@@ -349,10 +380,17 @@ const toggleClosed = () => {
   if (showClosed.value) void loadClosed(false)
 }
 
-// Posts enter the thread index, so thread:* broadcasts reach them.
+// Posts enter the thread index, so thread:* broadcasts reach them; their read markers enter the store.
 const prime = (list: ForumPost[]) => {
+  forumStore.primeReads(list)
   for (const post of list) {
-    if (threadsStore.byId[post.id]) continue
+    const held = threadsStore.byId[post.id]
+    if (held) {
+      // The entry keeps what broadcasts gave it. A close or reopen made in this session wrote
+      // archived alone, so where the row agrees on archived its auto_archived is the newer one.
+      if (!!held.archived === post.archived) held.auto_archived = post.auto_archived
+      continue
+    }
     threadsStore.upsert({
       id: post.id,
       channel_id: post.channel_id,
@@ -360,6 +398,7 @@ const prime = (list: ForumPost[]) => {
       created_by: post.created_by ?? '',
       created_at: post.created_at,
       archived: post.archived,
+      auto_archived: post.auto_archived,
       locked: post.locked,
       message_count: post.message_count,
       member_count: post.member_count,
@@ -371,12 +410,30 @@ const prime = (list: ForumPost[]) => {
   }
 }
 
+// A post opened or bumped elsewhere: the first page is read again and merged into the loaded rows,
+// which keeps the later pages and the scroll position.
+const refreshHead = async () => {
+  if (loading.value) {
+    scheduleReload()
+    return
+  }
+  const current = seq
+  try {
+    const page = await forumService.listPosts(props.channelId, listOptions(false))
+    if (current !== seq) return
+    posts.value = mergeFirstPage(posts.value, page.posts)
+    prime(page.posts)
+  } catch (error) {
+    debug.error('Failed to refresh forum posts:', error)
+  }
+}
+
 let reloadTimer: ReturnType<typeof setTimeout> | null = null
 const scheduleReload = () => {
   if (reloadTimer) clearTimeout(reloadTimer)
   reloadTimer = setTimeout(() => {
     reloadTimer = null
-    void load()
+    void refreshHead()
   }, 400)
 }
 
@@ -443,11 +500,6 @@ watch(channelThreadIds, (ids, previous) => {
   }
 })
 
-// A post closed or reopened elsewhere moves between the lists.
-watch(() => posts.value.map(live).filter((p) => p.archived).length, (closed) => {
-  if (closed && showClosed.value) void loadClosed(false)
-})
-
 let queryTimer: ReturnType<typeof setTimeout> | null = null
 watch(query, () => {
   if (queryTimer) clearTimeout(queryTimer)
@@ -456,17 +508,52 @@ watch(query, () => {
 watch([sort, () => filterTags.value.join(',')], () => void load())
 
 watch(() => props.channelId, async (id) => {
+  // A list read of the forum being left is still in flight; its answer belongs to no list here.
+  seq += 1
+  loading.value = false
+  loadError.value = false
   openPostId.value = null
   composing.value = false
   query.value = ''
   filterTags.value = []
   posts.value = []
+  hasMore.value = false
   closedPosts.value = []
+  closedHasMore.value = false
   showClosed.value = false
   await forumStore.load(id)
+  if (props.channelId !== id) return
   readView()
   void load()
 }, { immediate: true })
+
+// Opening the forum reads it: posts opened since the last visit, and mentions inside its posts.
+// A post or mention that arrives while the forum is on screen is read as it arrives.
+const { getUnreadCount } = useUnreadCounts()
+const notificationStore = useNotificationStore()
+const forumUnread = computed(() => {
+  const unread = getUnreadCount({ channelId: props.channelId })
+  return (unread?.unread_messages ?? 0) > 0
+    || (unread?.unread_mentions ?? 0) > 0
+    || notificationStore.unreadChannelMentions(props.channelId) > 0
+})
+const pageVisible = ref(typeof document === 'undefined' || document.visibilityState !== 'hidden')
+const onVisibility = () => { pageVisible.value = document.visibilityState !== 'hidden' }
+let readingForum: string | null = null
+watch([() => props.channelId, forumUnread, pageVisible], async () => {
+  const id = props.channelId
+  if (!forumUnread.value || !pageVisible.value || readingForum === id) return
+  readingForum = id
+  try {
+    await markChannelRead(id)
+  } catch (error) {
+    debug.warn('Failed to mark the forum read:', error)
+  } finally {
+    if (readingForum === id) readingForum = null
+  }
+}, { immediate: true })
+
+let stopThreadRead: (() => void) | null = null
 
 // Settings changed by a manager: tags and the default reaction redraw; a removed tag leaves the filter.
 watch(tags, (list) => {
@@ -476,6 +563,9 @@ watch(tags, (list) => {
 
 let observer: IntersectionObserver | null = null
 onMounted(() => {
+  document.addEventListener('visibilitychange', onVisibility)
+  // A post read in another session of this account.
+  stopThreadRead = userEventChannel.on('thread:read', (payload) => forumStore.applyRead(payload))
   if (typeof IntersectionObserver === 'undefined' || !sentinel.value) return
   observer = new IntersectionObserver((entries) => {
     if (entries.some((e) => e.isIntersecting)) void loadMore()
@@ -484,6 +574,8 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  document.removeEventListener('visibilitychange', onVisibility)
+  stopThreadRead?.()
   observer?.disconnect()
   if (reloadTimer) clearTimeout(reloadTimer)
   if (queryTimer) clearTimeout(queryTimer)

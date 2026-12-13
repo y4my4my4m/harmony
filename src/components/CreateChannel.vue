@@ -77,7 +77,7 @@
             </span>
           </label>
 
-          <label class="channel-type-option" :class="{ active: channelType === FORUM_CHANNEL_TYPE }">
+          <label v-if="forumChannels" class="channel-type-option" :class="{ active: channelType === FORUM_CHANNEL_TYPE }">
             <input
               v-model="channelType"
               type="radio"
@@ -309,6 +309,8 @@ const optionsId = uid('channel-options')
 // Description, slowmode and encryption go in the create_channel call. An instance before 1.9.1
 // takes the six arguments of 1.9.0 and encryption afterwards, and More options stays hidden.
 const createOptions = computed(() => hasCapability('channel-create-options'))
+// An instance before 1.9.10 has no forums; its create_channel stores type 15 unchecked.
+const forumChannels = computed(() => hasCapability('forum-channels'))
 const moreOpen = ref(false)
 const description = ref('')
 const slowmodeIndex = ref(0)

@@ -23,8 +23,17 @@
 -- Permission bit 32, MANAGE_THREADS, appended to permission_bit_names(). It locks, pins, closes
 -- and deletes others' threads, edits locked ones and applies moderated tags, in every channel,
 -- as Discord's. Thread moderation required MANAGE_CHANNELS before: every role, and every
--- override allow and deny, holding MANAGE_CHANNELS gains MANAGE_THREADS once, when this
--- migration first names the bit.
+-- channel and category override allow and deny, holding MANAGE_CHANNELS gains MANAGE_THREADS
+-- once, when this migration first names the bit.
+--
+-- A client's write to server_roles.permissions, or to a channel override's allow and deny,
+-- changes the bits it names: the decimal mask of the harmony-permission-bits preference (Prefer
+-- request header, RFC 7240), else bits 0 to 31, the 32 permissions a client before 1.9.10
+-- knows. Every other bit keeps its stored value (keep_unnamed_permission_bits).
+--
+-- A deleted thread's messages are deleted with it, in every channel, on a host and on a copy
+-- (delete_thread_messages). messages_thread_id_fkey alone leaves them as top-level messages of
+-- the channel.
 --
 -- Sending (channel_send_permission): a top-level message needs SEND_MESSAGES, and a client sends
 -- none in a forum (refuse_forum_top_level_message); a thread reply
@@ -41,9 +50,10 @@
 -- list_forum_posts(channel, sort, tags, query, archived, limit, before_at, before_id)
 --   SECURITY INVOKER; RLS of threads, messages and reactions applies. Pinned post first on the
 --   first page of open posts. A tag filter matches posts with any of the tags.
--- save_forum_tags(channel, tags jsonb), update_forum_settings(...)
+-- save_forum_tags(channel, tags jsonb, removed uuid[]), update_forum_settings(...)
 --   Manage Channels in the forum of a server hosted here. Queue a channel update for copies and
---   broadcast forum:update on server-structure.
+--   broadcast forum:update on server-structure. save_forum_tags deletes the tags p_removed
+--   names and no other.
 --
 -- Converges by state.
 
@@ -77,6 +87,17 @@ BEGIN
                                    ELSE o.deny_permissions END
      WHERE (COALESCE(o.allow_permissions, 0) & 4) <> 0
         OR (COALESCE(o.deny_permissions, 0) & 4) <> 0;
+    -- A category's template with its channels' rows: channel_permissions_synced compares them,
+    -- and a new channel of the category receives the template.
+    UPDATE public.channel_category_permission_overrides o
+       SET allow_permissions = CASE WHEN (o.allow_permissions & 4) <> 0
+                                    THEN o.allow_permissions | (1::bigint << 32)
+                                    ELSE o.allow_permissions END,
+           deny_permissions = CASE WHEN (o.deny_permissions & 4) <> 0
+                                   THEN o.deny_permissions | (1::bigint << 32)
+                                   ELSE o.deny_permissions END
+     WHERE (o.allow_permissions & 4) <> 0
+        OR (o.deny_permissions & 4) <> 0;
 END;
 $$;
 
@@ -97,6 +118,52 @@ AS $$
         'CONNECT','SPEAK','STREAM','MUTE_MEMBERS','DEAFEN_MEMBERS','MOVE_MEMBERS',
         'USE_SOUNDBOARD','USE_EXTERNAL_SOUNDS','MANAGE_THREADS']
 $$;
+
+-- A client's write changes the permission bits it names; the others keep their stored value.
+-- The named bits are the decimal mask of the harmony-permission-bits preference of the Prefer
+-- request header (RFC 7240; PostgREST ignores a preference it does not know), else bits 0 to 31.
+-- A client before 1.9.10 builds each mask from the 32 names it knows and sends no preference.
+-- request.headers is read inline: the trigger runs as the writer.
+CREATE OR REPLACE FUNCTION public.keep_unnamed_permission_bits()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+    v_named bigint;
+BEGIN
+    IF current_user NOT IN ('authenticated', 'anon') OR pg_trigger_depth() > 1 THEN
+        RETURN NEW;
+    END IF;
+    v_named := COALESCE(
+        substring(NULLIF(current_setting('request.headers', true), '')::jsonb ->> 'prefer'
+                  FROM '(?:^|[,;[:space:]])harmony-permission-bits=([0-9]{1,18})(?:$|[,;[:space:]])')::bigint,
+        (1::bigint << 32) - 1);
+    IF TG_TABLE_NAME = 'server_roles' THEN
+        NEW.permissions := (COALESCE(NEW.permissions, 0) & v_named) | (COALESCE(OLD.permissions, 0) & ~v_named);
+    ELSE
+        NEW.allow_permissions := (COALESCE(NEW.allow_permissions, 0) & v_named)
+                                 | (COALESCE(OLD.allow_permissions, 0) & ~v_named);
+        NEW.deny_permissions := (COALESCE(NEW.deny_permissions, 0) & v_named)
+                                | (COALESCE(OLD.deny_permissions, 0) & ~v_named);
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.keep_unnamed_permission_bits() FROM PUBLIC, anon, authenticated;
+
+-- Before a_server_roles_hierarchy_guard and a_channel_overrides_grant_guard, which read the
+-- masks as they will be stored.
+DROP TRIGGER IF EXISTS a_server_roles_bits_named ON public.server_roles;
+CREATE TRIGGER a_server_roles_bits_named
+    BEFORE UPDATE OF permissions ON public.server_roles
+    FOR EACH ROW EXECUTE FUNCTION public.keep_unnamed_permission_bits();
+
+DROP TRIGGER IF EXISTS a_channel_overrides_bits_named ON public.channel_permission_overrides;
+CREATE TRIGGER a_channel_overrides_bits_named
+    BEFORE UPDATE OF allow_permissions, deny_permissions ON public.channel_permission_overrides
+    FOR EACH ROW EXECUTE FUNCTION public.keep_unnamed_permission_bits();
 
 -- ---------------------------------------------------------------------------
 -- Tables
@@ -368,6 +435,68 @@ BEGIN
     EXECUTE format('CREATE POLICY threads_delete_authorized ON public.threads FOR DELETE TO authenticated USING %s', v_threads);
 END;
 $$;
+
+-- A deleted thread takes its messages, on a host and on a copy. messages_thread_id_fkey alone
+-- sets their thread_id NULL, which leaves them at the top level of the channel. In a forum the
+-- post's 'started a thread' notice goes too: a forum shows none.
+--
+-- On a federated host each live message is first deleted as a message deleted alone is
+-- (is_deleted), so trigger_queue_channel_message_delete_federation queues its Delete: a copy on
+-- a version before 1.9.10 keeps the messages of a deleted thread. thread_id is cleared in the
+-- same write; guard_message_room refuses a row naming a thread that is gone.
+--
+-- AFTER DELETE: while the thread row is there, thread_message_delete_handler writes it and
+-- delete_emptied_thread deletes it, and the outer DELETE fails on the changed row.
+CREATE OR REPLACE FUNCTION public.delete_thread_messages()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+    v_forum boolean;
+    v_federates boolean;
+    v_live uuid[];
+BEGIN
+    SELECT c.type = 15, s.is_local_server IS TRUE AND s.federation_enabled IS TRUE
+      INTO v_forum, v_federates
+      FROM public.channels c JOIN public.servers s ON s.id = c.server_id
+     WHERE c.id = OLD.channel_id;
+    -- The channel is gone: its messages cascade from it.
+    IF NOT FOUND THEN
+        RETURN NULL;
+    END IF;
+
+    IF v_federates THEN
+        WITH live AS (
+            UPDATE public.messages m
+               SET is_deleted = true, thread_id = NULL
+             WHERE m.thread_id = OLD.id AND m.is_deleted IS NOT TRUE AND m.is_system IS NOT TRUE
+            RETURNING m.id)
+        SELECT array_agg(live.id) INTO v_live FROM live;
+        DELETE FROM public.messages m WHERE m.id = ANY (v_live);
+    END IF;
+
+    DELETE FROM public.messages m WHERE m.thread_id = OLD.id;
+
+    IF v_forum THEN
+        DELETE FROM public.messages m
+         WHERE m.id = OLD.parent_message_id
+           AND m.is_system IS TRUE
+           AND m.metadata ->> 'type' = 'thread_created';
+    END IF;
+    RETURN NULL;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.delete_thread_messages() FROM PUBLIC, anon, authenticated;
+
+-- The name sorts before RI_ConstraintTrigger_*: the trigger fires before the action of
+-- messages_thread_id_fkey, while thread_id still names the thread.
+DROP TRIGGER IF EXISTS "A_threads_delete_messages" ON public.threads;
+CREATE TRIGGER "A_threads_delete_messages"
+    AFTER DELETE ON public.threads
+    FOR EACH ROW EXECUTE FUNCTION public.delete_thread_messages();
 
 -- ---------------------------------------------------------------------------
 -- Sending
@@ -906,9 +1035,18 @@ GRANT EXECUTE ON FUNCTION public.automod_check_message(public.messages, text, te
 
 -- As 20261110900004_history_import_quiet.sql, plus:
 --   - applied_tags and pinned changes federate, except the removal of a deleted tag;
---   - the host of a server federates changes to any of its threads, also those opened by a
---     member of another instance (signed by the server's Group), and relays a thread opened
---     on a copy to the other copies ('relay').
+--   - a change of the close's cause federates (threads.auto_archived, 20261203100002: a person
+--     closing a thread the idle sweep had closed);
+--   - the host of a federated server federates every thread of it and every change to one, also
+--     a thread opened by a member of another instance or by nobody (created_by NULL: a bot, a
+--     webhook, a bridge), signed by the server's Group; it relays a thread opened on a copy to
+--     the other copies ('relay') when the thread is stored and when its ChatThread claims a stub;
+--   - on a copy a write with no caller queues nothing: the host's state arriving
+--     (federation-backend ThreadActivityHandler) is not sent back. A caller's own statement
+--     names the caller ('actor'), whose instance signs the Update for the host to judge. A
+--     nested write (a reply reopening the thread) and the close of an idle thread, which
+--     auto_archive_threads runs for whoever calls it, name nobody and leave only for a thread
+--     opened here.
 CREATE OR REPLACE FUNCTION public.trigger_queue_thread_federation()
 RETURNS trigger
 LANGUAGE plpgsql
@@ -918,7 +1056,10 @@ AS $$
 DECLARE
     v_server_id uuid;
     v_server_is_local boolean;
+    v_federation_enabled boolean;
     v_creator_is_local boolean;
+    v_claimed boolean := false;
+    v_actor uuid;
 BEGIN
     IF public.is_history_import() THEN
         IF TG_OP = 'INSERT' THEN
@@ -927,7 +1068,29 @@ BEGIN
         RETURN NEW;
     END IF;
 
-    SELECT c.server_id, s.is_local_server INTO v_server_id, v_server_is_local
+    IF TG_OP = 'UPDATE' THEN
+        IF NEW.federation_status = 'stub' AND OLD.federation_status IS DISTINCT FROM 'stub' THEN
+            NEW.federation_status := OLD.federation_status;
+        END IF;
+        IF NEW.federation_status = 'stub' THEN
+            RETURN NEW;
+        END IF;
+        v_claimed := OLD.federation_status IS NOT DISTINCT FROM 'stub';
+
+        IF NOT v_claimed
+           AND OLD.name IS NOT DISTINCT FROM NEW.name
+           AND OLD.archived IS NOT DISTINCT FROM NEW.archived
+           AND OLD.locked IS NOT DISTINCT FROM NEW.locked
+           AND OLD.pinned IS NOT DISTINCT FROM NEW.pinned
+           AND OLD.auto_archived IS NOT DISTINCT FROM NEW.auto_archived
+           AND (OLD.applied_tags IS NOT DISTINCT FROM NEW.applied_tags
+                OR current_setting('harmony.forum_tag_cascade', true) = 'on') THEN
+            RETURN NEW;
+        END IF;
+    END IF;
+
+    SELECT c.server_id, s.is_local_server, s.federation_enabled
+      INTO v_server_id, v_server_is_local, v_federation_enabled
       FROM public.channels c JOIN public.servers s ON c.server_id = s.id
      WHERE c.id = NEW.channel_id;
     SELECT is_local INTO v_creator_is_local FROM public.profiles WHERE id = NEW.created_by;
@@ -950,7 +1113,8 @@ BEGIN
             RETURN NEW;
         END IF;
 
-        IF v_creator_is_local IS NOT TRUE THEN
+        IF v_creator_is_local IS NOT TRUE
+           AND NOT (NEW.created_by IS NULL AND v_server_is_local IS TRUE AND v_federation_enabled IS TRUE) THEN
             NEW.federation_status := 'skipped';
             RETURN NEW;
         END IF;
@@ -965,24 +1129,43 @@ BEGIN
             ), 5, 5, 900
         );
     ELSIF TG_OP = 'UPDATE' THEN
-        IF NEW.federation_status = 'stub' AND OLD.federation_status IS DISTINCT FROM 'stub' THEN
-            NEW.federation_status := OLD.federation_status;
-        END IF;
-
-        IF OLD.name IS NOT DISTINCT FROM NEW.name
-           AND OLD.archived IS NOT DISTINCT FROM NEW.archived
-           AND OLD.locked IS NOT DISTINCT FROM NEW.locked
-           AND OLD.pinned IS NOT DISTINCT FROM NEW.pinned
-           AND (OLD.applied_tags IS NOT DISTINCT FROM NEW.applied_tags
-                OR current_setting('harmony.forum_tag_cascade', true) = 'on') THEN
-            RETURN NEW;
-        END IF;
-
-        IF v_creator_is_local IS NOT TRUE AND v_server_is_local IS NOT TRUE THEN
-            RETURN NEW;
-        END IF;
-        IF NEW.federation_status = 'stub' THEN
-            RETURN NEW;
+        IF v_server_is_local IS TRUE THEN
+            IF v_federation_enabled IS NOT TRUE THEN
+                RETURN NEW;
+            END IF;
+            IF v_claimed THEN
+                IF v_creator_is_local IS NOT TRUE THEN
+                    PERFORM public.queue_federation_job(
+                        'federate-thread',
+                        jsonb_build_object(
+                            'type', 'create', 'relay', true, 'thread_id', NEW.id, 'channel_id', NEW.channel_id,
+                            'server_id', v_server_id, 'server_is_local', true,
+                            'created_by', NEW.created_by, 'created_at', NEW.created_at
+                        ), 5, 5, 900
+                    );
+                END IF;
+                RETURN NEW;
+            END IF;
+        ELSE
+            IF v_claimed THEN
+                RETURN NEW;
+            END IF;
+            v_actor := public.get_current_profile_id();
+            IF v_actor IS NULL THEN
+                RETURN NEW;
+            END IF;
+            IF pg_trigger_depth() > 1
+               OR (NEW.archived IS TRUE AND OLD.archived IS NOT TRUE
+                   AND OLD.locked IS NOT TRUE AND NEW.locked IS NOT TRUE
+                   AND OLD.name IS NOT DISTINCT FROM NEW.name
+                   AND OLD.pinned IS NOT DISTINCT FROM NEW.pinned
+                   AND OLD.applied_tags IS NOT DISTINCT FROM NEW.applied_tags
+                   AND OLD.last_message_at < now() - make_interval(mins => COALESCE(OLD.auto_archive_duration, 1440))) THEN
+                v_actor := NULL;
+            END IF;
+            IF v_actor IS NULL AND v_creator_is_local IS NOT TRUE THEN
+                RETURN NEW;
+            END IF;
         END IF;
 
         IF NEW.federation_status = 'local' OR NEW.federation_status IS NULL THEN
@@ -994,7 +1177,7 @@ BEGIN
             jsonb_build_object(
                 'type', 'update', 'thread_id', NEW.id, 'channel_id', NEW.channel_id,
                 'server_id', v_server_id, 'server_is_local', COALESCE(v_server_is_local, true),
-                'created_by', NEW.created_by
+                'created_by', NEW.created_by, 'actor', v_actor
             ), 5, 5, 900
         );
     END IF;
@@ -1168,6 +1351,9 @@ GRANT EXECUTE ON FUNCTION public.forum_post_open(uuid, text, uuid[]) TO authenti
 
 -- p_message: content, encrypted, encryption_metadata, megolm_session_id, megolm_message_index,
 -- metadata and media_paths of the starter, as a client inserts a thread message.
+-- AutoMod judges the starter with the post's title (automod_message_guard). A blocked post is
+-- rolled back and leaves the event, alert and timeout of a blocked channel message; the result
+-- is then {thread_id: null, message: null, blocked: <get_automod_block_notice>}.
 CREATE OR REPLACE FUNCTION public.create_forum_post(
     p_channel_id uuid, p_title text, p_tag_ids uuid[] DEFAULT '{}', p_message jsonb DEFAULT '{}')
 RETURNS jsonb
@@ -1178,33 +1364,40 @@ AS $$
 DECLARE
     v_thread uuid;
     v_row jsonb;
-    v_notice jsonb;
+    v_noted text;
 BEGIN
     IF jsonb_typeof(COALESCE(p_message, '{}'::jsonb)) <> 'object' THEN
         RAISE EXCEPTION 'p_message must be an object' USING ERRCODE = '22023';
     END IF;
 
-    PERFORM set_config('harmony.forum_post_open', 'on', true);
-    v_thread := public.forum_post_open(p_channel_id, p_title, p_tag_ids);
-    PERFORM set_config('harmony.forum_post_open', '', true);
+    PERFORM set_config('harmony.automod_noted', '[]', true);
+    BEGIN
+        PERFORM set_config('harmony.forum_post_open', 'on', true);
+        v_thread := public.forum_post_open(p_channel_id, p_title, p_tag_ids);
+        PERFORM set_config('harmony.forum_post_open', '', true);
 
-    INSERT INTO public.messages AS m
-           (channel_id, thread_id, user_id, content, encrypted, encryption_metadata,
-            megolm_session_id, megolm_message_index, metadata, media_paths)
-    SELECT p_channel_id, v_thread, public.get_current_profile_id(), r.content, COALESCE(r.encrypted, false),
-           r.encryption_metadata, r.megolm_session_id, r.megolm_message_index,
-           COALESCE(r.metadata, '{}'::jsonb), r.media_paths
-      FROM jsonb_populate_record(NULL::public.messages, p_message) r
-    RETURNING to_jsonb(m.*) INTO v_row;
+        PERFORM set_config('harmony.forum_starter', v_thread::text, true);
+        INSERT INTO public.messages AS m
+               (channel_id, thread_id, user_id, content, encrypted, encryption_metadata,
+                megolm_session_id, megolm_message_index, metadata, media_paths)
+        SELECT p_channel_id, v_thread, public.get_current_profile_id(), r.content, COALESCE(r.encrypted, false),
+               r.encryption_metadata, r.megolm_session_id, r.megolm_message_index,
+               COALESCE(r.metadata, '{}'::jsonb), r.media_paths
+          FROM jsonb_populate_record(NULL::public.messages, p_message) r
+        RETURNING to_jsonb(m.*) INTO v_row;
+        PERFORM set_config('harmony.forum_starter', '', true);
 
-    -- AutoMod drops a blocked row; the post goes with it.
-    IF v_row IS NULL THEN
-        v_notice := public.get_automod_block_notice(p_channel_id);
-        RAISE EXCEPTION 'AUTOMOD_BLOCKED:%', COALESCE(v_notice ->> 'rule_type', '')
-            USING ERRCODE = 'P0001',
-                  DETAIL = COALESCE(v_notice, '{}'::jsonb)::text,
-                  HINT = COALESCE(v_notice ->> 'message', 'This message was blocked by the server''s AutoMod.');
-    END IF;
+        -- AutoMod drops a blocked row; the post goes with it. SQLSTATE HF001 is this block's own.
+        IF v_row IS NULL THEN
+            v_noted := current_setting('harmony.automod_noted', true);
+            RAISE EXCEPTION 'forum post blocked' USING ERRCODE = 'HF001';
+        END IF;
+    EXCEPTION WHEN SQLSTATE 'HF001' THEN
+        PERFORM public.forum_post_blocked(v_noted::jsonb);
+        RETURN jsonb_build_object('thread_id', NULL, 'message', NULL,
+                                  'blocked', COALESCE(public.get_automod_block_notice(p_channel_id), '{}'::jsonb));
+    END;
+    PERFORM set_config('harmony.automod_noted', '', true);
 
     RETURN jsonb_build_object('thread_id', v_thread, 'message', v_row);
 END;
@@ -1212,6 +1405,105 @@ $$;
 
 REVOKE ALL ON FUNCTION public.create_forum_post(uuid, text, uuid[], jsonb) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.create_forum_post(uuid, text, uuid[], jsonb) TO authenticated, service_role;
+
+-- The record of a blocked post, after the post is rolled back: makes the automod_record_match
+-- calls noted in harmony.automod_noted (20261212100002_forum_post_automod.sql) again. Only
+-- within create_forum_post and execute_channel_webhook, which set harmony.automod_noted. A
+-- caller with a profile records matches of its own messages only.
+CREATE OR REPLACE FUNCTION public.forum_post_blocked(p_noted jsonb)
+RETURNS void
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+    v_caller uuid := public.get_current_profile_id();
+    n jsonb;
+BEGIN
+    IF COALESCE(current_setting('harmony.automod_noted', true), '') = '' THEN
+        RAISE EXCEPTION 'forum_post_blocked follows a noted judgment' USING ERRCODE = '42501';
+    END IF;
+    PERFORM set_config('harmony.automod_noted', '', true);
+
+    FOR n IN SELECT x FROM jsonb_array_elements(COALESCE(p_noted, '[]'::jsonb)) x LOOP
+        IF v_caller IS NOT NULL AND (n ->> 'user_id')::uuid IS DISTINCT FROM v_caller THEN
+            RAISE EXCEPTION 'forum_post_blocked records the caller''s own matches' USING ERRCODE = '42501';
+        END IF;
+        PERFORM public.automod_record_match(
+            (n ->> 'server_id')::uuid, (n ->> 'channel_id')::uuid, (n ->> 'user_id')::uuid,
+            (n ->> 'bot_id')::uuid, (n ->> 'message_id')::uuid, n ->> 'event_type', n -> 'rule',
+            n ->> 'hit', (n ->> 'blocked')::boolean, n -> 'content', (n ->> 'alert_channel')::uuid,
+            n ->> 'author_key', n ->> 'author_name');
+    END LOOP;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.forum_post_blocked(jsonb) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.forum_post_blocked(jsonb) TO authenticated, service_role;
+
+-- AutoMod on a thread's name. A rename is judged as an edit of a text message by the renamer in
+-- the thread's channel (automod_check_message), with a blocked edit's event, alert and timeout.
+-- The renamer is the client, or, for a service_role write, the profile the x-harmony-actor
+-- request header names: federation-backend names the remote actor of a thread write on a server
+-- hosted here (ThreadActivityHandler), the title a remote post takes from its ChatThread
+-- included. A service_role write naming no actor is not judged. A blocked name keeps the old one
+-- and the row's other changes apply: the UPDATE returns its row under any Accept, so PostgREST
+-- rolls no record back (harmony.automod_noted, 20261212100002_forum_post_automod.sql). Sorts
+-- after the name's sanitizing and ahead of trigger_federate_thread, which then sees no rename. A
+-- new forum post's title is judged with its starter (automod_message_guard).
+CREATE OR REPLACE FUNCTION public.automod_thread_name_guard()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+    v_judged public.messages;
+    v_passed boolean;
+    v_renamer uuid;
+    v_header text;
+BEGIN
+    -- Imported history is not moderated; read inline, as automod_message_guard reads it.
+    IF current_setting('harmony.history_import', true) = 'true' THEN
+        RETURN NEW;
+    END IF;
+    IF NEW.name IS NOT DISTINCT FROM OLD.name THEN
+        RETURN NEW;
+    END IF;
+    IF current_user = 'authenticated' THEN
+        v_renamer := public.get_current_profile_id();
+    ELSIF current_user = 'service_role' THEN
+        BEGIN
+            v_header := NULLIF(current_setting('request.headers', true), '')::jsonb ->> 'x-harmony-actor';
+        EXCEPTION WHEN invalid_text_representation THEN
+            v_header := NULL;
+        END;
+        IF v_header ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN
+            v_renamer := v_header::uuid;
+        END IF;
+    END IF;
+    IF v_renamer IS NULL THEN
+        RETURN NEW;
+    END IF;
+    v_judged.channel_id := NEW.channel_id;
+    v_judged.user_id := v_renamer;
+    v_judged.content := jsonb_build_array(jsonb_build_object('type', 'text', 'text', NEW.name));
+    v_judged.encrypted := false;
+    PERFORM set_config('harmony.automod_noted', '[]', true);
+    v_passed := public.automod_check_message(v_judged, 'UPDATE', current_user::text);
+    PERFORM set_config('harmony.automod_noted', '', true);
+    IF NOT v_passed THEN
+        NEW.name := OLD.name;
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.automod_thread_name_guard() FROM PUBLIC, anon, authenticated;
+
+DROP TRIGGER IF EXISTS trg_moderate_thread_name ON public.threads;
+CREATE TRIGGER trg_moderate_thread_name
+    BEFORE UPDATE OF name ON public.threads
+    FOR EACH ROW EXECUTE FUNCTION public.automod_thread_name_guard();
 
 -- The post's author while it is unlocked, or MANAGE_THREADS.
 CREATE OR REPLACE FUNCTION public.set_forum_post_tags(p_thread_id uuid, p_tag_ids uuid[])
@@ -1479,9 +1771,13 @@ $$;
 REVOKE ALL ON FUNCTION public.update_forum_settings(uuid, text, text, boolean, text, uuid) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.update_forum_settings(uuid, text, text, boolean, text, uuid) TO authenticated, service_role;
 
--- p_tags: the forum's whole tag list, in order, [{id?, name, emoji?, emoji_id?, moderated?}].
--- Tags left out are deleted; an item without a known id of this forum is added.
-CREATE OR REPLACE FUNCTION public.save_forum_tags(p_channel_id uuid, p_tags jsonb)
+-- p_tags: tags in order, [{id?, name, emoji?, emoji_id?, moderated?}]. An item with the id of a
+-- tag of this forum changes that tag; any other item adds one. p_removed: ids of the tags to
+-- delete. A tag in neither keeps its fields and follows the listed ones, so a list read before
+-- another writer added a tag leaves that tag. The lock is bot_save_forum_tag's: the limit of 20
+-- and the distinct names hold across writers.
+DROP FUNCTION IF EXISTS public.save_forum_tags(uuid, jsonb);
+CREATE OR REPLACE FUNCTION public.save_forum_tags(p_channel_id uuid, p_tags jsonb, p_removed uuid[] DEFAULT '{}')
 RETURNS SETOF public.forum_tags
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -1496,16 +1792,19 @@ DECLARE
     v_emoji text;
     v_emoji_id uuid;
     v_keep uuid[] := '{}';
+    v_listed uuid[] := '{}';
     v_names text[] := '{}';
 BEGIN
     IF jsonb_typeof(COALESCE(p_tags, '[]'::jsonb)) <> 'array' THEN
         RAISE EXCEPTION 'p_tags must be an array' USING ERRCODE = '22023';
     END IF;
-    IF jsonb_array_length(COALESCE(p_tags, '[]'::jsonb)) > 20 THEN
-        RAISE EXCEPTION 'FORUM_TAGS_LIMIT' USING ERRCODE = '22023', HINT = 'A forum has at most 20 tags.';
-    END IF;
 
-    -- Ids of this forum the list keeps.
+    PERFORM pg_advisory_xact_lock(hashtext('forum_tags:' || p_channel_id::text));
+
+    DELETE FROM public.forum_tags ft
+     WHERE ft.channel_id = p_channel_id AND ft.id = ANY (COALESCE(p_removed, '{}'));
+
+    -- Ids of this forum the list names.
     SELECT COALESCE(array_agg(ft.id), '{}') INTO v_keep
       FROM public.forum_tags ft
      WHERE ft.channel_id = p_channel_id
@@ -1513,8 +1812,14 @@ BEGIN
                        FROM jsonb_array_elements(COALESCE(p_tags, '[]'::jsonb)) e
                       WHERE (e ->> 'id') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$');
 
-    DELETE FROM public.forum_tags ft
+    -- Names of the tags the list leaves alone.
+    SELECT COALESCE(array_agg(lower(ft.name)), '{}') INTO v_names
+      FROM public.forum_tags ft
      WHERE ft.channel_id = p_channel_id AND NOT (ft.id = ANY (v_keep));
+
+    IF jsonb_array_length(COALESCE(p_tags, '[]'::jsonb)) + cardinality(v_names) > 20 THEN
+        RAISE EXCEPTION 'FORUM_TAGS_LIMIT' USING ERRCODE = '22023', HINT = 'A forum has at most 20 tags.';
+    END IF;
 
     FOR v_item IN SELECT e FROM jsonb_array_elements(COALESCE(p_tags, '[]'::jsonb)) e LOOP
         IF jsonb_typeof(v_item) <> 'object' THEN
@@ -1547,22 +1852,32 @@ BEGIN
         IF v_id IS NULL THEN
             INSERT INTO public.forum_tags (channel_id, name, emoji, emoji_id, moderated, position)
             VALUES (p_channel_id, v_name, v_emoji, v_emoji_id,
-                    COALESCE((v_item ->> 'moderated')::boolean, false), v_pos);
+                    COALESCE((v_item ->> 'moderated')::boolean, false), v_pos)
+            RETURNING id INTO v_id;
         ELSE
             UPDATE public.forum_tags
                SET name = v_name, emoji = v_emoji, emoji_id = v_emoji_id,
                    moderated = COALESCE((v_item ->> 'moderated')::boolean, false), position = v_pos
              WHERE id = v_id;
         END IF;
+        v_listed := v_listed || v_id;
         v_pos := v_pos + 1;
     END LOOP;
+
+    UPDATE public.forum_tags ft
+       SET position = o.position
+      FROM (SELECT x.id,
+                   (v_pos - 1 + row_number() OVER (ORDER BY x.position, x.created_at, x.id))::integer AS position
+              FROM public.forum_tags x
+             WHERE x.channel_id = p_channel_id AND NOT (x.id = ANY (v_listed))) o
+     WHERE ft.id = o.id AND ft.position IS DISTINCT FROM o.position;
 
     PERFORM public.forum_changed(p_channel_id);
     RETURN QUERY SELECT * FROM public.forum_tags WHERE channel_id = p_channel_id ORDER BY position, created_at;
 END;
 $$;
 
-REVOKE ALL ON FUNCTION public.save_forum_tags(uuid, jsonb) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.save_forum_tags(uuid, jsonb) TO authenticated, service_role;
+REVOKE ALL ON FUNCTION public.save_forum_tags(uuid, jsonb, uuid[]) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.save_forum_tags(uuid, jsonb, uuid[]) TO authenticated, service_role;
 
 COMMIT;

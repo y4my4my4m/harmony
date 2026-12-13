@@ -112,7 +112,9 @@
         <ul v-if="shares.length" class="drive-share__list" data-testid="drive-share-list">
           <li v-for="share in shares" :key="share.id" class="drive-share__item">
             <Icon :name="share.scope === 'user' ? 'user' : share.scope === 'server' ? 'server' : 'hash'" :size="15" />
-            <span class="drive-share__item-name">{{ share.target_name || share.target_id }}</span>
+            <span v-if="share.scope === 'user'" class="drive-share__item-name"><DisplayName :user-id="share.target_id" :fallback="share.target_name || share.target_id || undefined" /></span>
+            <!-- eslint-disable-next-line vue/no-restricted-syntax -- a server or a channel, not a person -->
+            <span v-else class="drive-share__item-name">{{ share.target_name || share.target_id }}</span>
             <span class="drive-share__item-kind">{{ t(`drive.share.scope.${share.scope}`) }}</span>
             <button type="button" class="drive-icon-btn" :aria-label="t('drive.share.remove', { name: share.target_name || '' })" @click="removeShare(share.id)">
               <Icon name="x" :size="15" />

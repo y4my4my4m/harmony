@@ -3,6 +3,19 @@
  *
  * Processes federate-thread jobs (thread creation, updates and deletes)
  * Federates threads to remote instances
+ *
+ * Who signs a Create or Update (trigger_queue_thread_federation, 20261203100001):
+ *
+ *   on the host   the thread's creator while that is a local account in standing: an accepted,
+ *                 unbanned member or the owner. The server's Group for every other thread: one a
+ *                 member of another instance opened (the relay of its Create to the other copies,
+ *                 data.relay, and any later change), one no profile opened (a bot, a webhook, a
+ *                 bridge: attributedTo the Group, harmony:author naming the opener, as on that
+ *                 Group's messages), and one whose creator left or is banned, whose signature a
+ *                 copy refuses. Harmony before 1.9.10 takes a thread from its creator only.
+ *   on a copy     the member who made the change (data.actor) when that is not the thread's
+ *                 creator: the host applies it by that member's MANAGE_THREADS and tells every
+ *                 copy. Else the creator of a thread opened here. Any other thread stays here.
  */
 
 import { getSupabaseClient } from '../../config/supabase.js';
@@ -11,8 +24,12 @@ import { logger } from '../../utils/logger.js';
 import config from '../../config/index.js';
 import type { FederationJobData } from '../BullMQManager.js';
 import { createThreadActivity, createThreadDeleteActivity } from '../../activitypub/ThreadActivityHandler.js';
+import { groupAuthorOf, type GroupAuthor } from '../../activitypub/groupAuthor.js';
+import { groupIdOf } from '../../activitypub/groupId.js';
 import { getChannelRecipientGroups } from '../../utils/federationUtils.js';
 import { urlHost } from '../../utils/apOrigin.js';
+
+type Supabase = ReturnType<typeof getSupabaseClient>;
 
 function urlHostname(value: string): string | null {
   try {
@@ -73,6 +90,43 @@ export async function handleThreadDeleteJob(data: FederationJobData): Promise<vo
   logger.info(`Thread ${thread_id} delete federated to ${groups.length} instances`);
 }
 
+/** An accepted, unbanned member of the server, or its owner. */
+async function inStanding(supabase: Supabase, server: { id: string; owner?: string | null }, profileId: string): Promise<boolean> {
+  const [{ data: ban }, { data: membership }] = await Promise.all([
+    supabase.from('server_bans').select('id').eq('server_id', server.id).eq('user_id', profileId).maybeSingle(),
+    supabase.from('user_servers').select('status').eq('server_id', server.id).eq('user_id', profileId).maybeSingle(),
+  ]);
+  if (ban) return false;
+  return membership?.status === 'accepted' || server.owner === profileId;
+}
+
+/**
+ * The bot, webhook or bridged person who opened a thread no profile opened: named by the
+ * thread's "started a thread" notice, else by its first message.
+ */
+async function threadOpener(supabase: Supabase, threadId: string, parent: { metadata?: any }): Promise<GroupAuthor | null> {
+  const notice = parent.metadata?.type === 'thread_created' ? parent.metadata : null;
+  let source: { bot_id?: string | null; metadata?: any } | null = null;
+  if (notice && (notice.actor_bot_id || notice.discord_user || notice.matrix_user)) {
+    source = { bot_id: notice.actor_bot_id ?? null, metadata: notice };
+  } else {
+    const { data: first } = await supabase
+      .from('messages')
+      .select('bot_id, metadata')
+      .eq('thread_id', threadId)
+      .not('bot_id', 'is', null)
+      .order('created_at', { ascending: true })
+      .limit(1)
+      .maybeSingle();
+    source = first ?? null;
+  }
+  if (!source) return null;
+  const { data: bot } = source.bot_id
+    ? await supabase.from('bots').select('id, username, display_name, avatar_url').eq('id', source.bot_id).maybeSingle()
+    : { data: null };
+  return groupAuthorOf(source, bot);
+}
+
 export async function handleThreadJob(data: FederationJobData): Promise<void> {
   const supabase = getSupabaseClient();
   const { thread_id, server_id, type } = data;
@@ -98,6 +152,8 @@ export async function handleThreadJob(data: FederationJobData): Promise<void> {
           server:servers!channels_server_id_fkey(
             id,
             name,
+            owner,
+            ap_id,
             federation_enabled,
             is_local_server,
             federation_inbox_url
@@ -134,47 +190,54 @@ export async function handleThreadJob(data: FederationJobData): Promise<void> {
     const standalone = parentMessage.metadata?.type === 'thread_created';
     const channel = (thread as any).channel;
     const server = channel?.server;
-    const creator = (thread as any).creator;
+    const creator = (thread as any).creator as { id: string; username: string; federated_id: string | null; is_local: boolean | null } | null;
 
-    if (!server || !creator) {
-      logger.error(`Missing required thread data: server=${!!server}, channel=${!!channel}, creator=${!!creator}`);
+    if (!server) {
+      logger.error(`Missing required thread data: server=${!!server}, channel=${!!channel}`);
       return;
     }
 
-    logger.info(`Thread "${thread.name}" data: creator.is_local=${creator.is_local}, server.is_local=${server.is_local_server}, federation_enabled=${server.federation_enabled}, channel=${channel.name} (${channel.id})`);
+    const hosted = server.is_local_server === true;
+    logger.info(`Thread "${thread.name}" data: creator.is_local=${creator?.is_local ?? 'none'}, server.is_local=${server.is_local_server}, federation_enabled=${server.federation_enabled}, channel=${channel.name} (${channel.id})`);
 
-    // A thread of a server hosted here opened by a member of another instance federates from
-    // the server's Group: the relay of a copy's thread to the other copies (data.relay), and
-    // any later change, a moderator's included (trigger_queue_thread_federation, 20261203100001).
-    const fromGroup = !creator.is_local && server.is_local_server === true;
-    if (!creator.is_local && !fromGroup) {
-      logger.info('Thread creator is not local, skipping federation');
-      return;
-    }
-
-    const creatorApId = creator.federated_id || 
-      `https://${hostDomain}/users/${creator.username}`;
-
+    const actorUrlOf = (profile: { username: string; federated_id: string | null }) =>
+      profile.federated_id || `https://${hostDomain}/users/${profile.username}`;
     // Use consistent channel AP URL format: https://domain/servers/{serverId}/channels/{channelId}
     // This matches how handleChannelCreated federates channels (object.id = serverUrl/channels/channelId)
     const serverUrl = `https://${hostDomain}/servers/${server.id}`;
     const channelApId = channel.ap_id || `${serverUrl}/channels/${channel.id}`;
-    const parentMessageApId = parentMessage.metadata?.ap_id || 
+    const parentMessageApId = parentMessage.metadata?.ap_id ||
       `https://${hostDomain}/messages/${parentMessage.id}`;
+    // A thread no profile opened is attributed to its server's Group.
+    const creatorApId = creator ? actorUrlOf(creator) : groupIdOf(server);
 
     logger.info(`Thread AP IDs: channelApId=${channelApId}, parentMessageApId=${parentMessageApId}, creatorApId=${creatorApId}`);
 
     // CASE 1: Remote server - federate thread to that server's inbox
-    if (!fromGroup && !server.is_local_server && server.federation_inbox_url) {
+    if (!hosted) {
+      let signer: { id: string; username: string; federated_id: string | null } | null = creator?.is_local ? creator : null;
+      if (type === 'update' && typeof data.actor === 'string' && data.actor !== creator?.id) {
+        const { data: actor } = await supabase
+          .from('profiles')
+          .select('id, username, federated_id, is_local')
+          .eq('id', data.actor)
+          .maybeSingle();
+        if (actor?.is_local === true) signer = actor;
+      }
+      if (!signer || !server.federation_inbox_url) {
+        logger.info(`Thread ${thread_id} of a server hosted elsewhere has no local signer; its ${type} stays here`);
+        return;
+      }
+
       logger.info(`Federating thread to remote server inbox: ${server.federation_inbox_url}`);
-      
+
       const threadActivity = createThreadActivity(
         type === 'create' ? 'Create' : 'Update',
         thread,
         channelApId,
         parentMessageApId,
         creatorApId,
-        creatorApId,
+        actorUrlOf(signer),
         server.id,
         channel.name,
         channel.id,
@@ -184,14 +247,16 @@ export async function handleThreadJob(data: FederationJobData): Promise<void> {
       await DeliveryQueue.enqueue(
         threadActivity,
         server.federation_inbox_url,
-        creator.id,
+        signer.id,
         5
       );
 
-      await supabase
-        .from('threads')
-        .update({ federation_status: 'completed' })
-        .eq('id', thread_id);
+      if (creator?.is_local) {
+        await supabase
+          .from('threads')
+          .update({ federation_status: 'completed' })
+          .eq('id', thread_id);
+      }
 
       logger.info(`Thread federated to ${server.federation_inbox_url}`);
       return;
@@ -203,12 +268,19 @@ export async function handleThreadJob(data: FederationJobData): Promise<void> {
 
       if (remoteMemberGroups.length === 0) {
         logger.info('No remote members, skipping thread federation');
+        // trigger_queue_thread_delete_federation reads 'skipped' on a thread no profile opened
+        // as never federated; its messages reach members who join later.
         await supabase
           .from('threads')
-          .update({ federation_status: 'skipped' })
+          .update({ federation_status: creator ? 'skipped' : 'completed' })
           .eq('id', thread_id);
         return;
       }
+
+      const creatorSigns = creator?.is_local === true
+        && (type === 'create' || await inStanding(supabase, server, creator.id));
+      const fromGroup = !creatorSigns;
+      const opener = creator ? null : await threadOpener(supabase, thread.id, parentMessage);
 
       const threadActivity = createThreadActivity(
         type === 'create' ? 'Create' : 'Update',
@@ -220,7 +292,8 @@ export async function handleThreadJob(data: FederationJobData): Promise<void> {
         server.id,
         channel.name,
         channel.id,
-        standalone
+        standalone,
+        opener
       );
       // The creator's own instance opened the thread; it hears of later changes only.
       const creatorHosts = new Set([urlHost(creatorApId), urlHostname(creatorApId)].filter(Boolean));
@@ -235,7 +308,7 @@ export async function handleThreadJob(data: FederationJobData): Promise<void> {
           to: group.member_ap_ids,
           cc: threadActivity.cc,
         };
-        await DeliveryQueue.enqueue(activityWithRecipients, inbox, fromGroup ? { serverId: server.id } : creator.id, 5);
+        await DeliveryQueue.enqueue(activityWithRecipients, inbox, fromGroup ? { serverId: server.id } : creator!.id, 5);
         logger.info(`Thread queued for ${group.instance} (${group.member_count} members)`);
       }
 

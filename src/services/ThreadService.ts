@@ -13,9 +13,11 @@ import {
 } from '@/services/core/channelMessageEncryption'
 import { messageTextLength } from '@/utils/messageContentUtils'
 import { messageLimits } from '@/services/core/messageLimits'
-import { blockedMessageRejection, moderationRejectionFromError } from '@/services/AutoModService'
+import { blockedMessageRejection, moderationRejectionFromError, notifyBlockedRename } from '@/services/AutoModService'
 import { hasCapability } from '@/services/instanceCapabilities'
 import { processMessageDecryption } from '@/utils/messageDecryption'
+import { botAuthorId } from '@/utils/messageAuthor'
+import { userDataService } from '@/services/userDataService'
 
 // Thread Types
 
@@ -176,7 +178,7 @@ class ThreadService {
         ? supabase.from('profiles').select('username, display_name, avatar_url').eq('id', data.created_by).single()
         : null
       const parentRead = data.parent_message_id
-        ? supabase.from('messages').select('id, channel_id, content, encrypted, encryption_metadata, is_pinned, user_id, bot_id, created_at, is_system, metadata, bot:bots!messages_bot_id_fkey(id, username, display_name, avatar_url)').eq('id', data.parent_message_id).single()
+        ? supabase.from('messages').select('id, channel_id, content, encrypted, encryption_metadata, is_pinned, user_id, bot_id, created_at, is_system, metadata').eq('id', data.parent_message_id).single()
         : null
       const membershipRead = (async () => {
         try {
@@ -200,7 +202,7 @@ class ThreadService {
       const channelData = channelRes?.data ?? null
       const creatorData = creatorRes?.data ?? null
       const parentMessage = parentRes?.data
-        ? (await this.readableMessages([parentRes.data as unknown as Message]))[0]
+        ? await this.withBotAuthor((await this.readableMessages([parentRes.data as unknown as Message]))[0])
         : null
 
       const thread: ThreadWithDetails = {
@@ -220,6 +222,22 @@ class ThreadService {
       debug.error('Failed to fetch thread:', error)
       return null
     }
+  }
+
+  /**
+   * The message with `bot` set from the user cache when a bot is its author (botAuthorId):
+   * getForeignAuthor reads the name and avatar there. Unchanged when the bot cannot be read.
+   */
+  private async withBotAuthor(message: Message): Promise<Message> {
+    const botId = botAuthorId(message)
+    if (!botId) return message
+    await userDataService.ensureBotsLoaded([botId])
+    const bot = userDataService.getUser(botId)
+    if (!bot) return message
+    return {
+      ...message,
+      bot: { id: bot.id, username: bot.username, display_name: bot.displayName, avatar_url: bot.avatarUrl ?? null },
+    } as Message
   }
 
   /**
@@ -446,6 +464,10 @@ class ThreadService {
       if (!data) {
         debug.error('Thread update returned no data - insufficient permissions or thread not found')
         return null
+      }
+      // AutoMod keeps the old name in place of a blocked one (automod_thread_name_guard).
+      if (typeof params.name === 'string' && (data as Thread).name !== params.name.trim()) {
+        await notifyBlockedRename((data as Thread).channel_id)
       }
 
       // Invalidate cache

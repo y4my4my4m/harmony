@@ -2,7 +2,7 @@ import { getSupabaseClient } from '../config/supabase.js';
 import { logger } from '../utils/logger.js';
 import config from '../config/index.js';
 import { SignatureService } from './SignatureService.js';
-import { sameOrigin } from '../utils/apOrigin.js';
+import { sameOrigin, sameUrl } from '../utils/apOrigin.js';
 import {
   authorizeChannelWrite,
   resolveMessageInChannel,
@@ -11,21 +11,31 @@ import {
 } from './channelWriteAuthz.js';
 import { HARMONY_NS } from './harmonyContext.js';
 import { copyOfGroup } from './copyOfGroup.js';
+import { isServerBlockedHere } from './instanceServerBlocks.js';
+import {
+  HARMONY_AUTHOR,
+  parseGroupAuthor,
+  remoteAuthorMetadata,
+  wireGroupAuthor,
+  type GroupAuthor,
+} from './groupAuthor.js';
 import {
   creatorPostTags,
   forumTagRules,
+  HARMONY_AUTO_ARCHIVED,
   parseAppliedTags,
   parsePinned,
   threadForumProperties,
-  type ForumTagRules,
 } from './forumFederation.js';
 
 /** A server's Group actor: https://<host>/servers/<uuid>. */
 const GROUP_ACTOR = /\/servers\/([a-f0-9-]{36})$/i;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 type ExistingThread = {
   id: string;
   channel_id: string;
+  parent_message_id: string | null;
   ap_id: string | null;
   federation_status: string | null;
   applied_tags?: string[] | null;
@@ -33,6 +43,9 @@ type ExistingThread = {
   locked?: boolean | null;
   creator: { federated_id: string | null } | null;
 };
+
+const THREAD_COLUMNS =
+  'id, channel_id, parent_message_id, ap_id, federation_status, applied_tags, pinned, locked, creator:profiles!threads_created_by_fkey(federated_id)';
 
 /**
  * Thread ActivityPub Types
@@ -102,6 +115,7 @@ export function threadToActivityPub(
     messageCount: thread.message_count,
     memberCount: thread.member_count,
     lastMessageAt: thread.last_message_at,
+    ...(thread.archived === true ? { [HARMONY_AUTO_ARCHIVED]: thread.auto_archived === true } : {}),
     ...threadForumProperties(thread),
   };
 
@@ -111,6 +125,13 @@ export function threadToActivityPub(
   return obj as ThreadObject;
 }
 
+/** lastMessageAt of a ChatThread, never later than now; undefined when it names no time. */
+export function sentLastMessageAt(object: unknown): string | undefined {
+  const value = (object as Record<string, unknown> | null | undefined)?.lastMessageAt;
+  const time = typeof value === 'string' ? Date.parse(value) : NaN;
+  return Number.isNaN(time) ? undefined : new Date(Math.min(time, Date.now())).toISOString();
+}
+
 /**
  * Convert ActivityPub Thread object to database format
  */
@@ -118,7 +139,7 @@ export function activityPubToThread(
   apThread: ThreadObject,
   channelId: string,
   parentMessageId: string,
-  createdById: string
+  createdById: string | null
 ): any {
   return {
     channel_id: channelId,
@@ -130,65 +151,95 @@ export function activityPubToThread(
     auto_archive_duration: apThread.autoArchiveDuration || 1440,
     message_count: apThread.messageCount || 0,
     member_count: apThread.memberCount || 0,
-    last_message_at: apThread.lastMessageAt,
+    last_message_at: sentLastMessageAt(apThread),
     ap_id: apThread.id,
     federation_status: 'synced',
   };
 }
 
+/** Notice metadata naming the opener of a thread no profile opened (groupAuthor.ts). */
+function noticeOpener(author: GroupAuthor | null): Record<string, unknown> {
+  if (!author) return {};
+  const { remote_author: _remote, ...bridged } = remoteAuthorMetadata(author);
+  return { actor_name: author.name, ...bridged };
+}
+
 /**
  * Inbound ChatThread activities from the shared inbox and server inboxes.
  *
- * `activity.actor` is the verified signer. Create requires attributedTo (when
- * present) to be the signer and the thread id to be on the signer's host; the
- * thread's channel, parent message and any existing row are resolved within one
- * channel, and the write passes authorizeChannelWrite. Update comes from the
- * thread's creator; Delete from its creator or from the Group of the copy that
- * holds the thread's channel. Add and Remove (thread membership) name the signer
- * as subject. `opts.serverId` confines a server inbox to its own channels.
+ * `activity.actor` is the verified signer. `opts.serverId` confines a server inbox to its own
+ * channels. The thread's channel, parent message and any existing row are resolved within one
+ * channel, and the write passes authorizeChannelWrite.
  *
- * The Group of a copy held here also signs Create and Update of its server's threads: a thread
- * another of its copies opened, and changes the host made, a moderator's included. The thread's
- * creator (attributedTo) is then the author, a member of the copy, and the Group vouches for the
- * write, as for a relay (groupRelay.ts).
+ * Who writes:
+ *   Create   the thread's creator: attributedTo is the signer and the thread id is on the
+ *            signer's host. The same Create claims a stub (threadStubs.ts); no other row
+ *            changes owner.
+ *   Update   on a server hosted here, the thread's creator or a member holding MANAGE_THREADS
+ *            in the channel; on a copy, the thread's creator, an account on the server's host.
+ *   Delete   the thread's creator.
+ *   Add, Remove (thread membership) name the signer as subject.
+ * The Group of a copy held here signs Create, Update and Delete for its server's threads: the
+ * Create of a thread another copy opened (attributedTo that member, who must be a member of the
+ * copy) or that no profile opened (attributedTo the Group, harmony:author naming a bot, a
+ * webhook or a bridged person; created_by stays null), and the host's state of any thread as an
+ * Update, a moderator's change included. A blocked copy takes none.
  *
- * Forum posts (forumFederation.ts): harmony:appliedTags and harmony:pinned apply when present.
- * On a server hosted here the creator changes a moderated tag, the lock and the pin only with
- * MANAGE_THREADS, and a locked post not at all; a Create needs a forum's required tag. Post
- * counts of a forum are this instance's own.
+ * What a write stores. A copy takes the state as sent: its host decided. A server hosted here
+ * gives a remote actor what guard_thread_client_write and the forum RPCs give a client:
+ *   - locked changes only with MANAGE_THREADS, and a locked thread takes no change without it;
+ *   - a forum post's pin and moderated tags change only with MANAGE_THREADS, and a new post
+ *     needs a forum's required tag (forumFederation.ts);
+ *   - counts are this instance's own.
+ * last_message_at follows the messages held here; a thread holding none takes lastMessageAt,
+ * never later than now.
+ * harmony:autoArchived of a closed thread is stored as sent (threads.auto_archived): the cause of
+ * a close places a forum post in the list or under Closed, and gives its sender nothing else.
+ *
+ * A post of a forum hosted here opens with its first message, as create_forum_post: the Create
+ * of a post not yet held is checked and answered `pending`, and applies when the message names
+ * the post (threadStubs.ts heldThreadCreate). The message passes AutoMod as any other; a
+ * refused one opens no post.
  */
 export async function handleThreadActivity(
   activity: ThreadActivity,
   opts: { serverId?: string; ensureRemoteUser?: (actorUrl: string) => Promise<{ id: string } | null> } = {},
-): Promise<{ success: boolean; error?: string }> {
+): Promise<{ success: boolean; error?: string; pending?: boolean }> {
   const supabase = getSupabaseClient();
   const signerUrl: string | undefined =
     typeof activity.actor === 'string' ? activity.actor : (activity.actor as any)?.id;
   if (!signerUrl) return { success: false, error: 'Missing actor' };
+  const object = activity.object as any;
 
-  // Create or Update by the Group of a copy held here.
+  // Create, Update or Delete by the Group of a copy held here.
   let relay: { group: string; serverId: string } | null = null;
-  if ((activity.type === 'Create' || activity.type === 'Update') && GROUP_ACTOR.test(signerUrl)) {
+  if (['Create', 'Update', 'Delete'].includes(activity.type) && GROUP_ACTOR.test(signerUrl)) {
     const copy = await copyOfGroup(supabase, signerUrl);
     if (!copy?.ap_id) return { success: false, error: 'Signer is not the Group of a copy here' };
     if (opts.serverId && opts.serverId !== copy.id) return { success: false, error: 'Group of another server' };
+    if (await isServerBlockedHere(supabase, copy.id)) {
+      return { success: false, error: 'server is blocked on this instance' };
+    }
     relay = { group: copy.ap_id, serverId: copy.id };
     opts = { ...opts, serverId: copy.id };
   }
-  const relayedCreator = relay && activity.type === 'Create'
-    ? (typeof (activity.object as any)?.attributedTo === 'string' ? (activity.object as any).attributedTo as string : null)
-    : null;
-  if (relay && activity.type === 'Create' && !relayedCreator) {
+  const attributedTo: string | null = typeof object?.attributedTo === 'string' ? object.attributedTo : null;
+  // A thread no profile opened is its Group's own.
+  const groupOwn = !!relay && activity.type === 'Create' && !!attributedTo && sameUrl(attributedTo, relay.group);
+  const relayedCreator = relay && activity.type === 'Create' && !groupOwn ? attributedTo : null;
+  if (relay && activity.type === 'Create' && !attributedTo) {
     return { success: false, error: 'Relayed thread names no creator' };
   }
   // The author of the write: the signer, or the creator a Group relays.
   const actorUrl: string = relayedCreator ?? signerUrl;
 
-  // The thread's channel, confined to opts.serverId, authorized for `kind`.
+  type Authorized = { ok: true; serverId: string; userId: string | null; hosted: boolean };
+  // The thread's channel, confined to opts.serverId, authorized for `kind`. The Group speaks for
+  // its own server with no member to authorize: userId is null.
   const authorizeThreadChannel = async (
     channelId: string,
     kind: ChannelWriteKind,
-  ): Promise<{ ok: true; serverId: string; userId: string } | { ok: false; error: string }> => {
+  ): Promise<Authorized | { ok: false; error: string }> => {
     const { data: channel } = await supabase
       .from('channels')
       .select('id, server_id')
@@ -198,107 +249,143 @@ export async function handleThreadActivity(
     if (opts.serverId && channel.server_id !== opts.serverId) {
       return { ok: false, error: 'Channel is not in this server' };
     }
+    if (relay && !relayedCreator) {
+      const { data: server } = await supabase
+        .from('servers')
+        .select('suspended_at')
+        .eq('id', channel.server_id)
+        .maybeSingle();
+      if (server?.suspended_at && kind === 'thread_create') return { ok: false, error: 'server suspended' };
+      return { ok: true, serverId: channel.server_id, userId: null, hosted: false };
+    }
     const authz = await authorizeChannelWrite(supabase, {
       actorUrl, serverId: channel.server_id, channelId: channel.id, kind,
       ...(relay ? { relayedBy: relay.group } : {}),
     });
     if (!authz.ok) return { ok: false, error: authz.reason };
-    return { ok: true, serverId: channel.server_id, userId: authz.userId };
+    return { ok: true, serverId: channel.server_id, userId: authz.userId, hosted: authz.server.is_local_server !== false };
   };
 
-  // Update and Delete: the thread named by ap_id, written by its creator.
-  const loadOwnedThread = async (
-    threadApId: string | undefined,
-  ): Promise<{ ok: true; id: string; thread: any; serverId: string; userId: string } | { ok: false; error: string }> => {
-    if (!threadApId) return { ok: false, error: 'Missing thread id' };
-    const { data: thread } = await supabase
+  // The thread `threadApId` names: by ap_id, or, under this instance's own URL, the row it
+  // federated itself (no ap_id).
+  const loadThread = async (threadApId: unknown): Promise<ExistingThread | null> => {
+    if (typeof threadApId !== 'string' || !threadApId) return null;
+    const { data: byApId } = await supabase
       .from('threads')
-      .select('id, channel_id, applied_tags, pinned, locked, creator:profiles!threads_created_by_fkey(federated_id)')
+      .select(THREAD_COLUMNS)
       .eq('ap_id', threadApId)
       .maybeSingle();
-    if (!thread) return { ok: false, error: 'Thread not found' };
-    const creatorUrl = (thread as any).creator?.federated_id as string | null | undefined;
-    if (!creatorUrl || !SignatureService.verifyActorMatch(actorUrl, creatorUrl)) {
-      return { ok: false, error: 'Signer is not the thread creator' };
-    }
-    const authz = await authorizeThreadChannel(thread.channel_id, 'edit');
-    if (!authz.ok) return authz;
-    return { ok: true, id: thread.id, thread, serverId: authz.serverId, userId: authz.userId };
-  };
-
-  // Delete by the Group of a server hosted elsewhere: the thread is found by ap_id in that
-  // server's copy, or, for a thread this instance federated itself (no ap_id), by its id here.
-  const loadGroupThread = async (
-    threadApId: string,
-  ): Promise<{ ok: true; id: string; thread: any; serverId: string } | { ok: false; error: string }> => {
-    if (!GROUP_ACTOR.test(actorUrl)) return { ok: false, error: 'Signer is not a Group' };
-    const server = await copyOfGroup(supabase, actorUrl);
-    if (!server?.ap_id) {
-      return { ok: false, error: 'Signer is not the Group of a copy here' };
-    }
+    if (byApId) return byApId as unknown as ExistingThread;
     const ownPrefix = `https://${config.INSTANCE_DOMAIN}/threads/`;
     const ownId = threadApId.startsWith(ownPrefix) ? threadApId.slice(ownPrefix.length) : null;
-    let query = supabase.from('threads').select('id, channel_id, applied_tags, pinned, locked, channel:channels!threads_channel_id_fkey(server_id)');
-    query = ownId && /^[0-9a-f-]{36}$/i.test(ownId)
-      ? query.eq('id', ownId).is('ap_id', null)
-      : query.eq('ap_id', threadApId);
-    const { data: thread } = await query.maybeSingle();
-    if (!thread) return { ok: false, error: 'Thread not found' };
-    if ((thread as any).channel?.server_id !== server.id) {
-      return { ok: false, error: 'Thread is not in the Group\'s server' };
-    }
-    return { ok: true, id: thread.id, thread, serverId: server.id };
+    if (!ownId || !UUID.test(ownId)) return null;
+    const { data: own } = await supabase
+      .from('threads')
+      .select(THREAD_COLUMNS)
+      .eq('id', ownId)
+      .is('ap_id', null)
+      .maybeSingle();
+    return (own as unknown as ExistingThread | null) ?? null;
   };
 
-  // Forum fields of a Create or Update of post `threadId` in `channelId` by `authorId`: tags,
-  // pin and lock as the rules above allow; none for a thread outside a forum. `fresh`: the post
-  // opens here (insert or stub claim).
-  const forumPostFields = async (
-    threadId: string,
+  // A stub carries the id its first message gave the thread, and an instance before 1.9.10
+  // names a thread under its own host. Its Group names the thread.
+  const loadStubByUuid = async (threadApId: unknown): Promise<ExistingThread | null> => {
+    const uuid = typeof threadApId === 'string' ? threadApId.match(/\/threads\/([a-f0-9-]{36})/i)?.[1] : null;
+    if (!uuid || !UUID.test(uuid)) return null;
+    const { data } = await supabase
+      .from('threads')
+      .select(THREAD_COLUMNS)
+      .eq('id', uuid)
+      .eq('federation_status', THREAD_STUB_STATUS)
+      .maybeSingle();
+    return (data as unknown as ExistingThread | null) ?? null;
+  };
+
+  const holdsManageThreads = async (userId: string | null, serverId: string, channelId: string): Promise<boolean> => {
+    if (!userId) return false;
+    const { data } = await supabase.rpc('has_permission', {
+      p_user_id: userId, p_server_id: serverId, p_permission: 'MANAGE_THREADS', p_channel_id: channelId,
+    });
+    return data === true;
+  };
+
+  // The state this Create or Update stores for a thread of `channelId`, by the rules above.
+  // `asSent`: the host decided. `fresh`: the thread opens here (insert or stub claim).
+  const threadState = async (
     channelId: string,
-    serverId: string,
-    authorId: string,
-    existing: { applied_tags?: string[] | null; pinned?: boolean | null; locked?: boolean | null } | null,
+    asSent: boolean,
+    moderator: boolean,
+    existing: Pick<ExistingThread, 'applied_tags' | 'locked'> | null,
     fresh: boolean,
   ): Promise<{ ok: true; forum: boolean; fields: Record<string, unknown> } | { ok: false; error: string }> => {
-    const object = activity.object as any;
-    const rules: ForumTagRules | null = await forumTagRules(supabase, channelId);
-    if (!rules) return { ok: true, forum: false, fields: {} };
-    const requested = parseAppliedTags(object);
-    const pinned = parsePinned(object);
+    const rules = await forumTagRules(supabase, channelId);
+    const requested = rules ? parseAppliedTags(object) : undefined;
+    const pinned = rules ? parsePinned(object) : undefined;
     const locked = typeof object?.locked === 'boolean' ? object.locked as boolean : undefined;
     const fields: Record<string, unknown> = {};
 
-    const { data: server } = await supabase.from('servers').select('is_local_server').eq('id', serverId).maybeSingle();
-    if (relay || server?.is_local_server === false) {
-      // The host decided; a copy takes the post as sent.
-      if (requested !== undefined) fields.applied_tags = requested;
+    if (!asSent && !fresh && existing?.locked === true && !moderator) {
+      return { ok: false, error: 'the thread is locked' };
+    }
+    if (typeof object?.name === 'string') fields.name = object.name;
+    if (typeof object?.archived === 'boolean') {
+      fields.archived = object.archived;
+      // Absent from Harmony before 1.9.10: track_thread_idle_close then judges the close.
+      if (typeof object[HARMONY_AUTO_ARCHIVED] === 'boolean') {
+        fields.auto_archived = object.archived && object[HARMONY_AUTO_ARCHIVED];
+      }
+    } else if (fresh) {
+      fields.archived = false;
+    }
+    if (Number.isInteger(object?.autoArchiveDuration) && object.autoArchiveDuration > 0) {
+      fields.auto_archive_duration = object.autoArchiveDuration;
+    } else if (fresh) {
+      fields.auto_archive_duration = 1440;
+    }
+
+    if (asSent) {
       if (locked !== undefined) fields.locked = locked;
+      else if (fresh) fields.locked = false;
+      if (requested !== undefined) fields.applied_tags = requested;
       if (pinned !== undefined) fields.pinned = pinned;
-    } else {
-      const { data: moderator } = await supabase.rpc('has_permission', {
-        p_user_id: authorId, p_server_id: serverId, p_permission: 'MANAGE_THREADS', p_channel_id: channelId,
-      });
-      if (!fresh && existing?.locked === true && moderator !== true) return { ok: false, error: 'the post is locked' };
+      return { ok: true, forum: !!rules, fields };
+    }
+
+    if (moderator && locked !== undefined) fields.locked = locked;
+    else if (fresh) fields.locked = false;
+    if (rules) {
       if (requested !== undefined || fresh) {
         const current = fresh ? [] : (existing?.applied_tags ?? []);
-        const { tags, refusal } = creatorPostTags(rules, requested ?? [], current, moderator === true);
+        const { tags, refusal } = creatorPostTags(rules, requested ?? [], current, moderator);
         if (refusal && fresh) return { ok: false, error: refusal };
         if (!refusal || refusal !== 'this forum requires a tag') fields.applied_tags = tags;
       }
-      if (moderator === true) {
-        if (locked !== undefined) fields.locked = locked;
-        if (pinned !== undefined) fields.pinned = pinned;
-      } else if (fresh) {
-        fields.locked = false;
-        fields.pinned = false;
-      }
+      if (moderator && pinned !== undefined) fields.pinned = pinned;
+      else if (fresh) fields.pinned = false;
     }
-    if (fields.pinned === true) {
-      await supabase.from('threads').update({ pinned: false })
-        .eq('channel_id', channelId).eq('pinned', true).neq('id', threadId);
-    }
-    return { ok: true, forum: true, fields };
+    return { ok: true, forum: !!rules, fields };
+  };
+
+  // idx_threads_forum_pinned: one pinned post per forum.
+  const unpinOthers = async (channelId: string, threadId: string): Promise<void> => {
+    await supabase.from('threads').update({ pinned: false })
+      .eq('channel_id', channelId).eq('pinned', true).neq('id', threadId);
+  };
+
+  const lastMessageAt = async (threadId: string): Promise<Record<string, unknown>> => {
+    const value = await heldLastMessageAt(supabase, threadId) ?? sentLastMessageAt(object);
+    return value ? { last_message_at: value } : {};
+  };
+
+  // message_count and member_count as a copy takes them from its host. A forum post's and a
+  // hosted thread's are this instance's own.
+  const sentCounts = (asSent: boolean, forum: boolean): Record<string, unknown> => {
+    if (!asSent || forum) return {};
+    return {
+      ...(Number.isInteger(object?.messageCount) && object.messageCount >= 0 ? { message_count: object.messageCount } : {}),
+      ...(Number.isInteger(object?.memberCount) && object.memberCount >= 0 ? { member_count: object.memberCount } : {}),
+    };
   };
 
   try {
@@ -306,7 +393,7 @@ export async function handleThreadActivity(
 
     switch (activity.type) {
       case 'Create': {
-        const threadObject = activity.object as ThreadObject;
+        const threadObject = object as ThreadObject;
         const harmonyServerId = (threadObject as any)['harmony:serverId'];
 
         logger.info(`Thread Create: name="${threadObject.name}", context=${threadObject.context}, inReplyTo=${threadObject.inReplyTo}, attributedTo=${threadObject.attributedTo}, harmony:serverId=${harmonyServerId}`);
@@ -319,7 +406,7 @@ export async function handleThreadActivity(
           logger.warn(`Rejecting thread Create: ${threadObject.id} is not on the host of ${actorUrl}`);
           return { success: false, error: 'Thread id is not on the signer host' };
         }
-        if (relay) {
+        if (relay && relayedCreator) {
           if (sameOrigin(actorUrl, `https://${config.INSTANCE_DOMAIN}/`)) {
             return { success: true };
           }
@@ -332,6 +419,7 @@ export async function handleThreadActivity(
             supabase, { id: relay.serverId, ap_id: relay.group, is_local_server: false }, profile.id, actorUrl);
           if (standing !== 'member') return { success: false, error: `Relayed creator: ${standing}` };
         }
+        const opener = groupOwn ? parseGroupAuthor((threadObject as any)[HARMONY_AUTHOR]) : null;
 
         // --- Resolve channel ---
         // Strategies: ap_id match, UUID from the context URL, harmony:channelId or
@@ -407,19 +495,14 @@ export async function handleThreadActivity(
         const parentMessageId = typeof threadObject.inReplyTo === 'string'
           ? await resolveMessageInChannel(supabase, threadObject.inReplyTo, channelId)
           : null;
-        if (!parentMessageId && !standalone) {
-          logger.warn(`Parent message not found in channel ${channelId}. inReplyTo=${threadObject.inReplyTo}`);
-          return { success: false, error: 'Parent message not found' };
-        }
 
         // --- Existing thread (idempotent). A row found by UUID must carry this ap_id:
         // a local thread or another instance's thread is not the signer's to rewrite.
         const threadApId = threadObject.id;
-        const existingColumns = 'id, channel_id, ap_id, federation_status, applied_tags, pinned, locked, creator:profiles!threads_created_by_fkey(federated_id)';
         let existingThread: ExistingThread | null = null;
         const { data: byApId } = await supabase
           .from('threads')
-          .select(existingColumns)
+          .select(THREAD_COLUMNS)
           .eq('ap_id', threadApId)
           .maybeSingle();
         existingThread = byApId as unknown as ExistingThread | null;
@@ -428,10 +511,12 @@ export async function handleThreadActivity(
           if (threadUuid) {
             const { data: byId } = await supabase
               .from('threads')
-              .select(existingColumns)
+              .select(THREAD_COLUMNS)
               .eq('id', threadUuid)
               .maybeSingle();
-            if (byId && byId.ap_id !== threadApId) {
+            // A stub's id is the one its first message gave the thread; its Group names the thread.
+            const namedByMessage = !!relay && byId?.federation_status === THREAD_STUB_STATUS;
+            if (byId && byId.ap_id !== threadApId && !namedByMessage) {
               logger.warn(`Rejecting thread Create: thread ${threadUuid} exists under ap_id ${byId.ap_id}`);
               return { success: false, error: 'Thread id belongs to another thread' };
             }
@@ -443,12 +528,12 @@ export async function handleThreadActivity(
           return { success: false, error: 'Thread is in another channel' };
         }
 
-        // An existing thread changes owner only while it is a stub; otherwise
-        // only its creator re-sends the Create.
+        // An existing thread changes owner only while it is a stub; otherwise its creator, or
+        // its Group, re-sends the Create.
         const writeExisting = async (existing: ExistingThread): Promise<{ success: boolean; error?: string }> => {
           const isStub = existing.federation_status === THREAD_STUB_STATUS;
           const creatorUrl = existing.creator?.federated_id;
-          if (!isStub && (!creatorUrl || !SignatureService.verifyActorMatch(actorUrl, creatorUrl))) {
+          if (!isStub && !relay && (!creatorUrl || !SignatureService.verifyActorMatch(actorUrl, creatorUrl))) {
             logger.warn(`Rejecting thread Create from ${actorUrl}: thread ${existing.id} belongs to ${creatorUrl ?? 'nobody'}`);
             return { success: false, error: 'Signer is not the thread creator' };
           }
@@ -459,33 +544,31 @@ export async function handleThreadActivity(
             return { success: false, error: authz.error };
           }
 
-          const post = await forumPostFields(existing.id, channelId, authz.serverId, authz.userId, existing, isStub);
-          if (!post.ok) {
-            logger.warn(`Rejecting thread Create from ${actorUrl}: ${post.error}`);
-            return { success: false, error: post.error };
+          const asSent = !!relay || !authz.hosted;
+          const moderator = asSent ? false : await holdsManageThreads(authz.userId, authz.serverId, channelId);
+          const state = await threadState(channelId, asSent, moderator, existing, isStub);
+          if (!state.ok) {
+            logger.warn(`Rejecting thread Create from ${actorUrl}: ${state.error}`);
+            return { success: false, error: state.error };
           }
           const updateData: Record<string, any> = {
-            name: threadObject.name,
-            archived: threadObject.archived || false,
-            auto_archive_duration: threadObject.autoArchiveDuration || 1440,
-            last_message_at: threadObject.lastMessageAt,
-            ...post.fields,
+            ...state.fields,
+            ...sentCounts(asSent, state.forum),
+            ...(await lastMessageAt(existing.id)),
           };
-          if (!post.forum) {
-            updateData.locked = threadObject.locked || false;
-            updateData.message_count = threadObject.messageCount || 0;
-            updateData.member_count = threadObject.memberCount || 0;
-          }
           if (isStub) {
             // A stub carries a placeholder parent and the first message's author.
             if (parentMessageId) updateData.parent_message_id = parentMessageId;
             updateData.created_by = authz.userId;
+            updateData.ap_id = threadApId;
             updateData.federation_status = 'synced';
           }
+          if (updateData.pinned === true) await unpinOthers(channelId, existing.id);
 
-          let update = supabase.from('threads').update(updateData).eq('id', existing.id);
+          let update = actorWrite(supabase.from('threads').update(updateData).eq('id', existing.id), asSent ? null : authz.userId);
           if (isStub) update = update.eq('federation_status', THREAD_STUB_STATUS);
-          const { error: updateError } = await update;
+          // The name as stored: automod_thread_name_guard keeps the old one in place of a blocked title.
+          const { data: storedRows, error: updateError } = await update.select('name');
 
           if (updateError) {
             logger.error('Failed to update existing federated thread:', updateError);
@@ -493,13 +576,27 @@ export async function handleThreadActivity(
           }
           logger.info(`${isStub ? 'Claimed stub' : 'Updated'} federated thread: ${threadObject.name} (id: ${existing.id})`);
 
+          if (isStub) {
+            const storedName = (storedRows as Array<{ name?: string }> | null)?.[0]?.name;
+            await settleStubNotice(supabase, existing, parentMessageId, {
+              thread_name: storedName ?? threadObject.name,
+              ...(authz.userId ? { actor_id: authz.userId } : noticeOpener(opener)),
+            });
+          }
           await adoptOrphanMessages(supabase, channelId, threadApId, existing.id);
-          if (post.forum) await recountPost(supabase, existing.id);
+          if (state.forum) await recountPost(supabase, existing.id);
           return { success: true };
         };
 
         if (existingThread) {
           return writeExisting(existingThread);
+        }
+
+        // A thread held here keeps its parent; a new one needs it. The document a host serves
+        // at a thread's id (threadRoutes.ts) names the host's notice and no harmony:standalone.
+        if (!parentMessageId && !standalone) {
+          logger.warn(`Parent message not found in channel ${channelId}. inReplyTo=${threadObject.inReplyTo}`);
+          return { success: false, error: 'Parent message not found' };
         }
 
         const authz = await authorizeThreadChannel(channelId, 'thread_create');
@@ -508,6 +605,17 @@ export async function handleThreadActivity(
           return { success: false, error: authz.error };
         }
         const creatorId = authz.userId;
+        const asSent = !!relay || !authz.hosted;
+        const moderator = asSent ? false : await holdsManageThreads(creatorId, authz.serverId, channelId);
+        const state = await threadState(channelId, asSent, moderator, null, true);
+        if (!state.ok) {
+          logger.warn(`Rejecting thread Create from ${actorUrl}: ${state.error}`);
+          return { success: false, error: state.error };
+        }
+        if (state.forum && !asSent) {
+          logger.info(`Post ${threadApId} of ${actorUrl} waits for its first message`);
+          return { success: true, pending: true };
+        }
 
         // --- Insert new thread ---
         // Preserve original UUID across instances
@@ -524,7 +632,7 @@ export async function handleThreadActivity(
               is_system: true,
               metadata: {
                 type: 'thread_created',
-                actor_id: creatorId,
+                ...(creatorId ? { actor_id: creatorId } : noticeOpener(opener)),
                 thread_id: threadId,
                 thread_name: threadObject.name,
                 standalone: true,
@@ -541,17 +649,13 @@ export async function handleThreadActivity(
 
         const threadData = activityPubToThread(threadObject, channelId, (parentMessageId ?? noticeId)!, creatorId);
         threadData.id = threadId;
-        const post = await forumPostFields(threadId, channelId, authz.serverId, creatorId, null, true);
-        if (!post.ok) {
-          if (noticeId) await supabase.from('messages').delete().eq('id', noticeId);
-          logger.warn(`Rejecting thread Create from ${actorUrl}: ${post.error}`);
-          return { success: false, error: post.error };
-        }
-        Object.assign(threadData, post.fields);
-        if (post.forum) {
-          // Each message of a post arrives here; the sender's count would count the starter twice.
+        Object.assign(threadData, state.fields);
+        if (state.forum || !asSent) {
+          // Each message of the thread arrives here; the sender's count would count them twice.
           threadData.message_count = 0;
+          threadData.member_count = 0;
         }
+        if (threadData.pinned === true) await unpinOthers(channelId, threadId);
 
         logger.info(`Inserting thread: id=${threadData.id || 'auto'}, channel_id=${threadData.channel_id}, parent_message_id=${threadData.parent_message_id}, created_by=${threadData.created_by}, ap_id=${threadData.ap_id}`);
 
@@ -567,7 +671,7 @@ export async function handleThreadActivity(
           if (error.code === '23505' && threadData.id) {
             const { data: raced } = await supabase
               .from('threads')
-              .select(existingColumns)
+              .select(THREAD_COLUMNS)
               .eq('id', threadData.id)
               .maybeSingle();
             if (!raced || raced.ap_id !== threadApId || raced.channel_id !== channelId) {
@@ -584,41 +688,57 @@ export async function handleThreadActivity(
 
         if (threadData.id) {
           await adoptOrphanMessages(supabase, channelId, threadApId, threadData.id);
-          if (post.forum) await recountPost(supabase, threadData.id);
+          if (state.forum) await recountPost(supabase, threadData.id);
         }
         return { success: true };
       }
 
       case 'Update': {
-        const threadObject = activity.object as ThreadObject;
-        const owned = relay
-          ? (threadObject.id ? await loadGroupThread(threadObject.id) : { ok: false as const, error: 'Missing thread id' })
-          : await loadOwnedThread(threadObject.id);
-        if (!owned.ok) {
-          logger.warn(`Rejecting thread Update from ${actorUrl}: ${owned.error}`);
-          return { success: false, error: owned.error };
+        const threadObject = object as ThreadObject;
+        const thread = await loadThread(threadObject.id) ?? (relay ? await loadStubByUuid(threadObject.id) : null);
+        if (!thread) {
+          logger.warn(`Rejecting thread Update from ${actorUrl}: Thread not found`);
+          return { success: false, error: 'Thread not found' };
         }
 
-        const post = await forumPostFields(
-          owned.id, owned.thread.channel_id, owned.serverId, 'userId' in owned ? String(owned.userId) : '', owned.thread, false);
-        if (!post.ok) {
-          logger.warn(`Rejecting thread Update from ${actorUrl}: ${post.error}`);
-          return { success: false, error: post.error };
+        // A stub takes its thread from the ChatThread as from a Create: by its Group, or by the
+        // creator the object names.
+        if (thread.federation_status === THREAD_STUB_STATUS
+            && (relay || (attributedTo && SignatureService.verifyActorMatch(signerUrl, attributedTo)))) {
+          const claimed = await handleThreadActivity({ ...activity, type: 'Create' }, opts);
+          if (claimed.success) return claimed;
         }
-        const { error } = await supabase
+
+        const authz = await authorizeThreadChannel(thread.channel_id, 'edit');
+        if (!authz.ok) {
+          logger.warn(`Rejecting thread Update from ${actorUrl}: ${authz.error}`);
+          return { success: false, error: authz.error };
+        }
+        const asSent = !!relay || !authz.hosted;
+        const moderator = asSent ? false : await holdsManageThreads(authz.userId, authz.serverId, thread.channel_id);
+        if (!relay) {
+          const creatorUrl = thread.creator?.federated_id;
+          const isCreator = !!creatorUrl && SignatureService.verifyActorMatch(actorUrl, creatorUrl);
+          if (!isCreator && !moderator) {
+            logger.warn(`Rejecting thread Update from ${actorUrl}: neither the thread's creator nor a holder of MANAGE_THREADS`);
+            return { success: false, error: 'Signer is not the thread creator' };
+          }
+        }
+
+        const state = await threadState(thread.channel_id, asSent, moderator, thread, false);
+        if (!state.ok) {
+          logger.warn(`Rejecting thread Update from ${actorUrl}: ${state.error}`);
+          return { success: false, error: state.error };
+        }
+        if (state.fields.pinned === true) await unpinOthers(thread.channel_id, thread.id);
+        const { error } = await actorWrite(supabase
           .from('threads')
           .update({
-            name: threadObject.name,
-            archived: threadObject.archived,
-            auto_archive_duration: threadObject.autoArchiveDuration,
-            last_message_at: threadObject.lastMessageAt,
-            ...(post.forum ? post.fields : {
-              locked: threadObject.locked,
-              message_count: threadObject.messageCount,
-              member_count: threadObject.memberCount,
-            }),
+            ...state.fields,
+            ...sentCounts(asSent, state.forum),
+            ...(await lastMessageAt(thread.id)),
           })
-          .eq('id', owned.id);
+          .eq('id', thread.id), asSent ? null : authz.userId);
 
         if (error) {
           logger.error('Failed to update federated thread:', error);
@@ -630,19 +750,30 @@ export async function handleThreadActivity(
       }
 
       case 'Delete': {
-        const threadObject = activity.object as ThreadObject;
-        const owned = threadObject.id && GROUP_ACTOR.test(actorUrl)
-          ? await loadGroupThread(threadObject.id)
-          : await loadOwnedThread(threadObject.id);
-        if (!owned.ok) {
-          logger.warn(`Rejecting thread Delete from ${actorUrl}: ${owned.error}`);
-          return { success: false, error: owned.error };
+        const threadObject = object as ThreadObject;
+        const thread = await loadThread(threadObject.id);
+        if (!thread) {
+          logger.warn(`Rejecting thread Delete from ${actorUrl}: Thread not found`);
+          return { success: false, error: 'Thread not found' };
+        }
+        if (!relay) {
+          const creatorUrl = thread.creator?.federated_id;
+          if (!creatorUrl || !SignatureService.verifyActorMatch(actorUrl, creatorUrl)) {
+            logger.warn(`Rejecting thread Delete from ${actorUrl}: Signer is not the thread creator`);
+            return { success: false, error: 'Signer is not the thread creator' };
+          }
+        }
+        // A Group's Delete is confined to its copy by opts.serverId.
+        const authz = await authorizeThreadChannel(thread.channel_id, 'edit');
+        if (!authz.ok) {
+          logger.warn(`Rejecting thread Delete from ${actorUrl}: ${authz.error}`);
+          return { success: false, error: authz.error };
         }
 
         const { error } = await supabase
           .from('threads')
           .delete()
-          .eq('id', owned.id);
+          .eq('id', thread.id);
 
         if (error) {
           logger.error('Failed to delete federated thread:', error);
@@ -673,9 +804,10 @@ export async function handleThreadActivity(
         }
 
         const authz = await authorizeThreadChannel(thread.channel_id, 'edit');
-        if (!authz.ok) {
-          logger.warn(`Rejecting thread membership ${activity.type} from ${actorUrl}: ${authz.error}`);
-          return { success: false, error: authz.error };
+        if (!authz.ok || !authz.userId) {
+          const reason = authz.ok ? 'no member to enrol' : authz.error;
+          logger.warn(`Rejecting thread membership ${activity.type} from ${actorUrl}: ${reason}`);
+          return { success: false, error: reason };
         }
 
         if (activity.type === 'Add') {
@@ -721,6 +853,58 @@ export async function handleThreadActivity(
   }
 }
 
+/**
+ * A thread write of a server hosted here on behalf of `actorId`, a member of another instance:
+ * x-harmony-actor names that profile, by which automod_thread_name_guard judges a rename.
+ */
+function actorWrite<Q extends { setHeader(name: string, value: string): Q }>(query: Q, actorId: string | null): Q {
+  return actorId ? query.setHeader('x-harmony-actor', actorId) : query;
+}
+
+/** created_at of the newest message of `threadId` held here; null when it holds none. */
+async function heldLastMessageAt(supabase: ReturnType<typeof getSupabaseClient>, threadId: string): Promise<string | null> {
+  const { data } = await supabase
+    .from('messages')
+    .select('created_at')
+    .eq('thread_id', threadId)
+    .not('is_deleted', 'is', true)
+    .order('created_at', { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  return typeof data?.created_at === 'string' ? data.created_at : null;
+}
+
+/**
+ * The "started a thread" notice a stub posted as its parent (threadStubs.ts), once the thread's
+ * ChatThread claims the stub: removed when the thread has a parent message here, else named as
+ * the ChatThread says.
+ */
+async function settleStubNotice(
+  supabase: ReturnType<typeof getSupabaseClient>,
+  stub: ExistingThread,
+  parentMessageId: string | null,
+  named: Record<string, unknown>,
+): Promise<void> {
+  if (!stub.parent_message_id) return;
+  const { data: notice } = await supabase
+    .from('messages')
+    .select('id, is_system, metadata')
+    .eq('id', stub.parent_message_id)
+    .maybeSingle();
+  const metadata = notice?.metadata as Record<string, any> | null | undefined;
+  // A notice read from the host's channel collection carries ap_id and is the host's.
+  if (!notice || notice.is_system !== true || metadata?.type !== 'thread_created'
+      || metadata.thread_id !== stub.id || metadata.ap_id) return;
+  if (parentMessageId && parentMessageId !== notice.id) {
+    await supabase.from('messages').delete().eq('id', notice.id);
+    return;
+  }
+  // The stub's opener stays when the ChatThread names none.
+  const { actor_id: _actor, actor_name: _name, discord_user: _discord, bridge_source: _source, ...unnamed } = metadata;
+  const kept = named.actor_id || named.actor_name ? unnamed : metadata;
+  await supabase.from('messages').update({ metadata: { ...kept, ...named } }).eq('id', notice.id);
+}
+
 /** message_count of post `threadId` from the messages held here. */
 async function recountPost(supabase: ReturnType<typeof getSupabaseClient>, threadId: string): Promise<void> {
   const { count, error } = await supabase
@@ -759,7 +943,9 @@ async function adoptOrphanMessages(
 }
 
 /**
- * Create a thread activity for federation
+ * Create a thread activity for federation. `creatorApId` is the thread's creator; for a thread
+ * no profile opened it is the server's Group, and `opener` names the bot, webhook or bridged
+ * person in harmony:author, as on that Group's messages (groupAuthor.ts).
  */
 export function createThreadActivity(
   type: 'Create' | 'Update' | 'Delete',
@@ -771,7 +957,8 @@ export function createThreadActivity(
   serverId?: string,
   channelName?: string,
   channelId?: string,
-  standalone?: boolean
+  standalone?: boolean,
+  opener?: GroupAuthor | null,
 ): ThreadActivity {
   const baseUrl = `https://${config.INSTANCE_DOMAIN}`;
   const threadObject = threadToActivityPub(
@@ -784,6 +971,9 @@ export function createThreadActivity(
   }
   if (standalone) {
     (threadObject as any)['harmony:standalone'] = true;
+  }
+  if (opener) {
+    (threadObject as any)[HARMONY_AUTHOR] = wireGroupAuthor(opener);
   }
 
   return {
@@ -878,4 +1068,3 @@ export function createThreadMembershipActivity(
     to: [userApId, `${channelApId}/followers`],
   };
 }
-

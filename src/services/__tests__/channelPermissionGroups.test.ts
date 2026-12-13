@@ -1,6 +1,14 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Permission } from '@/services/RoleService'
-import { CATEGORY_PERMISSION_GROUPS, channelPermissionGroups } from '@/services/channelPermissionGroups'
+
+const caps = vi.hoisted(() => ({ forums: true }))
+vi.mock('@/services/instanceCapabilities', () => ({
+  hasCapability: (name: string) => name !== 'forum-channels' || caps.forums,
+}))
+
+import { CATEGORY_PERMISSION_GROUPS, categoryPermissionGroups, channelPermissionGroups } from '@/services/channelPermissionGroups'
+
+afterEach(() => { caps.forums = true })
 
 const keys = (groups: ReturnType<typeof channelPermissionGroups>) => groups.flatMap(g => g.permissions.map(p => p.key))
 
@@ -20,6 +28,15 @@ describe('channelPermissionGroups', () => {
     expect(forum).toEqual(keys(channelPermissionGroups(0)))
     expect(forum).toContain(Permission.MANAGE_WEBHOOKS)
     expect(forum).toContain(Permission.MANAGE_THREADS)
+  })
+
+  it('an instance before 1.9.10 is offered no Manage Threads, for a channel or a category', () => {
+    caps.forums = false
+    for (const type of [0, 1, 15]) expect(keys(channelPermissionGroups(type))).not.toContain(Permission.MANAGE_THREADS)
+    expect(keys(categoryPermissionGroups())).not.toContain(Permission.MANAGE_THREADS)
+    expect(keys(channelPermissionGroups(0))).toContain(Permission.CREATE_PUBLIC_THREADS)
+    caps.forums = true
+    expect(keys(categoryPermissionGroups())).toContain(Permission.MANAGE_THREADS)
   })
 
   it('a category offers every permission of either channel type, once', () => {

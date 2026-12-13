@@ -289,9 +289,11 @@ The gateway detects removals by checking a window of the 200 reactions it saw mo
 
 The [thread object](/build/rest#thread-object) after the change. `discord_thread_id` is set only for the bot whose Discord bridge paired the thread, and a bridge reads `Thread` as the `name` where [Get thread](/build/rest#get-thread) does. The gateway checks for changes every 2 seconds and sends each thread's latest state once; a change made through [`PATCH /threads/{id}`](/build/rest#update-a-bridged-thread) comes back to the bridge that made it.
 
+Threads are sent in the order they changed, up to 2,000 a check; a larger burst, such as a deleted tag leaving every post that carried it, continues on the following checks. An event the gateway cannot prepare is tried again on each of the next checks, ten times in all, and holds back the events behind it meanwhile.
+
 ### FORUM_UPDATE
 
-The [forum object](/build/rest#forum-object) after the change, with its tags. Sent once per change, at most every 2 seconds per forum.
+The [forum object](/build/rest#forum-object) after the change, with its tags. Sent once per change, at most every 2 seconds per forum, and tried again as `THREAD_UPDATE` is.
 
 ### Member events
 

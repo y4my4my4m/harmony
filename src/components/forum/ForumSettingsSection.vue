@@ -1,6 +1,14 @@
 <template>
   <div class="forum-settings" data-testid="forum-settings">
-    <section class="forum-settings-group" :aria-labelledby="`${uid}-tags`">
+    <p v-if="loadState === 'loading'" class="forum-settings-hint" role="status">{{ t('common.loading') }}</p>
+    <div v-else-if="loadState === 'failed'" class="forum-settings-load-failed">
+      <p class="forum-settings-error" role="alert" data-testid="forum-settings-load-error">{{ t('forum.settings.loadFailed') }}</p>
+      <button type="button" class="forum-settings-link" data-testid="forum-settings-retry" @click="loadForum">
+        {{ t('common.retry') }}
+      </button>
+    </div>
+
+    <section v-if="ready" class="forum-settings-group" :aria-labelledby="`${uid}-tags`">
       <h3 :id="`${uid}-tags`" class="forum-settings-title">{{ t('forum.settings.tagsTitle') }}</h3>
       <p class="forum-settings-hint">{{ t('forum.settings.tagsHint', { max: FORUM_TAG_LIMIT }) }}</p>
       <ul class="forum-settings-tags">
@@ -41,7 +49,7 @@
             <button v-if="tag.emoji || tag.emoji_id" type="button" :aria-label="t('forum.settings.clearEmoji')" :title="t('forum.settings.clearEmoji')" @click="tag.emoji = null; tag.emoji_id = null">
               <Icon name="x-circle" :size="14" aria-hidden="true" />
             </button>
-            <button type="button" class="danger" :aria-label="t('forum.settings.removeTag')" :title="t('forum.settings.removeTag')" @click="draftTags.splice(index, 1)">
+            <button type="button" class="danger" :aria-label="t('forum.settings.removeTag')" :title="t('forum.settings.removeTag')" data-testid="forum-settings-tag-remove" @click="removeTag(index)">
               <Icon name="trash-2" :size="14" aria-hidden="true" />
             </button>
           </div>
@@ -63,7 +71,7 @@
       </label>
     </section>
 
-    <section class="forum-settings-group" :aria-labelledby="`${uid}-reaction`">
+    <section v-if="ready" class="forum-settings-group" :aria-labelledby="`${uid}-reaction`">
       <h3 :id="`${uid}-reaction`" class="forum-settings-title">{{ t('forum.settings.reactionTitle') }}</h3>
       <p class="forum-settings-hint">{{ t('forum.settings.reactionHint') }}</p>
       <div class="forum-settings-row">
@@ -84,7 +92,7 @@
       </div>
     </section>
 
-    <section class="forum-settings-group">
+    <section v-if="ready" class="forum-settings-group">
       <fieldset class="forum-settings-fieldset">
         <legend class="forum-settings-title">{{ t('forum.settings.sortTitle') }}</legend>
         <label class="forum-settings-check"><input v-model="defaultSort" type="radio" value="activity" /> <span>{{ t('forum.sort.activity') }}</span></label>
@@ -98,7 +106,7 @@
     </section>
 
     <p v-if="error" class="forum-settings-error" role="alert" data-testid="forum-settings-error">{{ error }}</p>
-    <div class="forum-settings-actions">
+    <div v-if="ready" class="forum-settings-actions">
       <button
         type="button"
         class="forum-settings-save"
@@ -159,7 +167,12 @@ interface DraftTag {
 }
 
 let keySeq = 0
+// Nothing is shown or saved until the forum's settings and tags are read.
+const loadState = ref<'loading' | 'ready' | 'failed'>('loading')
+const ready = computed(() => loadState.value === 'ready')
 const draftTags = ref<DraftTag[]>([])
+// Ids of the tags deleted in this form. save_forum_tags deletes these and no other tag.
+const removedIds = ref<string[]>([])
 const requireTag = ref(false)
 const defaultSort = ref<ForumSort>('activity')
 const defaultLayout = ref<ForumLayout>('list')
@@ -190,6 +203,7 @@ const reset = () => {
     emoji_id: tag.emoji_id,
     moderated: tag.moderated,
   }))
+  removedIds.value = []
   requireTag.value = settings.require_tag
   defaultSort.value = settings.default_sort
   defaultLayout.value = settings.default_layout
@@ -197,10 +211,16 @@ const reset = () => {
   saved.value = snapshot()
 }
 
-watch(() => props.channelId, async (id) => {
-  await forumStore.load(id, true)
-  reset()
-}, { immediate: true })
+const loadForum = async () => {
+  const id = props.channelId
+  loadState.value = 'loading'
+  const read = await forumStore.load(id, true)
+  if (id !== props.channelId) return
+  if (read) reset()
+  loadState.value = read ? 'ready' : 'failed'
+}
+
+watch(() => props.channelId, loadForum, { immediate: true })
 
 watch(() => draftTags.value.length, (count) => {
   if (count === 0) requireTag.value = false
@@ -242,6 +262,11 @@ const addTag = () => {
   draftTags.value.push({ key: `t${++keySeq}`, name: '', emoji: null, emoji_id: null, moderated: false })
 }
 
+const removeTag = (index: number) => {
+  const [tag] = draftTags.value.splice(index, 1)
+  if (tag?.id) removedIds.value.push(tag.id)
+}
+
 const move = (index: number, by: number) => {
   const target = index + by
   if (target < 0 || target >= draftTags.value.length) return
@@ -252,7 +277,7 @@ const move = (index: number, by: number) => {
 }
 
 const save = async () => {
-  if (!dirty.value || saving.value) return
+  if (!ready.value || !dirty.value || saving.value) return
   error.value = ''
   if (draftTags.value.some((tag) => !tag.name.trim())) {
     error.value = t('forum.errors.FORUM_TAG_NAME')
@@ -266,7 +291,7 @@ const save = async () => {
       emoji: tag.emoji,
       emoji_id: tag.emoji_id,
       moderated: tag.moderated,
-    })))
+    })), removedIds.value)
     forumStore.setTags(props.channelId, tags)
     const settings = await forumService.updateSettings(props.channelId, {
       default_sort: defaultSort.value,
@@ -423,10 +448,15 @@ const save = async () => {
   cursor: default;
 }
 
-.forum-settings-row {
+.forum-settings-row,
+.forum-settings-load-failed {
   display: flex;
   align-items: center;
   gap: 12px;
+}
+
+.forum-settings-load-failed .forum-settings-link {
+  align-self: center;
 }
 
 .forum-settings-fieldset {

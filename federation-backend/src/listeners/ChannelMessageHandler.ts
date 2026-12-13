@@ -83,11 +83,12 @@ export async function handleChannelMessageFederation(
     if (message.thread_id) {
       const { data: thread } = await supabase
         .from('threads')
-        .select('parent_message_id')
+        .select('parent_message_id, ap_id')
         .eq('id', message.thread_id)
         .maybeSingle();
       if (thread) {
         message.thread_parent_message_id = thread.parent_message_id;
+        message.thread_ap_id = thread.ap_id;
       }
     }
     await withParentObjectIds(supabase, [message]);
@@ -328,11 +329,12 @@ export async function handleChannelMessageUpdate(
     if (message.thread_id) {
       const { data: thread } = await supabase
         .from('threads')
-        .select('parent_message_id')
+        .select('parent_message_id, ap_id')
         .eq('id', message.thread_id)
         .maybeSingle();
       if (thread) {
         message.thread_parent_message_id = thread.parent_message_id;
+        message.thread_ap_id = thread.ap_id;
       }
     }
     await withParentObjectIds(supabase, [message]);

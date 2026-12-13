@@ -1609,6 +1609,7 @@
       "mod": "MOD"
     },
     "unknownServer": "Unbekannter Server",
+    "unknownBot": "Unbekannter Bot",
     "decryptFailed": "Nachricht konnte nicht entschlüsselt werden",
     "composer": {
       "dismissCommand": "Schließen (Esc)",
@@ -11589,6 +11590,7 @@
       "pinned": "Angeheftet",
       "locked": "Gesperrt",
       "closed": "Geschlossen",
+      "unread": "Ungelesen",
       "starterDeleted": "Die ursprüngliche Nachricht wurde gelöscht",
       "starterEncrypted": "Verschlüsselte Nachricht",
       "replies": "{count} Antwort | {count} Antworten",
@@ -11632,6 +11634,7 @@
       "save": "Foreneinstellungen speichern",
       "saved": "Foreneinstellungen gespeichert",
       "failed": "Die Foreneinstellungen konnten nicht gespeichert werden.",
+      "loadFailed": "Die Foreneinstellungen konnten nicht geladen werden.",
       "copyTagId": "Tag-ID kopieren",
       "tagIdCopied": "Tag-ID kopiert",
       "tagIdCopyFailed": "Die Tag-ID konnte nicht kopiert werden"

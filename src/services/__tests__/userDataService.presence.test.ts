@@ -129,7 +129,7 @@ describe('presence', () => {
   it('heartbeats this tab and opens no Realtime Presence topic', () => {
     expect(db.calls).toContainEqual({
       fn: 'presence_heartbeat',
-      args: { p_device_id: 'tab-1', p_status: UserStatus.Online, p_is_mobile: false, p_platform: 'web', p_idle: false },
+      args: { p_device_id: 'tab-1', p_is_mobile: false, p_platform: 'web', p_idle: false },
     })
     expect(db.channels.map((c) => c.topic)).not.toContain('harmony-global-presence')
   })
@@ -153,11 +153,11 @@ describe('presence', () => {
       await userDataService.initializeBackgroundFeatures()
       db.calls.length = 0
       await idle(true)
-      expect(lastHeartbeat()).toMatchObject({ p_status: UserStatus.Online, p_idle: true })
+      expect(lastHeartbeat()).toEqual({ p_device_id: 'tab-1', p_is_mobile: false, p_platform: 'web', p_idle: true })
       expect(user(ME)).toMatchObject({ status: UserStatus.Online, isIdle: true })
       expect(db.updates).toEqual([])
       await idle(false)
-      expect(lastHeartbeat()).toMatchObject({ p_status: UserStatus.Online, p_idle: false })
+      expect(lastHeartbeat()).toEqual({ p_device_id: 'tab-1', p_is_mobile: false, p_platform: 'web', p_idle: false })
       expect(user(ME)?.isIdle).toBe(false)
     })
 
@@ -176,7 +176,7 @@ describe('presence', () => {
       expect(db.calls.some((c) => c.fn === 'presence_offline')).toBe(false)
       const beats = db.calls.filter((c) => c.fn === 'presence_heartbeat')
       expect(beats.length).toBeGreaterThanOrEqual(59)
-      expect(beats.every((c) => c.args.p_idle === true && c.args.p_status === UserStatus.Online)).toBe(true)
+      expect(beats.every((c) => c.args.p_idle === true && !('p_status' in c.args))).toBe(true)
     })
 
     it('an instance without presence-platforms takes the three-argument call, idle as away', async () => {
@@ -241,7 +241,7 @@ describe('presence', () => {
     db.calls.length = 0
     await userDataService.updateCurrentUserStatus(UserStatus.Invisible, true)
     expect(db.updates).toEqual([{ status: UserStatus.Online }])
-    expect(db.calls).toContainEqual(expect.objectContaining({ fn: 'presence_heartbeat', args: expect.objectContaining({ p_status: UserStatus.Invisible }) }))
+    expect(db.calls).toContainEqual({ fn: 'presence_set_status', args: { p_status: UserStatus.Invisible } })
 
     db.updates.length = 0
     await userDataService.updateCurrentUserStatus(UserStatus.Away, false)

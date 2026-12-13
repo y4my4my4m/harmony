@@ -298,10 +298,26 @@ describe('MessageDisplay bot author', () => {
     expect(wrapper!.get('#message-m1 .username-text').text()).toBe('Botty')
   })
 
-  it('draws no placeholder for a bot the cache does not hold yet', async () => {
-    await mountList([message('m1', 0, { bot_id: 'bot-gone' })])
-    expect(ensureBotsLoaded).toHaveBeenCalledWith(['bot-gone'])
-    expect(wrapper!.get('#message-m1 .username-text').text()).toBe('')
+  it('draws no placeholder while a bot is read, and "Unknown bot" once the read ended without it', async () => {
+    let ended!: () => void
+    const read = new Promise<void>((resolve) => { ended = resolve })
+    ensureBotsLoaded.mockImplementation(() => read)
+    try {
+      await mountList([message('m1', 0, { bot_id: 'bot-gone' })])
+      expect(ensureBotsLoaded).toHaveBeenCalledWith(['bot-gone'])
+      expect(wrapper!.get('#message-m1 .username-text').text()).toBe('')
+      ended()
+      await flushPromises()
+      expect(wrapper!.get('#message-m1 .username-text').text()).toBe('Unknown bot')
+    } finally {
+      ensureBotsLoaded.mockImplementation(async () => {})
+    }
+  })
+
+  it('a bot that was read keeps its name once the read ended', async () => {
+    await mountList([message('m1', 0)])
+    await flushPromises()
+    expect(wrapper!.get('#message-m1 .username-text').text()).toBe('Botty')
   })
 
   it('names a bridged person and never looks up the relay bot behind them', async () => {

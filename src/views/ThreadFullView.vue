@@ -318,6 +318,7 @@ import { useChatStore } from '@/stores/useChat'
 import { useReactionsStore } from '@/stores/useReactions'
 import { useThreadModeration } from '@/composables/useThreadModeration'
 import { useForumPostPin } from '@/composables/useForumPostPin'
+import { useForumPostRead, newestStoredId } from '@/composables/useForumPostRead'
 import ForumPostTags from '@/components/forum/ForumPostTags.vue'
 import Icon from '@/components/common/Icon.vue'
 import { useServerMediaHidden } from '@/composables/useInstanceMediaHidden'
@@ -435,6 +436,10 @@ const { checkMissing: checkThreadMissing } = useOpenThreadGone(thread, (how) => 
 const threadMediaRoom = computed(() => mediaRoom({ channelId: thread.value?.channel_id }))
 const messages = ref<Message[]>([])
 const { readableArrival, readableUpdate } = useThreadMessageDecryption(messages, () => thread.value)
+useForumPostRead(
+  () => (isForumPost.value ? thread.value : null),
+  () => newestStoredId(messages.value),
+)
 const loading = ref(true)
 const loadingMore = ref(false)
 const hasMore = ref(false)

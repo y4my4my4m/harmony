@@ -1609,6 +1609,7 @@
       "mod": "모더레이터"
     },
     "unknownServer": "알 수 없는 서버",
+    "unknownBot": "알 수 없는 봇",
     "decryptFailed": "메시지를 복호화할 수 없습니다",
     "composer": {
       "dismissCommand": "닫기 (Esc)",
@@ -11589,6 +11590,7 @@
       "pinned": "고정됨",
       "locked": "잠김",
       "closed": "닫힘",
+      "unread": "읽지 않음",
       "starterDeleted": "원본 메시지가 삭제되었습니다",
       "starterEncrypted": "암호화된 메시지",
       "replies": "답글 {count}개",
@@ -11632,6 +11634,7 @@
       "save": "포럼 설정 저장",
       "saved": "포럼 설정을 저장했습니다",
       "failed": "포럼 설정을 저장할 수 없습니다.",
+      "loadFailed": "포럼 설정을 불러올 수 없습니다.",
       "copyTagId": "태그 ID 복사",
       "tagIdCopied": "태그 ID를 복사했습니다",
       "tagIdCopyFailed": "태그 ID를 복사하지 못했습니다"

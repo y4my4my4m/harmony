@@ -1,22 +1,27 @@
 <!-- The post composer window, wherever it is opened from (useActivityPubStore().openComposer):
-     new post, reply, quote. Loaded on first open. -->
+     new post, reply, quote. Loaded on first open.
+
+     Teleported to <body> on each open. The composer shares the modal layer
+     (--z-modal-backdrop), where the element mounted last is in front: it covers a modal it is
+     opened from and is outside what that modal made inert. -->
 <template>
-  <Composer
-    v-if="store.isComposerOpen"
-    mode="modal"
-    :type="composerType"
-    :is-open="store.isComposerOpen"
-    :reply-to-post="store.composerState.replyToPost"
-    :quote-post="store.composerState.quotePost"
-    :quote-author="store.composerState.quoteAuthor"
-    :initial-content="store.composerState.content"
-    :initial-content-warning="store.composerState.contentWarning"
-    :initial-sensitive="store.composerState.sensitive"
-    :default-visibility="store.composerState.visibility"
-    :keep-draft="composerType === 'post' && !store.composerState.replyTo"
-    @close="store.closeComposer()"
-    @posted="onPosted"
-  />
+  <Teleport v-if="store.isComposerOpen" to="body">
+    <Composer
+      mode="modal"
+      :type="composerType"
+      :is-open="store.isComposerOpen"
+      :reply-to-post="store.composerState.replyToPost"
+      :quote-post="store.composerState.quotePost"
+      :quote-author="store.composerState.quoteAuthor"
+      :initial-content="store.composerState.content"
+      :initial-content-warning="store.composerState.contentWarning"
+      :initial-sensitive="store.composerState.sensitive"
+      :default-visibility="store.composerState.visibility"
+      :keep-draft="composerType === 'post' && !store.composerState.replyTo"
+      @close="store.closeComposer()"
+      @posted="onPosted"
+    />
+  </Teleport>
 </template>
 
 <script setup lang="ts">

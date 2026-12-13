@@ -1609,6 +1609,7 @@
       "mod": "モデレーター"
     },
     "unknownServer": "不明なサーバー",
+    "unknownBot": "不明なBOT",
     "decryptFailed": "メッセージを復号できませんでした",
     "composer": {
       "dismissCommand": "閉じる (Esc)",
@@ -11589,6 +11590,7 @@
       "pinned": "ピン留め",
       "locked": "ロック中",
       "closed": "クローズ",
+      "unread": "未読",
       "starterDeleted": "元のメッセージは削除されました",
       "starterEncrypted": "暗号化されたメッセージ",
       "replies": "返信 {count} 件",
@@ -11632,6 +11634,7 @@
       "save": "フォーラム設定を保存",
       "saved": "フォーラム設定を保存しました",
       "failed": "フォーラム設定を保存できませんでした。",
+      "loadFailed": "フォーラム設定を読み込めませんでした。",
       "copyTagId": "タグ ID をコピー",
       "tagIdCopied": "タグ ID をコピーしました",
       "tagIdCopyFailed": "タグ ID をコピーできませんでした"

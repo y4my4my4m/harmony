@@ -109,6 +109,7 @@ beforeEach(() => {
   rpcCalls = []
   rpcAnswers = {
     bot_interaction_record: () => ({ data: null, error: null }),
+    bot_discard_post_start: () => ({ data: false, error: null }),
   }
   mocks.rpc.mockReset()
   mocks.from.mockReset()

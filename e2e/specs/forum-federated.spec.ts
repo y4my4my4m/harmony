@@ -6,7 +6,8 @@
 //     first message, and lists it.
 //
 // Runs when e2e/pair/pair.sh is up with E2E_PAIR_JOBS=1: posts, tags and replies travel through
-// the instances' federation jobs. Skipped otherwise.
+// the instances' federation jobs. Skipped otherwise, unless the runner's own environment has
+// E2E_PAIR_JOBS=1 (CI's e2e-pair job): there a pair that is down or runs no jobs fails the spec.
 
 import { test, expect, type Page } from '@playwright/test'
 import { deleteUser, dismissAnnouncements, type SpecUser } from './harness'
@@ -14,7 +15,8 @@ import { createUserOn, eventually, openOn, pairInstances, pairJobs, remoteProfil
 
 test.use({ serviceWorkers: 'block' })
 test.describe.configure({ mode: 'serial' })
-test.skip(!pairJobs(), 'the pair is down or runs no jobs: run E2E_PAIR_JOBS=1 e2e/pair/pair.sh up')
+const required = process.env.E2E_PAIR_JOBS === '1'
+test.skip(!required && !pairJobs(), 'the pair is down or runs no jobs: run E2E_PAIR_JOBS=1 e2e/pair/pair.sh up')
 
 let a: Instance
 let b: Instance
@@ -59,6 +61,7 @@ async function newPost(page: Page, title: string, body: string, tag: string) {
 }
 
 test.beforeAll(async () => {
+  if (!pairJobs()) throw new Error('E2E_PAIR_JOBS=1 asks for a pair that runs federation jobs: run E2E_PAIR_JOBS=1 e2e/pair/pair.sh up')
   ;({ a, b } = pairInstances())
   alice = await createUserOn(a, 'ffa')
   bob = await createUserOn(b, 'ffb')

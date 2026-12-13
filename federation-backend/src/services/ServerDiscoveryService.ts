@@ -1059,7 +1059,8 @@ export async function cacheChannelItems(
 
   // A bot, webhook or bridged message, by the Group with its author in harmony:author
   // (groupAuthor.ts): cached with no profile and no bot, its author in metadata. One in a
-  // thread unknown here is left out, as live delivery drops it: cached, it sat in the channel.
+  // thread unknown here is left out: cached with no thread, it is a message of the channel.
+  // Live delivery opens a stub thread for it (threadStubs.ts).
   const groupAuthoredItem = async (note: any, groupAuthor: GroupAuthor) => {
     const threadRef = typeof note['harmony:threadId'] === 'string' ? note['harmony:threadId'] : null;
     const thread = threadRef ? await resolveThreadInChannel(supabase, threadRef, channelId) : null;

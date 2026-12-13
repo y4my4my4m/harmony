@@ -182,6 +182,31 @@ describe('forum tag writes', () => {
     expect(calls.map((c) => [c.fn, c.args.p_tag_id])).toEqual([['bot_save_forum_tag', TAG_BUG], ['bot_delete_forum_tag', TAG_BUG]])
   })
 
+  it('records each tag and settings write in the bot audit log, and no write that changed nothing', async () => {
+    seed()
+    const audit = () => db.rows('bot_audit_log').map((row) => [row.action_type, row.channel_id, row.metadata])
+    rpcs(async (fn) => fn === 'bot_save_forum_tag' ? { data: tagRow(), error: null }
+      : fn === 'bot_delete_forum_tag' ? { data: true, error: null } : { data: null, error: null })
+    await supertest(app()).post(`/api/v1/channels/${FORUM}/forum/tags`).send({ name: 'Docs', emoji: '📄' })
+    await supertest(app()).patch(`/api/v1/channels/${FORUM}/forum/tags/${TAG_BUG}`).send({ moderated: true })
+    await supertest(app()).delete(`/api/v1/channels/${FORUM}/forum/tags/${TAG_BUG}`)
+    await supertest(app()).patch(`/api/v1/channels/${FORUM}/forum`).send({ require_tag: true })
+    expect(audit()).toEqual([
+      ['forum_tag_created', FORUM, { channel_id: FORUM, tag_id: TAG_BUG, fields: ['name', 'emoji'] }],
+      ['forum_tag_updated', FORUM, { channel_id: FORUM, tag_id: TAG_BUG, fields: ['moderated'] }],
+      ['forum_tag_deleted', FORUM, { channel_id: FORUM, tag_id: TAG_BUG }],
+      ['forum_updated', FORUM, { channel_id: FORUM, fields: ['require_tag'] }],
+    ])
+
+    // A tag already gone, and a refused write.
+    db.rows('bot_audit_log').length = 0
+    rpcs(async (fn) => fn === 'bot_delete_forum_tag' ? { data: false, error: null }
+      : { data: null, error: { message: 'FORUM_TAG_DUPLICATE', code: '22023' } })
+    await supertest(app()).delete(`/api/v1/channels/${FORUM}/forum/tags/${TAG_BUG}`)
+    await supertest(app()).post(`/api/v1/channels/${FORUM}/forum/tags`).send({ name: 'bug' })
+    expect(audit()).toEqual([])
+  })
+
   it('answers the coded refusals: 409 for a taken name, 400 past 20 tags, 404 for an unknown tag', async () => {
     seed()
     const refuse = (message: string, code: string, hint?: string) => rpcs(async () => ({ data: null, error: { message, code, hint } }))
@@ -256,6 +281,22 @@ describe('PATCH /threads/:id', () => {
     })
   })
 
+  it('passes the id of the Discord starter with a rename, and with nothing else', async () => {
+    seed()
+    rpcs(async (_fn, args) => ({ data: args.p_thread_id, error: null }))
+    const starter = { id: '4200000000000000042', username: 'mona', avatar_url: 'https://cdn.discordapp.com/a.png' }
+    await supertest(app()).patch(`/api/v1/threads/${POST}`).send({ name: 'Renamed', discord_user: starter })
+    await supertest(app()).patch(`/api/v1/threads/${POST}`).send({ locked: true, discord_user: starter })
+    await supertest(app()).patch(`/api/v1/threads/${POST}`).send({ name: 'Renamed', discord_user: { id: 'not a snowflake' } })
+    expect(calls.map((c) => c.args.p_patch)).toEqual([
+      { name: 'Renamed', discord_user: { id: '4200000000000000042' } },
+      { locked: true },
+      { name: 'Renamed' },
+    ])
+    expect((await supertest(app()).patch(`/api/v1/threads/${POST}`).send({ discord_user: starter })).status).toBe(400)
+    expect(db.rows('bot_audit_log').map((row) => row.metadata.fields)).toEqual([['name'], ['locked'], ['name']])
+  })
+
   it('answers the coded refusal of bot_update_thread', async () => {
     seed()
     rpcs(async () => ({ data: null, error: { message: 'BRIDGE_THREAD_NOT_PAIRED', code: '42501', hint: 'Only the bridge that paired the thread changes it.' } }))
@@ -283,7 +324,7 @@ describe('PATCH /threads/:id', () => {
   it('GET /threads/:id marks a close by auto_archive_threads() as auto_archived', async () => {
     seed()
     Object.assign(db.rows('threads').find((t) => t.id === POST)!, {
-      archived: true, archived_at: '2026-12-03T00:00:00Z', last_message_at: '2026-12-01T00:00:00Z', auto_archive_duration: 1440,
+      archived: true, auto_archived: true, auto_archive_duration: 1440,
     })
     const res = await supertest(app()).get(`/api/v1/threads/${POST}`)
     expect(res.body).toMatchObject({ archived: true, auto_archived: true })

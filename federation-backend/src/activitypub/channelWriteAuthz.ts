@@ -21,7 +21,9 @@
  *     uploads (federatedUploadUrls). In a forum (channels.type 15) a post opens
  *     with SEND_MESSAGES and a top-level message is refused; a message in a known
  *     thread needs what channel_send_permission names (MANAGE_THREADS in a locked
- *     thread, SEND_MESSAGES for the author's first message of a new post);
+ *     thread, SEND_MESSAGES for the author's first message of a new post). A message
+ *     naming a thread not held here opens it ('thread_starter'): SEND_MESSAGES in a
+ *     forum, elsewhere SEND_MESSAGES_IN_THREADS and CREATE_PUBLIC_THREADS;
  *   - on a remote server's local copy, a signer on the server's host, or a relay
  *     by the server's Group (`relayedBy`, groupRelay.ts) for an actor elsewhere,
  *     and no block of the copy on this instance (instanceServerBlocks.ts).
@@ -47,6 +49,7 @@ export const THREAD_STUB_STATUS = 'stub';
 export type ChannelWriteKind =
   | 'message'
   | 'thread_message'
+  | 'thread_starter'
   | 'thread_create'
   | 'reaction'
   | 'edit';
@@ -55,6 +58,7 @@ export type ChannelWriteKind =
 const KIND_PERMISSIONS: Record<ChannelWriteKind, string[][]> = {
   message: [['SEND_MESSAGES']],
   thread_message: [['SEND_MESSAGES_IN_THREADS']],
+  thread_starter: [['SEND_MESSAGES_IN_THREADS'], ['CREATE_PUBLIC_THREADS']],
   // Harmony threads are public; CREATE_PRIVATE_THREADS grants no thread, as create_thread.
   thread_create: [['CREATE_PUBLIC_THREADS']],
   reaction: [['ADD_REACTIONS']],
@@ -121,10 +125,11 @@ export interface ChannelWriteServer {
 }
 
 /** Kinds that add a message; a suspended server refuses them, as its messages insert guard. */
-const NEW_MESSAGE_KINDS: ReadonlySet<ChannelWriteKind> = new Set(['message', 'thread_message', 'thread_create']);
+const NEW_MESSAGE_KINDS: ReadonlySet<ChannelWriteKind> = new Set(['message', 'thread_message', 'thread_starter', 'thread_create']);
 
 export type ChannelWriteDecision =
-  | { ok: true; userId: string; server: ChannelWriteServer }
+  /** `forum`: the channel is a forum (channels.type 15). */
+  | { ok: true; userId: string; server: ChannelWriteServer; forum: boolean }
   | { ok: false; reason: string };
 
 function hostOf(url: string | null | undefined): string | null {
@@ -273,7 +278,7 @@ export async function authorizeChannelWrite(
   if (isLocal) {
     if (forum && kind === 'message') return { ok: false, reason: 'a forum takes posts, not messages' };
     let kindGroups = KIND_PERMISSIONS[kind];
-    if (forum && kind === 'thread_create') kindGroups = [['SEND_MESSAGES']];
+    if (forum && (kind === 'thread_create' || kind === 'thread_starter')) kindGroups = [['SEND_MESSAGES']];
     if (kind === 'thread_message' && target.threadId) {
       const { data: needed, error: neededError } = await supabase.rpc('channel_send_permission', {
         p_thread_id: target.threadId,
@@ -292,7 +297,7 @@ export async function authorizeChannelWrite(
     }
   }
 
-  return { ok: true, userId: author.id, server: server as ChannelWriteServer };
+  return { ok: true, userId: author.id, server: server as ChannelWriteServer, forum };
 }
 
 /**

@@ -14,7 +14,21 @@
 --   post. The result adds thread_id. The post's notice names the webhook as actor_name.
 -- assert_webhook_channel takes forums.
 -- list_forum_posts adds the starter's bot {id, display_name, avatar_url} as get_bot_profile
---   shows it to the caller.
+--   shows it to the caller, and two columns: auto_archived and last_read_at.
+--     Open posts (p_archived false): every post no person closed, so also one the idle sweep
+--     closed (threads.auto_archived), in sort order; the pinned post first on the first page,
+--     whatever its state. Closed posts (p_archived true): archived by a person, not pinned.
+--     'activity' sorts by the later of the last message and the post's creation.
+--     last_read_at: the caller's thread_read_state marker, else when the caller joined the server;
+--     no earlier than the post's last message when the caller wrote it.
+--     The page is cut before the starter and reactions are read: one index range per page
+--     (idx_threads_forum_*), then one starter and one reaction read per listed post. A search
+--     reads the starter of every post of the forum; a tag filter walks the index until the page
+--     is full.
+-- threads.auto_archived: the idle sweep closed the thread (20261212100003 keeps it).
+-- thread_read_state: when an account last read a thread. mark_thread_as_read(thread) writes the
+--   caller's row and sends {type: 'thread:read', thread_id, channel_id, last_read_at} to the
+--   caller's sessions (user_event on user:<profile id>).
 -- refuse_forum_top_level_message refuses every non-system message outside a post, whoever
 --   inserts it.
 --
@@ -271,7 +285,9 @@ DROP FUNCTION IF EXISTS public.execute_channel_webhook(uuid, text, text, text, t
 -- As 20261010800001_channel_webhooks.sql, with threads and forum posts. p_token_hash: SHA-256
 -- hex of the URL token. p_username and p_avatar_url override the webhook's name and avatar for
 -- this message; blank keeps them. Returns {id, channel_id, thread_id, created_at, name,
--- avatar_url, content}, or NULL when AutoMod drops a message outside a new post.
+-- avatar_url, content}, or NULL when AutoMod drops the message. A new post goes with its
+-- dropped first message: the function body is rolled back (SQLSTATE HF001 is its own) and
+-- AutoMod's record made again (forum_post_blocked).
 CREATE OR REPLACE FUNCTION public.execute_channel_webhook(
     p_webhook_id uuid,
     p_token_hash text,
@@ -303,7 +319,7 @@ DECLARE
     v_metadata jsonb;
     v_id uuid;
     v_created timestamptz;
-    v_block jsonb;
+    v_noted text;
 BEGIN
     SELECT * INTO v_hook FROM public.channel_webhooks WHERE id = p_webhook_id;
     IF NOT FOUND OR NOT v_hook.is_active OR p_token_hash IS NULL
@@ -390,6 +406,7 @@ BEGIN
         INSERT INTO public.threads (id, channel_id, parent_message_id, name, created_by, applied_tags)
         VALUES (v_thread_id, v_hook.channel_id, v_notice_id, v_title, NULL, v_tags);
         PERFORM set_config('harmony.forum_post_open', '', true);
+        PERFORM set_config('harmony.automod_noted', '[]', true);
     END IF;
 
     INSERT INTO public.messages (channel_id, thread_id, bot_id, content, metadata)
@@ -401,12 +418,10 @@ BEGIN
             RETURN NULL;
         END IF;
         -- The post goes with its refused first message.
-        v_block := public.get_automod_block_notice(v_hook.channel_id);
-        RAISE EXCEPTION 'AUTOMOD_BLOCKED:%', COALESCE(v_block ->> 'rule_type', '')
-            USING ERRCODE = 'P0001',
-                  DETAIL = COALESCE(v_block, '{}'::jsonb)::text,
-                  HINT = COALESCE(v_block ->> 'message', 'This message was blocked by the server''s AutoMod.');
+        v_noted := current_setting('harmony.automod_noted', true);
+        RAISE EXCEPTION 'forum post blocked' USING ERRCODE = 'HF001';
     END IF;
+    PERFORM set_config('harmony.automod_noted', '', true);
 
     UPDATE public.channel_webhooks
        SET last_used_at = now(), use_count = use_count + 1
@@ -415,6 +430,10 @@ BEGIN
     RETURN jsonb_build_object('id', v_id, 'channel_id', v_hook.channel_id, 'thread_id', v_thread_id,
                               'created_at', v_created, 'name', v_name, 'avatar_url', v_avatar,
                               'content', v_parts);
+EXCEPTION WHEN SQLSTATE 'HF001' THEN
+    PERFORM set_config('harmony.automod_noted', '[]', true);
+    PERFORM public.forum_post_blocked(v_noted::jsonb);
+    RETURN NULL;
 END;
 $$;
 
@@ -427,11 +446,118 @@ GRANT EXECUTE ON FUNCTION public.execute_channel_webhook(uuid, text, text, text,
     TO service_role;
 
 -- ---------------------------------------------------------------------------
--- The list names a bot's post
+-- Read markers
 -- ---------------------------------------------------------------------------
 
--- As 20261203100001_forum_channels.sql, with the starter's bot.
-CREATE OR REPLACE FUNCTION public.list_forum_posts(
+ALTER TABLE public.threads ADD COLUMN IF NOT EXISTS auto_archived boolean NOT NULL DEFAULT false;
+
+COMMENT ON COLUMN public.threads.auto_archived IS
+    'The idle sweep (auto_archive_threads) closed the thread. False on an open thread, a locked one, and one a person closed.';
+
+-- The key is a column of its own: a primary key over both foreign keys makes the table a
+-- PostgREST junction, and threads?select=...,profiles(...) then fails with PGRST201.
+CREATE TABLE IF NOT EXISTS public.thread_read_state (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id uuid NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
+    thread_id uuid NOT NULL REFERENCES public.threads(id) ON DELETE CASCADE,
+    last_read_at timestamptz NOT NULL DEFAULT now(),
+    CONSTRAINT thread_read_state_user_thread_key UNIQUE (user_id, thread_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_thread_read_state_thread ON public.thread_read_state(thread_id);
+
+COMMENT ON TABLE public.thread_read_state IS
+    'When an account last read a thread. Written by mark_thread_as_read; a thread is unread while its last message is later.';
+
+ALTER TABLE public.thread_read_state ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS thread_read_state_select_own ON public.thread_read_state;
+CREATE POLICY thread_read_state_select_own ON public.thread_read_state FOR SELECT TO authenticated
+    USING (user_id = (SELECT public.get_current_profile_id()));
+DROP POLICY IF EXISTS thread_read_state_service_role ON public.thread_read_state;
+CREATE POLICY thread_read_state_service_role ON public.thread_read_state TO service_role
+    USING (true) WITH CHECK (true);
+
+REVOKE ALL ON TABLE public.thread_read_state FROM PUBLIC, anon, authenticated;
+GRANT SELECT ON TABLE public.thread_read_state TO authenticated;
+GRANT ALL ON TABLE public.thread_read_state TO service_role;
+
+-- The marker is no earlier than the thread's last message: a message stamped ahead of this
+-- clock (a remote instance's) is read too. Returns the marker; NULL for a thread the caller
+-- cannot view.
+CREATE OR REPLACE FUNCTION public.mark_thread_as_read(p_thread_id uuid)
+RETURNS timestamptz
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+    v_me uuid := public.get_current_profile_id();
+    v_channel uuid;
+    v_last timestamptz;
+    v_at timestamptz;
+BEGIN
+    IF v_me IS NULL THEN
+        RAISE EXCEPTION 'Not authenticated' USING ERRCODE = '42501';
+    END IF;
+
+    SELECT t.channel_id, t.last_message_at INTO v_channel, v_last
+      FROM public.threads t WHERE t.id = p_thread_id;
+    IF v_channel IS NULL OR NOT public.can_view_channel(v_me, v_channel) THEN
+        RETURN NULL;
+    END IF;
+
+    INSERT INTO public.thread_read_state AS r (user_id, thread_id, last_read_at)
+    VALUES (v_me, p_thread_id, GREATEST(now(), v_last))
+    ON CONFLICT (user_id, thread_id) DO UPDATE SET last_read_at = EXCLUDED.last_read_at
+    RETURNING r.last_read_at INTO v_at;
+
+    BEGIN
+        PERFORM realtime.send(
+            jsonb_build_object('type', 'thread:read', 'thread_id', p_thread_id, 'channel_id', v_channel,
+                               'last_read_at', v_at),
+            'user_event', 'user:' || v_me::text, true);
+    EXCEPTION WHEN OTHERS THEN
+        RAISE WARNING 'mark_thread_as_read broadcast failed: %', SQLERRM;
+    END;
+
+    RETURN v_at;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.mark_thread_as_read(uuid) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.mark_thread_as_read(uuid) TO authenticated, service_role;
+
+-- ---------------------------------------------------------------------------
+-- The list
+-- ---------------------------------------------------------------------------
+
+-- One per set and sort of list_forum_posts; each predicate is the list's own. A reply moves
+-- last_message_at, so it writes a threads row that is not heap-only.
+-- GREATEST, and CASE in the list's bounds, not COALESCE: under RLS the planner takes a
+-- CoalesceExpr for leaky (contain_leaked_vars) and keeps a leaky clause out of the index
+-- condition, so the page's bound would filter every earlier row.
+CREATE INDEX IF NOT EXISTS idx_threads_forum_open_activity
+    ON public.threads (channel_id, (GREATEST(last_message_at, created_at)), id)
+    WHERE (archived IS NOT TRUE OR auto_archived);
+CREATE INDEX IF NOT EXISTS idx_threads_forum_open_created
+    ON public.threads (channel_id, created_at, id)
+    WHERE (archived IS NOT TRUE OR auto_archived);
+CREATE INDEX IF NOT EXISTS idx_threads_forum_closed_activity
+    ON public.threads (channel_id, (GREATEST(last_message_at, created_at)), id)
+    WHERE (archived AND NOT auto_archived);
+CREATE INDEX IF NOT EXISTS idx_threads_forum_closed_created
+    ON public.threads (channel_id, created_at, id)
+    WHERE (archived AND NOT auto_archived);
+
+-- The return type changes; CREATE OR REPLACE cannot add an output column.
+DROP FUNCTION IF EXISTS public.list_forum_posts(uuid, text, uuid[], text, boolean, integer, timestamptz, uuid);
+
+-- As 20261203100001_forum_channels.sql, with the starter's bot, auto_archived and last_read_at.
+-- The page is one of five arms, chosen by the arguments alone (a one-time filter each): open or
+-- closed posts by activity or creation, each an ordered range of its index, or the search, which
+-- reads every post of the set. The pinned post is a sixth, on the first page of open posts.
+CREATE FUNCTION public.list_forum_posts(
     p_channel_id uuid,
     p_sort text DEFAULT 'activity',
     p_tag_ids uuid[] DEFAULT NULL,
@@ -457,24 +583,121 @@ RETURNS TABLE (
     is_member boolean,
     starter jsonb,
     reaction_count integer,
-    reacted boolean)
+    reacted boolean,
+    auto_archived boolean,
+    last_read_at timestamptz)
 LANGUAGE sql
 STABLE
 SECURITY INVOKER
 SET search_path = public, pg_temp
 AS $$
     WITH me AS (SELECT public.get_current_profile_id() AS id),
-    q AS (SELECT NULLIF(lower(btrim(COALESCE(p_query, ''))), '') AS text),
     fs AS (SELECT s.default_reaction_emoji, s.default_reaction_emoji_id
              FROM public.forum_settings s WHERE s.channel_id = p_channel_id),
-    posts AS (
-        SELECT t.*,
-               CASE WHEN p_sort = 'creation' THEN t.created_at
-                    ELSE COALESCE(t.last_message_at, t.created_at) END AS sort_key
-          FROM public.threads t
-         WHERE t.channel_id = p_channel_id
-           AND COALESCE(t.archived, false) = COALESCE(p_archived, false)
-           AND (p_tag_ids IS NULL OR cardinality(p_tag_ids) = 0 OR t.applied_tags && p_tag_ids)
+    joined AS (SELECT us.created_at AS at
+                 FROM public.channels c
+                 JOIN public.user_servers us ON us.server_id = c.server_id
+                WHERE c.id = p_channel_id AND us.user_id = (SELECT me.id FROM me) AND us.status = 'accepted'),
+    page AS (
+        (SELECT t.*, GREATEST(t.last_message_at, t.created_at) AS sort_key
+           FROM public.threads t
+          WHERE p_archived IS NOT TRUE AND p_sort IS DISTINCT FROM 'creation'
+            AND NULLIF(btrim(COALESCE(p_query, '')), '') IS NULL
+            AND t.channel_id = p_channel_id
+            AND (t.archived IS NOT TRUE OR t.auto_archived)
+            AND NOT t.pinned
+            AND (p_tag_ids IS NULL OR cardinality(p_tag_ids) = 0 OR t.applied_tags && p_tag_ids)
+            AND (GREATEST(t.last_message_at, t.created_at), t.id)
+                < (CASE WHEN p_before_at IS NULL THEN 'infinity'::timestamptz ELSE p_before_at END,
+                   CASE WHEN p_before_id IS NULL THEN 'ffffffff-ffff-ffff-ffff-ffffffffffff'::uuid ELSE p_before_id END)
+          ORDER BY GREATEST(t.last_message_at, t.created_at) DESC, t.id DESC
+          LIMIT LEAST(GREATEST(COALESCE(p_limit, 30), 1), 100))
+        UNION ALL
+        (SELECT t.*, t.created_at AS sort_key
+           FROM public.threads t
+          WHERE p_archived IS NOT TRUE AND p_sort = 'creation'
+            AND NULLIF(btrim(COALESCE(p_query, '')), '') IS NULL
+            AND t.channel_id = p_channel_id
+            AND (t.archived IS NOT TRUE OR t.auto_archived)
+            AND NOT t.pinned
+            AND (p_tag_ids IS NULL OR cardinality(p_tag_ids) = 0 OR t.applied_tags && p_tag_ids)
+            AND (t.created_at, t.id)
+                < (CASE WHEN p_before_at IS NULL THEN 'infinity'::timestamptz ELSE p_before_at END,
+                   CASE WHEN p_before_id IS NULL THEN 'ffffffff-ffff-ffff-ffff-ffffffffffff'::uuid ELSE p_before_id END)
+          ORDER BY t.created_at DESC, t.id DESC
+          LIMIT LEAST(GREATEST(COALESCE(p_limit, 30), 1), 100))
+        UNION ALL
+        (SELECT t.*, GREATEST(t.last_message_at, t.created_at) AS sort_key
+           FROM public.threads t
+          WHERE p_archived IS TRUE AND p_sort IS DISTINCT FROM 'creation'
+            AND NULLIF(btrim(COALESCE(p_query, '')), '') IS NULL
+            AND t.channel_id = p_channel_id
+            AND (t.archived AND NOT t.auto_archived)
+            AND NOT t.pinned
+            AND (p_tag_ids IS NULL OR cardinality(p_tag_ids) = 0 OR t.applied_tags && p_tag_ids)
+            AND (GREATEST(t.last_message_at, t.created_at), t.id)
+                < (CASE WHEN p_before_at IS NULL THEN 'infinity'::timestamptz ELSE p_before_at END,
+                   CASE WHEN p_before_id IS NULL THEN 'ffffffff-ffff-ffff-ffff-ffffffffffff'::uuid ELSE p_before_id END)
+          ORDER BY GREATEST(t.last_message_at, t.created_at) DESC, t.id DESC
+          LIMIT LEAST(GREATEST(COALESCE(p_limit, 30), 1), 100))
+        UNION ALL
+        (SELECT t.*, t.created_at AS sort_key
+           FROM public.threads t
+          WHERE p_archived IS TRUE AND p_sort = 'creation'
+            AND NULLIF(btrim(COALESCE(p_query, '')), '') IS NULL
+            AND t.channel_id = p_channel_id
+            AND (t.archived AND NOT t.auto_archived)
+            AND NOT t.pinned
+            AND (p_tag_ids IS NULL OR cardinality(p_tag_ids) = 0 OR t.applied_tags && p_tag_ids)
+            AND (t.created_at, t.id)
+                < (CASE WHEN p_before_at IS NULL THEN 'infinity'::timestamptz ELSE p_before_at END,
+                   CASE WHEN p_before_id IS NULL THEN 'ffffffff-ffff-ffff-ffff-ffffffffffff'::uuid ELSE p_before_id END)
+          ORDER BY t.created_at DESC, t.id DESC
+          LIMIT LEAST(GREATEST(COALESCE(p_limit, 30), 1), 100))
+        UNION ALL
+        -- Search: the title, and the starter's text when it is not encrypted.
+        (SELECT x.*
+           FROM (SELECT t.*,
+                        CASE WHEN p_sort = 'creation' THEN t.created_at
+                             ELSE GREATEST(t.last_message_at, t.created_at) END AS sort_key
+                   FROM public.threads t
+                  WHERE NULLIF(btrim(COALESCE(p_query, '')), '') IS NOT NULL
+                    AND t.channel_id = p_channel_id
+                    AND CASE WHEN p_archived IS TRUE THEN t.archived AND NOT t.auto_archived
+                             ELSE t.archived IS NOT TRUE OR t.auto_archived END
+                    AND NOT t.pinned
+                    AND (p_tag_ids IS NULL OR cardinality(p_tag_ids) = 0 OR t.applied_tags && p_tag_ids)) x
+          WHERE (x.sort_key, x.id)
+                < (CASE WHEN p_before_at IS NULL THEN 'infinity'::timestamptz ELSE p_before_at END,
+                   CASE WHEN p_before_id IS NULL THEN 'ffffffff-ffff-ffff-ffff-ffffffffffff'::uuid ELSE p_before_id END)
+            AND (strpos(lower(x.name), lower(btrim(p_query))) > 0
+                 OR (SELECT strpos(lower(jsonb_path_query_array(s.content, '$[*] ? (@.type == "text").text')::text),
+                                   lower(btrim(p_query))) > 0
+                       FROM (SELECT m.content, m.encrypted FROM public.messages m
+                              WHERE m.thread_id = x.id AND m.is_system IS NOT TRUE
+                              ORDER BY m.created_at, m.id
+                              LIMIT 1) s
+                      WHERE s.encrypted IS NOT TRUE))
+          ORDER BY x.sort_key DESC, x.id DESC
+          LIMIT LEAST(GREATEST(COALESCE(p_limit, 30), 1), 100))
+        UNION ALL
+        (SELECT t.*,
+                CASE WHEN p_sort = 'creation' THEN t.created_at
+                     ELSE GREATEST(t.last_message_at, t.created_at) END AS sort_key
+           FROM public.threads t
+          WHERE p_archived IS NOT TRUE AND p_before_at IS NULL
+            AND t.channel_id = p_channel_id
+            AND t.pinned
+            AND (p_tag_ids IS NULL OR cardinality(p_tag_ids) = 0 OR t.applied_tags && p_tag_ids)
+            AND (NULLIF(btrim(COALESCE(p_query, '')), '') IS NULL
+                 OR strpos(lower(t.name), lower(btrim(p_query))) > 0
+                 OR (SELECT strpos(lower(jsonb_path_query_array(s.content, '$[*] ? (@.type == "text").text')::text),
+                                   lower(btrim(p_query))) > 0
+                       FROM (SELECT m.content, m.encrypted FROM public.messages m
+                              WHERE m.thread_id = t.id AND m.is_system IS NOT TRUE
+                              ORDER BY m.created_at, m.id
+                              LIMIT 1) s
+                      WHERE s.encrypted IS NOT TRUE)))
     )
     SELECT p.id, p.channel_id, p.name, p.created_by, p.created_at, COALESCE(p.archived, false),
            COALESCE(p.locked, false), p.pinned, p.applied_tags, COALESCE(p.message_count, 0),
@@ -491,9 +714,11 @@ AS $$
                                                     'avatar_url', g ->> 'avatar_url')
                             FROM public.get_bot_profile(s.bot_id) g) END) END,
            COALESCE(r.n, 0)::integer,
-           COALESCE(r.mine, false)
-      FROM posts p
-      CROSS JOIN q
+           COALESCE(r.mine, false),
+           p.auto_archived,
+           GREATEST(COALESCE(rs.last_read_at, (SELECT joined.at FROM joined)),
+                    CASE WHEN lm.user_id = (SELECT me.id FROM me) THEN p.last_message_at END)
+      FROM page p
       LEFT JOIN LATERAL (
           SELECT m.* FROM public.messages m
            WHERE m.thread_id = p.id AND m.is_system IS NOT TRUE
@@ -506,15 +731,10 @@ AS $$
              AND ((fs.default_reaction_emoji_id IS NOT NULL AND x.emoji_id = fs.default_reaction_emoji_id)
                   OR (fs.default_reaction_emoji IS NOT NULL AND x.emoji_id IS NULL
                       AND x.custom_emoji_content = fs.default_reaction_emoji))) r ON true
-     WHERE (q.text IS NULL
-            OR strpos(lower(p.name), q.text) > 0
-            OR (s.id IS NOT NULL AND s.encrypted IS NOT TRUE
-                AND strpos(lower(jsonb_path_query_array(s.content, '$[*] ? (@.type == "text").text')::text),
-                           q.text) > 0))
-       AND (p_before_at IS NULL
-            OR (NOT (p.pinned AND NOT COALESCE(p_archived, false))
-                AND (p.sort_key, p.id) < (p_before_at, COALESCE(p_before_id, 'ffffffff-ffff-ffff-ffff-ffffffffffff'::uuid))))
-     ORDER BY (p.pinned AND NOT COALESCE(p_archived, false)) DESC, p.sort_key DESC, p.id DESC
+      LEFT JOIN public.thread_read_state rs
+             ON rs.thread_id = p.id AND rs.user_id = (SELECT me.id FROM me)
+      LEFT JOIN public.messages lm ON lm.id = p.last_message_id
+     ORDER BY (p.pinned AND p_archived IS NOT TRUE) DESC, p.sort_key DESC, p.id DESC
      LIMIT LEAST(GREATEST(COALESCE(p_limit, 30), 1), 100)
 $$;
 

@@ -1,8 +1,11 @@
 import { computed, ref, toValue, watch, type MaybeRefOrGetter } from 'vue'
 import { roleService, Permission } from '@/services/RoleService'
+import { threadModerationPermission } from '@/services/threadModerationPermission'
 import { useProfileStore } from '@/stores/useProfile'
 
 type Resolved = Partial<Record<Permission, boolean>>
+
+export { threadModerationPermission }
 
 /**
  * MANAGE_MESSAGES, PIN_MESSAGES, CREATE_PUBLIC_THREADS, MANAGE_THREADS and SEND_MESSAGES as
@@ -45,7 +48,7 @@ export function useChannelMessagePermissions(
   const canMentionEveryone = computed(() => has(Permission.MENTION_EVERYONE))
 
   // Locks, pins, closes and deletes others' threads; moderated forum tags.
-  const canManageThreads = computed(() => has(Permission.MANAGE_THREADS))
+  const canManageThreads = computed(() => has(threadModerationPermission()))
   // Opens a forum post (create_forum_post).
   const canSendMessages = computed(() => has(Permission.SEND_MESSAGES))
 

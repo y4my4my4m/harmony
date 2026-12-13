@@ -49,7 +49,8 @@ export async function withParentObjectIds(supabase: any, rows: any[]): Promise<v
 
 /**
  * `message.reply_to_ap_id` and `message.thread_parent_ap_id`, when the caller loaded them, name
- * the reply's and the thread's parent by messageObjectId. Accounts a card names go out only as
+ * the reply's and the thread's parent by messageObjectId; `message.thread_ap_id` names a thread
+ * another instance opened by the id it carries everywhere (threads.ap_id). Accounts a card names go out only as
  * `message.card_actors` maps them (utils/cardUsers.ts withCardActors); unloaded, they are left out. `message.poll`, when the caller loaded
  * it (messagePolls.ts withMessagePolls), goes out as `harmony:poll`; the poll part stays out of
  * harmony:rawContent, whose text part spells the poll out for Harmony before 1.9.3.
@@ -119,7 +120,9 @@ export function channelMessageActivity(
   let threadApId: string | undefined;
   let parentMessageApId: string | undefined;
   if (message.thread_id) {
-    threadApId = `https://${hostDomain}/threads/${message.thread_id}`;
+    threadApId = typeof message.thread_ap_id === 'string' && /^https?:\/\//i.test(message.thread_ap_id)
+      ? message.thread_ap_id
+      : `https://${hostDomain}/threads/${message.thread_id}`;
     // Include thread's parent message so remote instances can create correct stub threads
     if (message.thread_parent_message_id) {
       parentMessageApId = messageObjectId(message.thread_parent_message_id, message.thread_parent_ap_id);

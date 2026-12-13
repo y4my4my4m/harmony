@@ -1,4 +1,5 @@
 import { Permission } from '@/services/RoleService'
+import { hasCapability } from '@/services/instanceCapabilities'
 
 // Permissions are grouped Discord-style rather than as one flat toggle list.
 // Only permissions the server resolves per channel are offered. Server-scoped
@@ -72,11 +73,21 @@ const VOICE_CHANNEL_GROUPS: PermissionGroup[] = [
   VOICE_GROUP,
 ]
 
+/** The groups without MANAGE_THREADS on an instance before 1.9.10, which has no such bit. */
+function offered(groups: PermissionGroup[]): PermissionGroup[] {
+  if (hasCapability('forum-channels')) return groups
+  return groups.map(g => ({ ...g, permissions: g.permissions.filter(p => p.key !== Permission.MANAGE_THREADS) }))
+}
+
 /** The groups a channel of `type` (0 text, 1 voice, 15 forum) offers. */
 export function channelPermissionGroups(type: number | undefined): PermissionGroup[] {
-  if (type === 1) return VOICE_CHANNEL_GROUPS
-  return SHARED_GROUPS
+  return offered(type === 1 ? VOICE_CHANNEL_GROUPS : SHARED_GROUPS)
 }
 
 /** A category holds text and voice channels: every group, as Discord's category settings. */
 export const CATEGORY_PERMISSION_GROUPS: PermissionGroup[] = [...SHARED_GROUPS, VOICE_GROUP]
+
+/** CATEGORY_PERMISSION_GROUPS as this instance offers them. */
+export function categoryPermissionGroups(): PermissionGroup[] {
+  return offered(CATEGORY_PERMISSION_GROUPS)
+}

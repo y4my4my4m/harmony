@@ -284,7 +284,7 @@ SELECT m.id, '22222222-0000-0000-0000-000000000002', '👍', m.channel_id
 SELECT tests.authenticate_as('bbbbbbbb-0000-0000-0000-000000000002');
 SELECT is(
     (SELECT array_agg(name ORDER BY ord)
-       FROM public.list_forum_posts('f0f00000-0000-0000-0000-000000000001') WITH ORDINALITY AS l(id, channel_id, name, created_by, created_at, archived, locked, pinned, applied_tags, message_count, member_count, last_message_at, sort_at, is_member, starter, reaction_count, reacted, ord)),
+       FROM public.list_forum_posts('f0f00000-0000-0000-0000-000000000001') WITH ORDINALITY AS l(id, channel_id, name, created_by, created_at, archived, locked, pinned, applied_tags, message_count, member_count, last_message_at, sort_at, is_member, starter, reaction_count, reacted, auto_archived, last_read_at, ord)),
     ARRAY['Release notes', 'How do I export a file?'],
     'the pinned post comes first');
 SELECT is(
@@ -324,8 +324,10 @@ SELECT is(
     (SELECT array_agg(name ORDER BY position) FROM public.save_forum_tags('f0f00000-0000-0000-0000-000000000001',
         '[{"id": "f0f0a000-0000-0000-0000-000000000002", "name": "solved", "moderated": true},
           {"name": "new one", "emoji": "✨"},
-          {"id": "f0f0a000-0000-0000-0000-000000000001", "name": "question"}]')),
-    ARRAY['solved', 'new one', 'question'], 'the manager saves the tag list in order');
+          {"id": "f0f0a000-0000-0000-0000-000000000001", "name": "question"}]',
+        ARRAY['f0f0a000-0000-0000-0000-000000000003', 'f0f0a000-0000-0000-0000-000000000004',
+              'f0f0a000-0000-0000-0000-000000000005', 'f0f0a000-0000-0000-0000-000000000006']::uuid[])),
+    ARRAY['solved', 'new one', 'question'], 'the manager saves the tag list in order and removes four tags');
 SELECT is(
     (SELECT applied_tags FROM public.threads WHERE id = current_setting('t.post')::uuid),
     ARRAY['f0f0a000-0000-0000-0000-000000000002']::uuid[], 'a deleted tag leaves the posts');

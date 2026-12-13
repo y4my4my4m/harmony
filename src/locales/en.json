@@ -1658,6 +1658,7 @@
       "mod": "MOD"
     },
     "unknownServer": "Unknown Server",
+    "unknownBot": "Unknown bot",
     "decryptFailed": "Could not decrypt message",
     "composer": {
       "dismissCommand": "Dismiss (Esc)",
@@ -11589,6 +11590,7 @@
       "pinned": "Pinned",
       "locked": "Locked",
       "closed": "Closed",
+      "unread": "Unread",
       "starterDeleted": "Original message was deleted",
       "starterEncrypted": "Encrypted message",
       "replies": "{count} reply | {count} replies",
@@ -11632,6 +11634,7 @@
       "save": "Save forum settings",
       "saved": "Forum settings saved",
       "failed": "Could not save the forum settings.",
+      "loadFailed": "Could not load the forum settings.",
       "copyTagId": "Copy tag ID",
       "tagIdCopied": "Tag ID copied",
       "tagIdCopyFailed": "Couldn't copy the tag ID"

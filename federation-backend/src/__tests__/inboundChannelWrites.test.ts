@@ -107,6 +107,7 @@ function fakeSupabase() {
         select(s?: string) { selectStr = s ?? '*'; return builder },
         delete() { op = 'delete'; return builder },
         update(p: Row) { op = 'update'; patch = p; return builder },
+        setHeader() { return builder },
         insert(row: Row) {
           const stored = { id: `row-${nextId++}`, ...row }
           ;(tables[table] ??= []).push(stored)
@@ -450,15 +451,17 @@ describe('shared inbox: bot, webhook and bridged messages on a copy', () => {
     expect(newMessages()).toHaveLength(0)
   })
 
-  it('takes a thread of the channel, and drops a message naming one it lacks or one elsewhere', async () => {
+  it('takes a thread of the channel, opens a stub for one it lacks, and drops a message naming one elsewhere', async () => {
     const MIRROR_THREAD = '00000000-0000-4000-8000-0000000000e4'
+    const ABSENT = '00000000-0000-4000-8000-00000000dead'
     tables.threads!.push({ id: MIRROR_THREAD, channel_id: CR, ap_id: `https://remote.test/threads/${MIRROR_THREAD}`, created_by: 'hostu', name: 'builds' })
     await P.processCreate(authored(GROUP_R, webhook, { 'harmony:threadId': `https://remote.test/threads/${MIRROR_THREAD}` }))
     expect(newMessages()).toHaveLength(1)
     expect(newMessages()[0].thread_id).toBe(MIRROR_THREAD)
-    await P.processCreate(authored(GROUP_R, webhook, { 'harmony:threadId': 'https://remote.test/threads/00000000-0000-4000-8000-00000000dead' }))
+    await P.processCreate(authored(GROUP_R, webhook, { 'harmony:threadId': `https://remote.test/threads/${ABSENT}` }))
     await P.processCreate(authored(GROUP_R, webhook, { 'harmony:threadId': `https://peer.test/threads/${T1}` }))
-    expect(newMessages()).toHaveLength(1)
+    expect(newMessages().filter((m) => !m.is_system).map((m) => m.thread_id)).toEqual([MIRROR_THREAD, ABSENT])
+    expect(tables.threads!.find((t) => t.id === ABSENT)).toMatchObject({ channel_id: CR, federation_status: 'stub', created_by: null })
   })
 
   it('drops an icon that is not https', async () => {
@@ -1079,10 +1082,26 @@ describe('forum posts', () => {
     ...extra,
   }))
 
+  // A post opens with its first message (threadStubs.ts): the message's stub, which the Create names.
+  const firstMessage = () => {
+    tables.threads!.push({
+      id: POST, channel_id: F, ap_id: `https://peer.test/threads/${POST}`, created_by: 'eve', name: 'first message',
+      federation_status: 'stub', message_count: 1,
+    })
+    tables.messages!.push({ id: 'starter', channel_id: F, thread_id: POST, user_id: 'eve', content: [{ type: 'text', text: 'first message' }], metadata: {} })
+  }
+
   it('opens a post with SEND_MESSAGES alone, with its tags, counting its own messages', async () => {
+    const alone = await post(EVE, `https://peer.test/threads/${POST}`, { 'harmony:appliedTags': [TAG, 'nope', TAG] })
+    expect(alone).toEqual({ success: true, pending: true })
+    expect(tables.threads!.some((t) => t.id === POST)).toBe(false)
+
+    firstMessage()
     const r = await post(EVE, `https://peer.test/threads/${POST}`, { 'harmony:appliedTags': [TAG, 'nope', TAG] })
     expect(r.success).toBe(true)
-    expect(thread(POST)).toMatchObject({ channel_id: F, created_by: 'eve', applied_tags: [TAG], message_count: 0, pinned: false, locked: false })
+    expect(thread(POST)).toMatchObject({
+      channel_id: F, created_by: 'eve', name: 'How do I export?', federation_status: 'synced', applied_tags: [TAG], message_count: 1, pinned: false, locked: false,
+    })
   })
 
   it('refuses a moderated tag from a member without MANAGE_THREADS', async () => {
@@ -1094,6 +1113,7 @@ describe('forum posts', () => {
 
   it('takes a moderated tag, the pin and the lock from a member holding MANAGE_THREADS', async () => {
     grant('eve', F, ['VIEW_CHANNEL', 'SEND_MESSAGES', 'MANAGE_THREADS'])
+    firstMessage()
     const r = await post(EVE, `https://peer.test/threads/${POST}`, {
       'harmony:appliedTags': [MOD_TAG], 'harmony:pinned': true, locked: true,
     })

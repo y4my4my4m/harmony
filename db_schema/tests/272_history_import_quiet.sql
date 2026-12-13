@@ -345,6 +345,7 @@ SELECT is_empty($q$
            'messages.z_messages_empty_thread_delete',
            'messages.z_messages_media_cleanup',
            'messages.z_messages_moderator_delete_audit',
+           'threads.A_threads_delete_messages',
            'threads.a_threads_bridge_deleted',
            'threads.a_threads_client_write_guard',
            'threads.sanitize_thread_name_trigger'])

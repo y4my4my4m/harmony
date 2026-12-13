@@ -290,10 +290,16 @@ jobs:
   # Journeys across two instances (e2e/pair): a.test on the journey stack, b.test on a second
   # one, both federation backends and a TLS gateway between them. Their specs skip in E2E
   # Journeys, where the pair is down.
+  #
+  # E2E_PAIR_JOBS=1: pair.sh up makes each backend run its instance's federation jobs, which
+  # forum-federated.spec.ts needs; with it in the runner's environment that spec fails without
+  # such a pair where it would skip.
   e2e-pair:
     name: E2E Across Instances
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      E2E_PAIR_JOBS: "1"
     steps:
       # Ports as in e2e-stack; the second stack takes 54490 and 56490-56491, the backends 54701-54702.
       - name: Reserve the stack ports
@@ -318,7 +324,7 @@ jobs:
       - run: npm run e2e:seed
       - run: bash e2e/pair/pair.sh up
 
-      - run: npx playwright test --project=journeys e2e/specs/play-together-federated.spec.ts
+      - run: npx playwright test --project=journeys e2e/specs/play-together-federated.spec.ts e2e/specs/forum-federated.spec.ts
         env:
           CI: true
 

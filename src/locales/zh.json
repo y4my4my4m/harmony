@@ -1609,6 +1609,7 @@
       "mod": "版主"
     },
     "unknownServer": "未知服务器",
+    "unknownBot": "未知机器人",
     "decryptFailed": "无法解密消息",
     "composer": {
       "dismissCommand": "关闭 (Esc)",
@@ -11589,6 +11590,7 @@
       "pinned": "已置顶",
       "locked": "已锁定",
       "closed": "已关闭",
+      "unread": "未读",
       "starterDeleted": "原消息已删除",
       "starterEncrypted": "加密消息",
       "replies": "{count} 条回复",
@@ -11632,6 +11634,7 @@
       "save": "保存论坛设置",
       "saved": "论坛设置已保存",
       "failed": "无法保存论坛设置。",
+      "loadFailed": "无法加载论坛设置。",
       "copyTagId": "复制标签 ID",
       "tagIdCopied": "已复制标签 ID",
       "tagIdCopyFailed": "无法复制标签 ID"

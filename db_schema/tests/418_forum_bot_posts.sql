@@ -117,10 +117,10 @@ SELECT is(
 -- One transaction gives every row the same now(); the reply comes after the starter.
 UPDATE public.messages SET created_at = now() + interval '1 minute' WHERE id = (pg_temp.v('reply') ->> 'id')::uuid;
 
-SELECT throws_like(
-    $q$SELECT public.execute_channel_webhook((pg_temp.v('forum-hook') ->> 'id')::uuid,
-         pg_temp.h(pg_temp.v('forum-hook') ->> 'token'), 'Build failed: forbidden', p_thread_name => 'Blocked')$q$,
-    'AUTOMOD_BLOCKED%', 'AutoMod refusing the first message refuses the post');
+SELECT is(
+    public.execute_channel_webhook((pg_temp.v('forum-hook') ->> 'id')::uuid,
+        pg_temp.h(pg_temp.v('forum-hook') ->> 'token'), 'Build failed: forbidden', p_thread_name => 'Blocked'),
+    NULL, 'AutoMod refusing the first message refuses the post');
 SELECT is(
     (SELECT count(*)::int FROM public.threads WHERE channel_id = 'f4180000-0000-0000-0000-000000000001' AND name = 'Blocked'),
     0, 'and leaves no post');

@@ -10,6 +10,7 @@ import {
   botCanSeeChannel,
   botCanWriteChannel,
   botChannelMask,
+  botManagesThreads,
   grantableRoleBits,
   installMask,
   isAdminRole,
@@ -31,7 +32,7 @@ const open = { permissions: EVERYONE_DEFAULT, allow: 0n, deny: 0n }
 describe('installMask', () => {
   it('maps install flags onto role-permission bits', () => {
     expect(installMask({ read_messages: true, manage_channels: true, manage_roles: true })).toBe(
-      permissionMask('VIEW_CHANNEL', 'READ_MESSAGE_HISTORY', 'MANAGE_CHANNELS', 'MANAGE_ROLES'),
+      permissionMask('VIEW_CHANNEL', 'READ_MESSAGE_HISTORY', 'MANAGE_CHANNELS', 'MANAGE_THREADS', 'MANAGE_ROLES'),
     )
   })
 
@@ -143,6 +144,30 @@ describe('botCanWriteChannel', () => {
     expect(botCanWriteChannel({}, open, CHANNEL, null)).toBe(true)
     expect(botCanWriteChannel({}, hidden, CHANNEL, null)).toBe(false)
     expect(botCanWriteChannel({ allowed_channel_ids: [OTHER_CHANNEL] }, open, CHANNEL, null)).toBe(false)
+  })
+})
+
+describe('botManagesThreads', () => {
+  const MANAGE_THREADS = permissionMask('MANAGE_THREADS')
+  const manager = { ...READER, manage_channels: true }
+
+  it('holds for an install with manage_channels, and for any bot where @everyone holds the bit', () => {
+    expect(botManagesThreads(manager, open, CHANNEL)).toBe(true)
+    expect(botManagesThreads(READER, open, CHANNEL)).toBe(false)
+    expect(botManagesThreads(READER, { ...open, allow: MANAGE_THREADS }, CHANNEL)).toBe(true)
+    expect(botManagesThreads(READER, { ...open, permissions: EVERYONE_DEFAULT | MANAGE_THREADS }, CHANNEL)).toBe(true)
+  })
+
+  it('follows @everyone\'s deny of the bit unless the channel is listed', () => {
+    const denied = { ...open, deny: MANAGE_THREADS }
+    expect(botManagesThreads(manager, denied, CHANNEL)).toBe(false)
+    expect(botManagesThreads({ ...manager, allowed_channel_ids: [CHANNEL] }, denied, CHANNEL)).toBe(true)
+    expect(botManagesThreads({ ...READER, allowed_channel_ids: [CHANNEL] }, denied, CHANNEL)).toBe(false)
+  })
+
+  it('needs the channel visible', () => {
+    expect(botManagesThreads(manager, { ...open, deny: VIEW_CHANNEL }, CHANNEL)).toBe(false)
+    expect(botManagesThreads({ ...manager, allowed_channel_ids: [OTHER_CHANNEL] }, open, CHANNEL)).toBe(false)
   })
 })
 

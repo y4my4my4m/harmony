@@ -1609,6 +1609,7 @@
       "mod": "MOD"
     },
     "unknownServer": "Servidor desconocido",
+    "unknownBot": "Bot desconocido",
     "decryptFailed": "No se pudo descifrar el mensaje",
     "composer": {
       "dismissCommand": "Descartar (Esc)",
@@ -11589,6 +11590,7 @@
       "pinned": "Fijada",
       "locked": "Bloqueada",
       "closed": "Cerrada",
+      "unread": "Sin leer",
       "starterDeleted": "El mensaje original se eliminó",
       "starterEncrypted": "Mensaje cifrado",
       "replies": "{count} respuesta | {count} respuestas",
@@ -11632,6 +11634,7 @@
       "save": "Guardar ajustes del foro",
       "saved": "Ajustes del foro guardados",
       "failed": "No se pudieron guardar los ajustes del foro.",
+      "loadFailed": "No se pudieron cargar los ajustes del foro.",
       "copyTagId": "Copiar ID de la etiqueta",
       "tagIdCopied": "ID de la etiqueta copiado",
       "tagIdCopyFailed": "No se pudo copiar el ID de la etiqueta"

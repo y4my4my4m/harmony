@@ -205,14 +205,28 @@ highest coloured role in `serverId`, else the profile colour (`useNameColor`).
 - A bot drawn as an author is a user cache entry like any profile: `userDataService.ensureBotsLoaded(ids)`
   batches it with profile loads (`get_bot_authors`), and `getUser(id)` reads it (`isBot` set). Ids come
   from `botAuthorId(message)`, which is null when a bridged person or a webhook speaks through the bot.
-  Only bot management reads the `bots` table; `lint:names` rejects other reads.
+  Only bot management (`src/components/settings/`) reads the `bots` table.
 - A name inside a sentence: `<i18n-t>` with the name in its slot.
 - Name colour comes from `useNameColor` (or `useMessageAuthorPresentation` for message authors), never
   from a role lookup of the component's own.
 - Attributes (`aria-label`, `title`, `alt`) take plain text; `plainDisplayName()` drops shortcodes.
-- `npm run lint:names` flags names interpolated as text and display reads of `bots`; CI runs it. Text that is not a name (a
-  command, a role, a count) is marked with
+- `npm run lint:names` (`.eslintrc.names.cjs`) runs in CI. It knows a name by what it is called, in
+  template text only:
+  - a call of `getUserDisplayName`, `getAuthorDisplayName`, `getDisplayName`, `botName` or `authorName`;
+  - a member named `displayName`, `displayname`, `display_name`, `actorName`, `authorName`, `author_name`,
+    `senderName` or `target_name`, or ending in `DisplayName` or `_display_name`;
+  - an identifier named `displayName`, `actorName`, `authorName`, `senderName` or `userName`, or ending
+    in `DisplayName`;
+  - `name` of an `author` (`author.name`, `quote.author.name`, `quoteAuthor.name`).
+
+  A name under any other key passes the lint and goes through `<DisplayName>` all the same. Text the
+  lint takes for a name and that is none (a command, a role, a count, a server) is marked with
   `<!-- eslint-disable-next-line vue/no-restricted-syntax -- reason -->`.
+- Outside `src/components/settings/` and tests, `lint:names` also rejects a read of the `bots` table:
+  `.from('bots')`, and `bots(...)` or `bots!hint(...)` embedded in another table's select, in a string
+  or a template string. A read that draws no bot is marked with
+  `// eslint-disable-next-line no-restricted-syntax -- reason`.
+- `tests/unit/lintNames.test.ts` holds a fixture for each shape; a shape added to the rule gets one.
 
 ### Backend Code
 

@@ -14,6 +14,7 @@ const suggest = vi.hoisted(() => ({
   dismissBotCommand: vi.fn(),
 }))
 
+vi.mock('@/services/instanceCapabilities', () => ({ hasCapability: () => true }))
 vi.mock('@/composables/useViewport', () => ({
   useViewport: () => ({ isMobileViewport: ref(false), isTouchOnly: false }),
 }))

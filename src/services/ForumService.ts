@@ -11,7 +11,7 @@ import {
 } from '@/services/core/channelMessageEncryption'
 import { messageTextLength } from '@/utils/messageContentUtils'
 import { messageLimits } from '@/services/core/messageLimits'
-import { moderationRejectionFromError } from '@/services/AutoModService'
+import { describeBlockNotice, moderationRejectionFromError, type AutoModBlockNotice } from '@/services/AutoModService'
 import { threadService } from '@/services/ThreadService'
 
 export { FORUM_CHANNEL_TYPE, isForumChannel } from '@/utils/forumChannel'
@@ -54,6 +54,8 @@ export interface ForumPost {
   created_by: string | null
   created_at: string
   archived: boolean
+  /** The idle sweep archived it (threads.auto_archived): listed with the open posts. */
+  auto_archived: boolean
   locked: boolean
   pinned: boolean
   applied_tags: string[]
@@ -66,6 +68,8 @@ export interface ForumPost {
   starter: Message | null
   reaction_count: number
   reacted: boolean
+  /** The reader's marker (thread_read_state), else when the reader joined the server. */
+  last_read_at: string | null
 }
 
 export interface ForumPostPage {
@@ -158,6 +162,8 @@ class ForumService {
       posts: page.map((row, i) => ({
         ...row,
         applied_tags: row.applied_tags ?? [],
+        auto_archived: row.auto_archived === true,
+        last_read_at: row.last_read_at ?? null,
         starter: starters[i] ? (byId.get(starters[i]!.id) ?? starters[i]) : null,
       })),
       hasMore: rows.length > limit,
@@ -167,6 +173,8 @@ class ForumService {
   /**
    * Opens a post: title, tags and its first message in one call (create_forum_post). The
    * message is encrypted as a thread reply of the forum is (ThreadService.sendThreadMessage).
+   * A post AutoMod blocks comes back without a thread and with the block notice, and is
+   * thrown as the AUTOMOD_BLOCKED rejection of a blocked channel message.
    */
   async createPost(params: {
     channelId: string
@@ -207,7 +215,7 @@ class ForumService {
         p_title: params.title.trim(),
         p_tag_ids: params.tagIds,
         p_message: message,
-      }).single()
+      })
 
     const encrypt = await channelRequiresEncryption(params.channelId)
     let message = messageOf(encrypt ? await encryptChannelContent(encryptionParams()) : null)
@@ -222,10 +230,25 @@ class ForumService {
       if (rejection) throw Object.assign(new Error(rejection.message), { code: rejection.code, details: rejection.details })
       throw error
     }
-    const result = data as unknown as { thread_id: string; message: Message }
+    const result = data as unknown as {
+      thread_id: string | null
+      message: Message | null
+      blocked?: Partial<AutoModBlockNotice> | null
+    }
+    if (!result?.thread_id || !result.message) {
+      const notice = result?.blocked && Object.keys(result.blocked).length ? result.blocked : null
+      throw Object.assign(new Error(describeBlockNotice(notice)), { code: 'AUTOMOD_BLOCKED', details: notice })
+    }
     const row = result.message
     const shown: Message = row.encrypted ? { ...row, content: params.content, decrypted: true } : row
     return { threadId: result.thread_id, message: shown }
+  }
+
+  /** Marks a post read for this account (mark_thread_as_read). Returns the marker; null when the post cannot be viewed. */
+  async markPostRead(threadId: string): Promise<string | null> {
+    const { data, error } = await supabase.rpc('mark_thread_as_read', { p_thread_id: threadId })
+    if (error) throw error
+    return (data as string | null) ?? null
   }
 
   async setPostTags(threadId: string, tagIds: string[]): Promise<string[]> {
@@ -239,9 +262,14 @@ class ForumService {
     if (error) throw error
   }
 
-  async saveTags(channelId: string, tags: NewForumTag[]): Promise<ForumTag[]> {
+  /**
+   * Changes the listed tags that carry an id, adds the others and deletes `removedIds`. A tag
+   * in neither list is left as it is (save_forum_tags).
+   */
+  async saveTags(channelId: string, tags: NewForumTag[], removedIds: string[] = []): Promise<ForumTag[]> {
     const { data, error } = await supabase.rpc('save_forum_tags', {
       p_channel_id: channelId,
+      p_removed: removedIds,
       p_tags: tags.map((tag) => ({
         ...(tag.id ? { id: tag.id } : {}),
         name: tag.name,

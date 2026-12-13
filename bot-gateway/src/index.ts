@@ -8,6 +8,7 @@ import { config, supabase } from './config/supabase.js'
 import { WebSocketGateway } from './gateway/WebSocketGateway.js'
 import { EventDispatcher } from './gateway/EventDispatcher.js'
 import { InteractionPoller } from './gateway/InteractionPoller.js'
+import { startPostStartSweep } from './gateway/postStartSweep.js'
 import { BotRestAPI } from './api/BotRestAPI.js'
 import { BridgeV2API, MIN_HOST_SECRET_LENGTH } from './api/BridgeV2API.js'
 import { MatrixBridgeAPI } from './api/MatrixBridgeAPI.js'
@@ -107,6 +108,8 @@ mirrorWorker.start()
 const stopEraseResume = startEraseResume()
 // Avatars of Matrix bridges that were unconfigured or whose bot or server was deleted.
 const stopAvatarPurge = startAvatarPurge()
+// Forum posts bots opened that still hold no message.
+const stopPostStartSweep = startPostStartSweep()
 if (config.bridge.hostSecret && config.bridge.hostSecret.length < MIN_HOST_SECRET_LENGTH) {
   console.warn(`BRIDGE_HOST_SECRET is shorter than ${MIN_HOST_SECRET_LENGTH} characters; GET /bridge/v2/hosted stays disabled`)
 }
@@ -472,6 +475,7 @@ async function shutdown() {
   interactionPoller.stop()
   stopEraseResume()
   stopAvatarPurge()
+  stopPostStartSweep()
   // Awaited: the exit in the server.close callback drops bot_presence writes still in flight.
   await gateway.shutdown()
 

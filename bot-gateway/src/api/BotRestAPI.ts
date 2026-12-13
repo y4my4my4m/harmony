@@ -12,6 +12,7 @@ import {
   botCanSeeChannel,
   botCanWriteChannel,
   botChannelMask,
+  botManagesThreads,
   botReadsHistory,
   grantableRoleBits,
   isAdminRole,
@@ -64,7 +65,7 @@ import { BridgeAvatarBusyError, BridgeAvatarQuotaError, bridgeAvatarBytes, nativ
 import { MATRIX_ROOM_ID, MatrixRoomRefused, matrixRoomBinding, matrixRoomOf, matrixBridgeMember, matrixBridgeMembers, matrixSendCheck, NO_MATRIX_BINDING, publicMatrixBridgeMembers } from '../bridge/matrixRooms.js'
 import { isMatrixRoomAlias } from '../bridge/matrixBridgeConfig.js'
 import { TTLCache } from '../utils/TTLCache.js'
-import { type ForumTagRow, THREAD_IDLE_COLUMNS, archivedForInactivity, formatForumTag, loadForums } from '../utils/forums.js'
+import { FORUM_CHANNEL_TYPE, type ForumTagRow, THREAD_IDLE_COLUMNS, archivedForInactivity, formatForumTag, loadForums } from '../utils/forums.js'
 import { MAX_COMMANDS, validateCommand, validateCommands } from '../commands/validate.js'
 
 const AUTOMOD_BLOCKED_BODY = {
@@ -279,8 +280,7 @@ interface ThreadRow {
   created_by: string | null
   applied_tags?: string[] | null
   pinned?: boolean | null
-  archived_at?: string | null
-  last_message_at?: string | null
+  auto_archived?: boolean | null
   auto_archive_duration?: number | null
 }
 
@@ -737,15 +737,20 @@ export class BotRestAPI {
    * the author of the Discord message it starts on: bot_create_thread titles it Thread for an
    * opted-out author, or one who opted back in since. In a forum the thread is a post: no
    * message_id, applied_tags names up to 5 of the forum's tags (unmoderated, unless paired), and
-   * its first message is the bot's next one sent with thread_id.
+   * its first message is `message` ({ content, embeds?, metadata? }, as Discord's forum thread
+   * create) or the bot's next one sent with thread_id. A refused `message` answers as Create
+   * message refuses it and leaves no post; the answer to a stored one adds `message`.
    */
   private async createThread(req: BotRequest, res: Response) {
     try {
       const { channelId } = req.params
-      const { name, message_id, discord_thread_id, discord_user, created_at, starter_discord_user_id, applied_tags, auto_archive_duration } = req.body ?? {}
+      const { name, message_id, discord_thread_id, discord_user, created_at, starter_discord_user_id, applied_tags, auto_archive_duration, message } = req.body ?? {}
       const botId = req.bot!.id
       if (typeof name !== 'string' || !name.trim()) {
         return res.status(400).json({ error: 'name is required' })
+      }
+      if (message !== undefined && !isPlainObject(message)) {
+        return res.status(400).json({ error: 'message must be an object' })
       }
       if (message_id != null && (typeof message_id !== 'string' || !UUID_PATTERN.test(message_id))) {
         return res.status(400).json({ error: 'message_id must be a message id' })
@@ -772,6 +777,9 @@ export class BotRestAPI {
       if (discord_thread_id != null && !(await this.bridgePairsChannel(botId, channelId))) {
         return res.status(403).json({ error: 'The channel is not bridged by this bot' })
       }
+      if (message !== undefined && !(await this.isForum(channelId))) {
+        return res.status(400).json({ error: 'message opens a forum post: the channel is not a forum' })
+      }
 
       const { data: threadId, error } = await supabase.rpc('bot_create_thread', {
         p_bot_id: botId,
@@ -792,14 +800,31 @@ export class BotRestAPI {
         }
         return res.status(status).json({ error: error.message })
       }
+      let first: any = null
+      if (message !== undefined) {
+        const { content, embeds, metadata } = message
+        const sent = await this.createBotMessage(botId, channelId, { content, embeds, metadata, thread_id: threadId })
+        if (!sent.ok) return res.status(sent.status).json(sent.body)
+        first = sent.message
+      }
       const thread = await this.loadThread(threadId as string)
       if (!thread) return res.status(500).json({ error: 'Thread not found after creation' })
       await this.logBotAction(botId, 'thread_created', { channel_id: channelId, thread_id: thread.id }, { channelId })
-      res.status(201).json(await this.formatThread(thread, botId))
+      res.status(201).json({
+        ...(await this.formatThread(thread, botId)),
+        ...(first ? { message: this.formatMessage(first) } : {}),
+      })
     } catch (error: any) {
+      if (error instanceof BridgeFileError) return res.status(error.status).json({ error: error.message })
       console.error('Create thread error:', error)
       res.status(500).json({ error: error.message || 'Internal server error' })
     }
+  }
+
+  private async isForum(channelId: string): Promise<boolean> {
+    if (!UUID_PATTERN.test(channelId)) return false
+    const { data } = await supabase.from('channels').select('type').eq('id', channelId).maybeSingle()
+    return (data as { type: number } | null)?.type === FORUM_CHANNEL_TYPE
   }
 
   private async lookupThreadByDiscordId(req: BotRequest, res: Response) {
@@ -890,8 +915,9 @@ export class BotRestAPI {
 
   /**
    * Body: any of { name, archived, locked, pinned, applied_tags }; pinned and applied_tags in a
-   * forum only. Only the Discord bridge that paired the thread (bot_update_thread). Answers the
-   * thread object.
+   * forum only. With name, discord_user names the Discord member who started the thread:
+   * bot_update_thread keeps the title Thread where that member's words are hidden. Only the
+   * Discord bridge that paired the thread. Answers the thread object.
    */
   private async updateThread(req: BotRequest, res: Response) {
     try {
@@ -902,6 +928,9 @@ export class BotRestAPI {
       if (Object.keys(patch).length === 0) {
         return res.status(400).json({ error: `Send at least one of ${THREAD_PATCH_FIELDS.join(', ')}` })
       }
+      const fields = Object.keys(patch)
+      const starter = patch.name !== undefined ? threadStarter(body.discord_user) : null
+      if (starter) patch.discord_user = { id: starter.id }
       const thread = await this.loadThread(req.params.threadId)
       if (!thread || !(await this.canReadChannel(botId, thread.channel_id))) {
         return res.status(404).json({ error: 'Thread not found' })
@@ -916,7 +945,7 @@ export class BotRestAPI {
       }
       const updated = await this.loadThread(thread.id)
       if (!updated) return res.status(404).json({ error: 'Thread not found' })
-      await this.logBotAction(botId, 'thread_updated', { channel_id: thread.channel_id, thread_id: thread.id, fields: Object.keys(patch) }, { channelId: thread.channel_id })
+      await this.logBotAction(botId, 'thread_updated', { channel_id: thread.channel_id, thread_id: thread.id, fields }, { channelId: thread.channel_id })
       res.json(await this.formatThread(updated, botId))
     } catch (error: any) {
       console.error('Update thread error:', error)
@@ -962,6 +991,7 @@ export class BotRestAPI {
         const refused = rpcRefusal(error)
         return res.status(refused.status).json(refused.body)
       }
+      await this.logBotAction(botId, 'forum_updated', { channel_id: channelId, fields: Object.keys(settings) }, { channelId })
       const forum = (await loadForums([channelId])).get(channelId)
       if (!forum) return res.status(404).json({ error: 'Forum not found' })
       res.json(forum)
@@ -1014,6 +1044,9 @@ export class BotRestAPI {
       }
       const row = (Array.isArray(data) ? data[0] : data) as ForumTagRow | null
       if (!row?.id) return res.status(500).json({ error: 'Tag not returned' })
+      const { channelId } = req.params
+      await this.logBotAction(botId, tagId === null ? 'forum_tag_created' : 'forum_tag_updated',
+        { channel_id: channelId, tag_id: row.id, fields: Object.keys(tag) }, { channelId })
       res.status(tagId === null ? 201 : 200).json(formatForumTag(row))
     } catch (error: any) {
       console.error('Save forum tag error:', error)
@@ -1038,10 +1071,13 @@ export class BotRestAPI {
       if (!botId) return
       const { tagId, channelId } = req.params
       if (!UUID_PATTERN.test(tagId)) return res.status(204).end()
-      const { error } = await supabase.rpc('bot_delete_forum_tag', { p_bot_id: botId, p_channel_id: channelId, p_tag_id: tagId })
+      const { data: deleted, error } = await supabase.rpc('bot_delete_forum_tag', { p_bot_id: botId, p_channel_id: channelId, p_tag_id: tagId })
       if (error) {
         const refused = rpcRefusal(error)
         return res.status(refused.status).json(refused.body)
+      }
+      if (deleted === true) {
+        await this.logBotAction(botId, 'forum_tag_deleted', { channel_id: channelId, tag_id: tagId }, { channelId })
       }
       res.status(204).end()
     } catch (error: any) {
@@ -1069,11 +1105,68 @@ export class BotRestAPI {
   }
 
   /**
-   * A bot message in a channel, or in a thread of it: send_messages access, thread checks,
-   * typed mass mentions, mention resolution, attachment policy, AutoMod, audit log and link
-   * previews. `interaction` is stored as metadata.interaction.
+   * writeBotMessage. A message that is not stored takes with it the forum post the bot opened for
+   * it, while that post holds no message (bot_discard_post_start).
    */
   private async createBotMessage(
+    botId: string,
+    channelId: string,
+    input: BotMessageInput,
+    interaction?: Record<string, unknown>,
+  ): Promise<WriteResult> {
+    let stored = false
+    try {
+      const result = await this.writeBotMessage(botId, channelId, input, interaction)
+      stored = result.ok
+      return result
+    } finally {
+      if (!stored && typeof input.thread_id === 'string' && UUID_PATTERN.test(input.thread_id)) {
+        await this.postStart('bot_discard_post_start', { p_bot_id: botId, p_thread_id: input.thread_id })
+      }
+    }
+  }
+
+  /** A bot_post_starts function's answer; null, logged, when the call fails. Never throws. */
+  private async postStart(fn: string, args: Record<string, string>): Promise<unknown> {
+    try {
+      const { data, error } = await supabase.rpc(fn, args)
+      if (!error) return data
+      console.error(`${fn} failed for thread ${args.p_thread_id}:`, error.message)
+    } catch (error: any) {
+      console.error(`${fn} failed for thread ${args.p_thread_id}:`, error?.message ?? error)
+    }
+    return null
+  }
+
+  /**
+   * The thread a bot's message names: a thread of the channel, or the forum post of the bot that
+   * was discarded without a message, opened again (bot_reopen_post_start). Null without either.
+   */
+  private async threadForMessage(botId: string, channelId: string, threadId: unknown): Promise<ThreadRow | null> {
+    if (typeof threadId !== 'string') return null
+    let thread = await this.loadThread(threadId)
+    if (!thread && UUID_PATTERN.test(threadId)) {
+      const reopened = await this.postStart('bot_reopen_post_start', { p_bot_id: botId, p_channel_id: channelId, p_thread_id: threadId })
+      if (typeof reopened === 'string') thread = await this.loadThread(reopened)
+    }
+    return thread?.channel_id === channelId ? thread : null
+  }
+
+  /** MANAGE_THREADS in the channel (botManagesThreads). False on any failed lookup. */
+  private async managesThreads(botId: string, channelId: string): Promise<boolean> {
+    const serverId = await lookupChannelServerId(channelId)
+    const install = serverId ? await loadInstall(botId, serverId) : null
+    const layer = serverId && install ? await loadEveryoneLayer(serverId, channelId) : null
+    return !!install && !!layer && botManagesThreads(install, layer, channelId)
+  }
+
+  /**
+   * A bot message in a channel, or in a thread of it: send_messages access, thread checks,
+   * typed mass mentions, mention resolution, attachment policy, AutoMod, audit log and link
+   * previews. A locked thread takes the message of a bot holding MANAGE_THREADS there, as a
+   * member's (channel_send_permission). `interaction` is stored as metadata.interaction.
+   */
+  private async writeBotMessage(
     botId: string,
     channelId: string,
     input: BotMessageInput,
@@ -1088,11 +1181,11 @@ export class BotRestAPI {
 
     let threadId: string | null = null
     if (thread_id !== undefined && thread_id !== null) {
-      const thread = typeof thread_id === 'string' ? await this.loadThread(thread_id) : null
-      if (!thread || thread.channel_id !== channelId) {
+      const thread = await this.threadForMessage(botId, channelId, thread_id)
+      if (!thread) {
         return { ok: false, status: 400, body: { error: 'thread_id is not a thread of this channel' }, failure: 'failed' }
       }
-      if (thread.locked) {
+      if (thread.locked && !(await this.managesThreads(botId, channelId))) {
         return { ok: false, status: 403, body: { error: 'Thread is locked' }, failure: 'thread_locked' }
       }
       threadId = thread.id

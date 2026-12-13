@@ -7,7 +7,8 @@
 //     harmony:forum: settings, and the tags in position order with their moderated flag; so does
 //     the channel's Update, which a change of tags or settings queues;
 //   - B opens a post through the server's inbox: title, a tag, no parent; a moderated tag is
-//     refused; the starter, B's first message in it, is taken with SEND_MESSAGES alone;
+//     refused; the post opens with the starter, B's first message in it, taken with SEND_MESSAGES
+//     alone;
 //   - the post's relay job sends C the Group's Create of B's ChatThread, under B's id, tags
 //     included, and sends B nothing;
 //   - B's Update renames the post; its lock, pin and moderated tag are not taken;
@@ -219,10 +220,7 @@ async function hostedHere(
 
   await tap.sync()
   eq(await create(postUrl, { 'harmony:appliedTags': [TAG_Q] }), 202, 'B\'s post is taken by the server inbox (202)')
-  const stored = await thread(POST)
-  eq(JSON.stringify(stored && [stored.name, stored.created_by, stored.applied_tags, stored.pinned, stored.locked, stored.message_count]),
-    JSON.stringify(['How do I export?', ids.remote, [TAG_Q], false, false, 0]),
-    'stored with its title, tag and creator, counting none of the sender\'s messages')
+  eq(await thread(POST), null, 'and opens with its first message, not before')
 
   const note = (text: string) => ({
     '@context': AS, id: `${peer.actorUrl}/activities/${crypto.randomUUID()}`, type: 'Create', actor: peer.actorUrl,
@@ -239,6 +237,10 @@ async function hostedHere(
     .eq('channel_id', F).eq('user_id', ids.remote)
   eq(await asMember(note('Where is the export button?')), 202, 'B\'s first message in the post is acknowledged (202)')
   eq(JSON.stringify(await replies()), JSON.stringify(['Where is the export button?']), 'and stored with SEND_MESSAGES alone')
+  const stored = await thread(POST)
+  eq(JSON.stringify(stored && [stored.name, stored.created_by, stored.applied_tags, stored.pinned, stored.locked, stored.message_count]),
+    JSON.stringify(['How do I export?', ids.remote, [TAG_Q], false, false, 1]),
+    'the post is stored with its title, tag and creator, counting none of the sender\'s messages')
   eq(await asMember(note('a reply without the permission')), 202, 'a second is acknowledged (202)')
   eq((await replies()).length, 1, 'and not stored: a reply needs SEND_MESSAGES_IN_THREADS')
   await db.from('channel_permission_overrides').update({ allow_permissions: MEMBER_BITS, deny_permissions: 0 })

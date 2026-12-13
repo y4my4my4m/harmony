@@ -13,6 +13,7 @@ const h = vi.hoisted(() => ({
   activeCommand: null as null | { value: { name: string; params: unknown[] } | null },
 }))
 
+vi.mock('@/services/instanceCapabilities', () => ({ hasCapability: () => true }))
 vi.mock('@/composables/useViewport', () => ({
   useViewport: () => ({ isMobileViewport: ref(false), isTouchOnly: false }),
 }))

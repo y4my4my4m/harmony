@@ -27,7 +27,15 @@ export interface ThreadClientFields {
   pending_replies?: number
 }
 
-export type StoredThread = ThreadWithDetails & ThreadClientFields
+/** threads columns the idle sweep reads and writes; absent on an instance before 1.9.10. */
+export interface ThreadIdleFields {
+  /** The idle sweep archived the thread (auto_archive_threads). */
+  auto_archived?: boolean
+  /** Last change of name, archive state, lock, pin or tags. */
+  state_changed_at?: string | null
+}
+
+export type StoredThread = ThreadWithDetails & ThreadClientFields & ThreadIdleFields
 
 export interface ThreadBroadcast {
   type?: string
@@ -59,10 +67,15 @@ function byActivity(a: StoredThread, b: StoredThread): number {
   return bt - at
 }
 
-/** Auto-archive expiry, evaluated client-side between server sweeps. */
+/**
+ * Auto-archive expiry, evaluated client-side between server sweeps. As auto_archive_threads():
+ * idle counts from the later of the last message and the last state change, so a reopened
+ * thread gets a full window.
+ */
 export function isThreadExpired(thread: StoredThread, now = Date.now()): boolean {
   if (!thread.last_message_at || !thread.auto_archive_duration) return false
-  return timeOf(thread.last_message_at) + thread.auto_archive_duration * 60_000 <= now
+  const active = Math.max(timeOf(thread.last_message_at), timeOf(thread.state_changed_at))
+  return active + thread.auto_archive_duration * 60_000 <= now
 }
 
 /**

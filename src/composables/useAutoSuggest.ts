@@ -854,6 +854,7 @@ export function useAutoSuggest(
       try {
         const readBots = (columns: string) => supabase
           .from('bot_server_permissions')
+          // eslint-disable-next-line no-restricted-syntax -- reads bot_type and bridge_platform; draws no bot
           .select(`bot:bots(${columns})`)
           .eq('server_id', serverId)
           .eq('is_active', true);

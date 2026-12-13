@@ -447,6 +447,7 @@
 
 <script setup lang="ts">
 import { ref, computed, watch, onMounted, onActivated, onDeactivated, onBeforeUnmount, nextTick } from 'vue'
+import { hasCapability } from '@/services/instanceCapabilities'
 import { useI18n } from 'vue-i18n'
 import draggable from 'vuedraggable'
 import { supabase } from '@/supabase'
@@ -639,11 +640,12 @@ const PERMISSION_SECTIONS: Array<{ id: string; keys: string[] }> = [
   },
 ]
 
+// An instance before 1.9.10 has no MANAGE_THREADS: Manage Channels moderates threads there.
 const permissionSections = computed(() =>
   PERMISSION_SECTIONS.map(section => ({
     id: section.id,
     title: t(`server.roleManagement.sections.${section.id}`),
-    permissions: section.keys.map(key => ({
+    permissions: section.keys.filter(key => key !== 'MANAGE_THREADS' || hasCapability('forum-channels')).map(key => ({
       key,
       label: t(`server.roleManagement.perms.${key}.label`),
       description: t(`server.roleManagement.perms.${key}.description`),

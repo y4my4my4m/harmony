@@ -16,6 +16,7 @@ const serverChannelStore = reactive({
 })
 const editorProps: Array<Record<string, unknown>> = []
 
+vi.mock('@/services/instanceCapabilities', () => ({ hasCapability: () => true }))
 vi.mock('@/composables/useViewport', () => ({
   useViewport: () => ({
     viewportWidth: ref(1440),

@@ -73,7 +73,7 @@
           target="_blank"
           rel="noopener noreferrer"
           class="social-embed__name"
-        >{{ quote.author.name || quote.author.handle }}</a>
+        ><DisplayName :fallback="quote.author.name || quote.author.handle" /></a>
         <span v-if="quote.author.name && quote.author.handle" class="social-embed__handle">{{ quote.author.handle }}</span>
         <time v-if="quoteDate" class="social-embed__quote-date" :datetime="quote.publishedAt">{{ quoteDate }}</time>
       </div>

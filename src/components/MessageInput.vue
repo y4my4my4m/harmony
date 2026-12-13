@@ -234,6 +234,7 @@
             :title="charCountTitle"
           >{{ maxMessageLength - characterCount }}</span>
           <VoiceRecorder
+            v-if="allowVoice"
             :class="{ 'is-collapsed': actionsCollapsed }"
             :disabled="hasContent"
             @recording-started="isVoiceRecording = true"
@@ -372,6 +373,7 @@ import { useServerChannelStore } from '@/stores/useServerChannel';
 import { useInstanceSettingsStore } from '@/stores/useInstanceSettings';
 import { serverSuspension } from '@/utils/serverSuspension';
 import { roleService, Permission } from '@/services/RoleService';
+import { threadModerationPermission } from '@/services/threadModerationPermission';
 import { useAnnouncer } from '@/composables/useAnnouncer';
 import { useMenuButton, type MenuCloseReason } from '@/composables/useMenu';
 import { isImeKeyEvent } from '@/utils/editorShortcuts';
@@ -391,7 +393,7 @@ interface Props {
   threadId?: string;
   /** The thread's channel; SEND_MESSAGES_IN_THREADS there gates the thread composer. */
   threadChannelId?: string;
-  /** The thread is locked: MANAGE_THREADS gates the composer (channel_send_permission). */
+  /** The thread is locked: MANAGE_THREADS gates the composer, MANAGE_CHANNELS before 1.9.10 (threadModerationPermission, channel_send_permission). */
   threadLocked?: boolean;
   conversationId?: string;
   /** Room of uploaded attachments ('c/<channel id>' or 'd/<conversation id>'); derived from
@@ -410,6 +412,14 @@ interface Props {
   /** The + menu offers Activities; the parent handles `openActivities`. */
   allowActivities?: boolean;
   allowRoleMenus?: boolean;
+  /** The microphone is offered; the parent handles `sendVoiceMessage` or `queueVoiceMessage`. */
+  allowVoice?: boolean;
+  /**
+   * The parent may refuse the message: `send` emits `sendMessage` and leaves the text, the
+   * attachments and the slowmode countdown as they are. The parent calls the exposed `sent`
+   * once the message is stored. Without it, `send` clears the draft as it emits.
+   */
+  holdDraft?: boolean;
   /** Messages of this room are encrypted: uploads carry no file name to Drive. */
   encryptedRoom?: boolean;
   /**
@@ -429,6 +439,8 @@ const props = withDefaults(defineProps<Props>(), {
   allowPolls: false,
   allowActivities: false,
   allowRoleMenus: false,
+  allowVoice: true,
+  holdDraft: false,
   encryptedRoom: false,
 });
 
@@ -592,7 +604,7 @@ async function refreshSendPermission() {
   // A thread message needs SEND_MESSAGES_IN_THREADS, as messages_insert_member.
   const channelId = props.threadId ? props.threadChannelId : props.channelId;
   const sendPermission = props.threadId
-    ? (props.threadLocked ? Permission.MANAGE_THREADS : Permission.SEND_MESSAGES_IN_THREADS)
+    ? (props.threadLocked ? threadModerationPermission() : Permission.SEND_MESSAGES_IN_THREADS)
     : Permission.SEND_MESSAGES;
   if (!channelId || props.conversationId) {
     isResolvingPermissions.value = false;
@@ -1090,28 +1102,36 @@ const inlineMediaType = computed<GifMediaType | null>(() => {
         // URL tracking-parameter stripping lives in unifiedContentProcessing.ts
         // and covers ActivityPub, DMs, and chat alike.
         emit('sendMessage', content, files, props.replyMessageId || undefined);
-        if (slowmodeActive.value) {
-          startSlowmodeCooldown(slowmodeSeconds.value);
-        }
-        triggerMessage();
-        emit('update:modelValue', '');
-
-        if (richEditorRef.value?.clear) {
-          richEditorRef.value.clear();
-        }
-
-        // With backgroundSend the parent owns the files, their previews and uploads.
-        if (!props.backgroundSend) {
-          files.forEach(file => {
-            if (file.preview) URL.revokeObjectURL(file.preview);
-            forgetMessageMediaUpload(file.upload?.path);
-          });
-        }
-        attachedFiles.value = [];
-        emit('files-attached', []);
-        emit('upload-status-changed', false);
+        if (!props.holdDraft) clearSentDraft(files);
       }
     };
+
+    /** The draft once its message is handed over: the slowmode countdown starts, text and `files` go. */
+    const clearSentDraft = (files: FilePreviewData[]) => {
+      if (slowmodeActive.value) {
+        startSlowmodeCooldown(slowmodeSeconds.value);
+      }
+      triggerMessage();
+      emit('update:modelValue', '');
+
+      if (richEditorRef.value?.clear) {
+        richEditorRef.value.clear();
+      }
+
+      // With backgroundSend the parent owns the files, their previews and uploads.
+      if (!props.backgroundSend) {
+        files.forEach(file => {
+          if (file.preview) URL.revokeObjectURL(file.preview);
+          forgetMessageMediaUpload(file.upload?.path);
+        });
+      }
+      attachedFiles.value = [];
+      emit('files-attached', []);
+      emit('upload-status-changed', false);
+    };
+
+    /** Under holdDraft: the parent stored the message `send` emitted. */
+    const sent = () => clearSentDraft(attachedFiles.value);
 
     // Draft of an Enter pressed while uploads run, without backgroundSend; it sends once they finish.
     const holdingSend = ref<string | null>(null);
@@ -1733,7 +1753,8 @@ const inlineMediaType = computed<GifMediaType | null>(() => {
       focusEditor,
       insertAtCaret,
       clearText,
-      send
+      send,
+      sent
     });
 
 

@@ -54,26 +54,18 @@ export function forumPayload(channelId: string, settings: ForumSettingsRow | nul
 
 export type ForumPayload = ReturnType<typeof forumPayload>
 
-/** threads columns that tell an inactivity archive from a person's close. */
-export const THREAD_IDLE_COLUMNS = 'archived_at, last_message_at, auto_archive_duration'
+/** threads columns of the thread object's idle fields. */
+export const THREAD_IDLE_COLUMNS = 'auto_archived, auto_archive_duration'
 
 export interface ThreadIdleFields {
   archived: boolean | null
-  archived_at?: string | null
-  last_message_at?: string | null
+  auto_archived?: boolean | null
   auto_archive_duration?: number | null
 }
 
-/**
- * Whether auto_archive_threads() closed the thread: archived no sooner than auto_archive_duration
- * minutes after its last message. Mirrors the bridge's isAutoArchived for Discord.
- */
+/** Whether auto_archive_threads() closed the thread (threads.auto_archived), not a person. */
 export function archivedForInactivity(thread: ThreadIdleFields): boolean {
-  if (!thread.archived || !thread.archived_at || !thread.last_message_at || !thread.auto_archive_duration) return false
-  const archivedAt = Date.parse(thread.archived_at)
-  const lastMessageAt = Date.parse(thread.last_message_at)
-  if (Number.isNaN(archivedAt) || Number.isNaN(lastMessageAt)) return false
-  return archivedAt >= lastMessageAt + thread.auto_archive_duration * 60_000
+  return thread.archived === true && thread.auto_archived === true
 }
 
 /**

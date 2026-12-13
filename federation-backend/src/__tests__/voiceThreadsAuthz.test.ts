@@ -113,6 +113,7 @@ function fakeSupabase() {
         select(cols?: string) { if (op === 'select') selectCols = cols ?? ''; return builder },
         delete() { op = 'delete'; return builder },
         update(p: Row) { op = 'update'; patch = p; return builder },
+        setHeader() { return builder },
         insert(row: Row) {
           const stored = { id: `row-${nextId++}`, ...row }
           ;(tables[table] ??= []).push(stored)

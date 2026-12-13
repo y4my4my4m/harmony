@@ -266,7 +266,7 @@ Edits and silent content patches apply the same check.
 | `content` | string or array | A string becomes one `text` part. An array is the message's [parts](#message-parts). |
 | `embeds` | object[] | Each object is appended as an `embed` part and kept only if it is a valid one. |
 | `reply_to` | UUID | Message this one replies to, in this channel. A message that no longer exists is not an error: the message is sent without the reply. |
-| `thread_id` | UUID | Post in this thread of the channel. |
+| `thread_id` | UUID | Post in this thread of the channel. The ID of a forum post of the bot that was [removed without a first message](#create-thread) opens that post again. |
 | `metadata` | object | Stored with the message; see below. |
 
 ```json
@@ -293,7 +293,7 @@ Returns `201` with the [message object](#message-object). The instance then fetc
 | `400` | `A forum takes messages in its posts: send with thread_id` | `code` is `FORUM_POST_REQUIRED`. A message to a forum without `thread_id`. |
 | `400` | `reply_to names a message in another channel` | `code` is `REPLY_OUT_OF_SCOPE`. |
 | `409` | `That Discord message id is taken in this channel` | `code` is `DISCORD_MESSAGE_ID_TAKEN`: another bot's message holds `metadata.discord_message_id`. Final; do not retry. |
-| `403` | `Thread is locked` | |
+| `403` | `Thread is locked` | The bot does not hold Manage Threads in the channel. An installation with `manage_channels` holds it, unless @everyone's override on the channel denies it. |
 | `403` | `Blocked by the server's AutoMod` | `code` is `AUTOMOD_BLOCKED`. |
 | `400` | `Message text exceeds the instance limit of …` | Text over the length limit. |
 
@@ -468,8 +468,8 @@ A thread's messages carry the parent channel's `channel_id` and the thread's `th
 | `parent_message_id` | UUID | The message the thread hangs off; for a standalone thread, its "started a thread" notice. |
 | `name` | string | |
 | `archived` | boolean | |
-| `auto_archived` | boolean | Closed by Harmony's inactivity timer, the thread's auto-archive duration after its last message. A person's close is `false`. |
-| `locked` | boolean | A locked thread refuses new messages from bots. |
+| `auto_archived` | boolean | Closed by Harmony's inactivity timer, the thread's auto-archive duration after its last message or state change. A person's close is `false`. |
+| `locked` | boolean | A locked thread takes messages only from members and bots that hold Manage Threads in the channel. |
 | `created_at` | ISO 8601 | |
 | `applied_tags` | UUID[] | A forum post's tags, as IDs of the forum's tags; empty outside a forum. |
 | `pinned` | boolean | The forum's pinned post. A forum pins at most one. |
@@ -490,8 +490,11 @@ A thread's messages carry the parent channel's `channel_id` and the thread's `th
 | `starter_discord_user_id` | string | With `discord_thread_id`: the Discord ID of the author of the message the thread starts on, when Harmony has no copy of it. |
 | `applied_tags` | UUID[] | In a forum: up to 5 of its tag IDs. |
 | `auto_archive_duration` | integer | `60`, `1440`, `4320` or `10080` minutes; `1440` by default. A bridge sends its thread's, so the thread idles out on both platforms together. |
+| `message` | object | In a forum: the post's first message, `{ "content", "embeds", "metadata" }` as in [Create message](#create-message). |
 
-In a [forum](/use/forums) the thread is a post. It takes no `message_id`, and its first message is the bot's next message sent with its `thread_id`. `applied_tags` may not name a moderated tag, and a forum that requires a tag requires one; a bridge's thread (`discord_thread_id`) takes the forum's tags it names, moderated ones included, as its platform applied them.
+In a [forum](/use/forums) the thread is a post. It takes no `message_id`. `applied_tags` may not name a moderated tag, and a forum that requires a tag requires one; a bridge's thread (`discord_thread_id`) takes the forum's tags it names, moderated ones included, as its platform applied them.
+
+A post's first message is `message`, or the bot's next message sent with the post's `thread_id`. With `message` the post and the message are stored together: a message that Create message would refuse answers with that status and error, and no post is left. Without it, the post is removed while it holds no message: at once when a message the bot sends to it is refused, otherwise 10 minutes after it opened. The ID of a removed post stays the bot's for 30 days: a message sent with it opens the post again, with the title and tags it had, or goes to the post the Discord thread is paired with by then.
 
 A Discord thread is titled `Thread`, and its notice names no member, when the member who started it opted out of the bridge or opted back in after `created_at`. It is titled `Thread` too when the author of its starter message (the message at `message_id`, else `starter_discord_user_id`, written when the thread's ID says) opted out, or opted back in after writing it.
 
@@ -499,11 +502,13 @@ The server posts a system notice with no author, `metadata.type` `thread_created
 
 A message holds one thread: when `message_id` already has one, it is returned and no notice is posted. With `discord_thread_id`, the call is idempotent for the bot's bridge: a Discord thread already paired returns its thread.
 
-Returns `201` with the [thread object](#thread-object), also when an existing thread is returned.
+Returns `201` with the [thread object](#thread-object), also when an existing thread is returned. With `message`, the object carries `message`, the stored [message object](#message-object).
 
 | Status | `error` | Cause |
 |---|---|---|
 | `400` | `name is required`, `message_id must be a message id`, `discord_thread_id must be a Discord snowflake`, `applied_tags must be at most 5 forum tag ids`, `auto_archive_duration must be 60, 1440, 4320 or 10080`, `A forum post opens without a parent message` | |
+| `400` | `message must be an object`, `message opens a forum post: the channel is not a forum` | |
+| varies | the errors of [Create message](#create-message) | `message` was refused. |
 | `400` | a sentence; `code` `FORUM_TAG_UNKNOWN`, `FORUM_TAG_LIMIT` or `FORUM_TAG_REQUIRED` | A tag is not the forum's, more than five, or none where the forum requires one. |
 | `403` | a sentence; `code` `FORUM_TAG_MODERATED` | A moderated tag. |
 | `403` | `The channel is not bridged by this bot` | `discord_thread_id` from a bot whose bridge does not relay the channel. |
@@ -546,12 +551,15 @@ Only the bridge bot of a channel its bridge relays. The first pair stands: the s
 |---|---|---|
 | `name` | string | Trimmed and cut to 100 characters. |
 | `archived` | boolean | Close or reopen the thread. |
-| `locked` | boolean | A locked thread refuses replies except from members who manage threads. |
+| `locked` | boolean | A locked thread refuses replies except from members and bots that hold Manage Threads. |
 | `pinned` | boolean | Forum posts only. Pinning a post unpins the forum's other one. |
 | `applied_tags` | UUID[] | Forum posts only. Up to 5 of the forum's tag IDs; replaces the post's tags. Moderated tags are allowed, and a forum's `require_tag` does not apply: the other platform decided. |
 | `auto_archive_duration` | integer | `60`, `1440`, `4320` or `10080` minutes. Not reported as `THREAD_UPDATE`. |
+| `discord_user` | object | With `name`: the Discord member who started the thread, `{ "id" }`. |
 
 Send any of the fields. Only the Discord bridge that paired the thread changes it, and only on a server hosted by this instance: a copy's thread follows its host. Returns the [thread object](#thread-object). The change reaches the channel's readers as [`THREAD_UPDATE`](/build/gateway#thread-update), the calling bridge included.
+
+A `name` is stored as `Thread` when the member who started the Discord thread, or the author of the message it is on, opted out of the bridge. The starter is the one `discord_user` names, else the one the thread's notice names. A thread titled `Thread` whose notice names no starter keeps that title unless `discord_user` names one who did not opt out. The other fields of the request apply either way.
 
 | Status | `error` | Cause |
 |---|---|---|

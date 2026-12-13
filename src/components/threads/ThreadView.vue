@@ -396,6 +396,7 @@ import { useThreadModeration } from '@/composables/useThreadModeration'
 import Icon from '@/components/common/Icon.vue'
 import ForumPostTags from '@/components/forum/ForumPostTags.vue'
 import { useForumPostPin } from '@/composables/useForumPostPin'
+import { useForumPostRead, newestStoredId } from '@/composables/useForumPostRead'
 import { useServerMediaHidden } from '@/composables/useInstanceMediaHidden'
 import { getEmojiShortcodeForInsert } from '@/services/emojiShortcodeResolver'
 import { debug } from '@/utils/debug'
@@ -570,6 +571,10 @@ const { checkMissing: checkThreadMissing } = useOpenThreadGone(thread, (how) => 
 })
 const messages = ref<Message[]>([])
 const { readableArrival, readableUpdate } = useThreadMessageDecryption(messages, () => thread.value)
+useForumPostRead(
+  () => (props.isVisible && isForumPost.value ? thread.value : null),
+  () => newestStoredId(messages.value),
+)
 const loading = ref(false)
 const loadingMore = ref(false)
 const hasMore = ref(false)

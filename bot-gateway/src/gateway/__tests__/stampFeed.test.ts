@@ -1,65 +1,221 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { FakeDb } from '../../__tests__/fakeSupabase.js'
 
-const mocks = vi.hoisted(() => ({ from: vi.fn() }))
+const mocks = vi.hoisted(() => ({ rpc: vi.fn() }))
 
 vi.mock('../../config/supabase.js', () => ({
-  supabase: { from: mocks.from },
+  supabase: { rpc: mocks.rpc },
   config: {},
 }))
 
-import { StampFeed } from '../stampFeed.js'
+import { StampFeed, microsTimestamp, timestampMicros, type FeedFailure } from '../stampFeed.js'
 
-const T0 = Date.parse('2026-12-03T10:00:00Z')
-const stamp = (ms: number) => new Date(ms).toISOString()
-let db: FakeDb
+interface Item extends Record<string, unknown> { id: string; at: string }
+
+const T0 = Date.parse('2026-12-03T10:00:00Z') * 1000
+// A timestamptz as Postgres renders it, `micros` after T0.
+const stamp = (micros: number) => microsTimestamp(T0 + micros).replace('Z', '+00:00')
+const SECOND = 1_000_000
+const id = (n: number) => `00000000-0000-0000-0000-${String(n).padStart(12, '0')}`
+
+let items: Item[]
+// The database clock, microseconds after T0.
+let clock: number
+let reads: Array<{ p_after_at: string; p_after_id: string; p_limit: number }>
+let failReads: (read: number) => boolean
+
+// item_changes over `items`, as thread_state_changes (20261203200001) over threads.
+function itemChanges(args: { p_after_at: string; p_after_id: string; p_limit: number }) {
+  reads.push(args)
+  if (failReads(reads.length)) return { data: null, error: { message: 'connection reset' } }
+  const after: [number, string] = [timestampMicros(args.p_after_at), args.p_after_id]
+  const cmp = (a: [number, string], b: [number, string]) => (a[0] - b[0]) || (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0)
+  const key = (item: Item): [number, string] => [timestampMicros(item.at), item.id]
+  const rows = items.filter((item) => cmp(key(item), after) > 0).sort((a, b) => cmp(key(a), key(b))).slice(0, args.p_limit)
+  return { data: { now: stamp(clock), rows: rows.map((row) => ({ ...row })) }, error: null }
+}
 
 beforeEach(() => {
-  db = new FakeDb({ items: [] })
-  mocks.from.mockReset()
-  mocks.from.mockImplementation((table: string) => db.from(table))
+  items = []
+  clock = 0
+  reads = []
+  failReads = () => false
+  mocks.rpc.mockReset()
+  mocks.rpc.mockImplementation(async (fn: string, args: any) => {
+    if (fn !== 'item_changes') throw new Error(`test called unmocked rpc: ${fn}`)
+    return itemChanges(args)
+  })
   vi.spyOn(console, 'error').mockImplementation(() => {})
 })
 
-function feed(page = 2) {
-  const f = new StampFeed<{ id: string; at: string }>({ table: 'items', column: 'at', key: 'id', columns: 'id, at', page })
-  f.start(stamp(T0))
+function feed(options: { page?: number; pagesPerTick?: number; overlapMs?: number; attempts?: number } = {}) {
+  const f = new StampFeed<Item>({ name: 'ITEM_UPDATE', rpc: 'item_changes', column: 'at', key: 'id', page: 2, ...options })
+  f.start(stamp(0))
   return f
 }
 
-async function drain(f: StampFeed<{ id: string; at: string }>): Promise<string[]> {
-  const seen: string[] = []
-  await f.poll(async (rows) => { seen.push(...rows.map((r) => r.id)) })
-  return seen
+/** One poll; the ids handed over. `failing` ids are answered as not delivered. */
+async function poll(f: StampFeed<Item>, failing: string[] = []): Promise<string[]> {
+  const handed: string[] = []
+  await f.poll(async (rows) => {
+    handed.push(...rows.map((r) => r.id))
+    return rows.filter((r) => failing.includes(r.id)).map((row): FeedFailure<Item> => ({ row, error: new Error('lookup failed') }))
+  })
+  return handed
 }
+
+const logged = () => (console.error as any).mock.calls.map((call: unknown[]) => call.join(' '))
+
+describe('microsTimestamp', () => {
+  it('writes the six fractional digits timestampMicros reads', () => {
+    expect(microsTimestamp(T0 + 123_456)).toBe('2026-12-03T10:00:00.123456Z')
+    expect(timestampMicros(microsTimestamp(T0 + 7))).toBe(T0 + 7)
+  })
+})
 
 describe('StampFeed', () => {
   it('hands over each row once, across full pages of one stamp, and nothing from before its start', async () => {
-    db.rows('items').push(
-      { id: 'a', at: stamp(T0 - 1_000) },
-      { id: 'b', at: stamp(T0 + 1_000) },
-      { id: 'c', at: stamp(T0 + 1_000) },
-      { id: 'd', at: stamp(T0 + 1_000) },
-      { id: 'e', at: stamp(T0 + 2_000) },
+    items.push(
+      { id: id(1), at: stamp(-SECOND) },
+      { id: id(2), at: stamp(SECOND) },
+      { id: id(3), at: stamp(SECOND) },
+      { id: id(4), at: stamp(SECOND) },
+      { id: id(5), at: stamp(2 * SECOND) },
     )
+    clock = 3 * SECOND
     const f = feed()
-    expect(await drain(f)).toEqual(['b', 'c', 'd', 'e'])
-    expect(await drain(f)).toEqual([])
+    expect(await poll(f)).toEqual([id(2), id(3), id(4), id(5)])
+    expect(await poll(f)).toEqual([])
   })
 
   it('hands a row over again when its stamp moves', async () => {
-    db.rows('items').push({ id: 'a', at: stamp(T0 + 1_000) })
+    items.push({ id: id(1), at: stamp(SECOND) })
+    clock = 2 * SECOND
     const f = feed()
-    expect(await drain(f)).toEqual(['a'])
-    db.rows('items')[0].at = stamp(T0 + 5_000)
-    expect(await drain(f)).toEqual(['a'])
+    expect(await poll(f)).toEqual([id(1)])
+    items[0].at = stamp(5 * SECOND)
+    clock = 6 * SECOND
+    expect(await poll(f)).toEqual([id(1)])
   })
 
   it('reads nothing before it is started', async () => {
-    db.rows('items').push({ id: 'a', at: stamp(T0 + 1_000) })
-    const f = new StampFeed<{ id: string; at: string }>({ table: 'items', column: 'at', key: 'id', columns: 'id, at' })
+    items.push({ id: id(1), at: stamp(SECOND) })
+    const f = new StampFeed<Item>({ name: 'ITEM_UPDATE', rpc: 'item_changes', column: 'at', key: 'id' })
     expect(f.started()).toBe(false)
-    expect(await drain(f)).toEqual([])
-    expect(mocks.from).not.toHaveBeenCalled()
+    expect(await poll(f)).toEqual([])
+    expect(mocks.rpc).not.toHaveBeenCalled()
+  })
+
+  it('drains a burst larger than one poll reads, each row once, then reads one page a poll', async () => {
+    // 11 rows inside one overlap window, 7 of them under one stamp; a poll reads 2 pages of 2.
+    for (let n = 1; n <= 11; n++) items.push({ id: id(n), at: stamp(n <= 7 ? SECOND : SECOND + n) })
+    clock = 2 * SECOND
+    const f = feed({ pagesPerTick: 2 })
+    const handed: string[] = []
+    for (let tick = 0; tick < 6; tick++) {
+      handed.push(...await poll(f))
+      clock += 2 * SECOND
+    }
+    expect(handed).toEqual(items.map((item) => item.id))
+
+    // A pass that starts past the overlap leaves the burst behind its window: one read, no rows.
+    clock += 60 * SECOND
+    for (let tick = 0; tick < 3; tick++) expect(await poll(f)).toEqual([])
+    const idle = reads.length
+    expect(await poll(f)).toEqual([])
+    expect(reads.length - idle).toBe(1)
+    expect(reads[idle].p_after_at).toBe(microsTimestamp(T0 + clock - 30 * SECOND))
+  })
+
+  it('continues a pass cut short at its keyset position', async () => {
+    for (let n = 1; n <= 6; n++) items.push({ id: id(n), at: stamp(SECOND) })
+    clock = 2 * SECOND
+    const f = feed({ pagesPerTick: 1 })
+    expect(await poll(f)).toEqual([id(1), id(2)])
+    expect(await poll(f)).toEqual([id(3), id(4)])
+    expect(reads[1]).toMatchObject({ p_after_at: stamp(SECOND), p_after_id: id(2) })
+    expect(await poll(f)).toEqual([id(5), id(6)])
+  })
+
+  it('starts the next pass the overlap behind the database clock of the pass before', async () => {
+    items.push({ id: id(1), at: stamp(SECOND) })
+    clock = 100 * SECOND
+    const f = feed({ overlapMs: 30_000 })
+    expect(await poll(f)).toEqual([id(1)])
+    clock = 101 * SECOND
+    expect(await poll(f)).toEqual([])
+    expect(reads[1].p_after_at).toBe(microsTimestamp(T0 + 70 * SECOND))
+  })
+
+  it('delivers a row that commits behind the clock, inside the overlap', async () => {
+    clock = 10 * SECOND
+    const f = feed()
+    expect(await poll(f)).toEqual([])
+    // Stamped before that pass read, visible after it.
+    items.push({ id: id(1), at: stamp(5 * SECOND) })
+    clock = 12 * SECOND
+    expect(await poll(f)).toEqual([id(1)])
+    expect(await poll(f)).toEqual([])
+  })
+
+  it('does not hand a row over again when the window start falls inside its millisecond', async () => {
+    const at = 5 * SECOND + 200
+    items.push({ id: id(1), at: stamp(at) })
+    // The next window starts 300 microseconds after the row, inside the same millisecond.
+    clock = at + SECOND + 300
+    const f = feed({ overlapMs: 1000 })
+    expect(await poll(f)).toEqual([id(1)])
+    expect(await poll(f)).toEqual([])
+    expect(await poll(f)).toEqual([])
+    expect(reads[1].p_after_at).toBe(microsTimestamp(T0 + at + 300))
+  })
+
+  it('hands a failed row over again on later polls and logs it once', async () => {
+    items.push({ id: id(1), at: stamp(SECOND) }, { id: id(2), at: stamp(2 * SECOND) })
+    clock = 3 * SECOND
+    const f = feed()
+    expect(await poll(f, [id(2)])).toEqual([id(1), id(2)])
+    expect(await poll(f, [id(2)])).toEqual([id(2)])
+    expect(await poll(f, [id(2)])).toEqual([id(2)])
+    expect(await poll(f)).toEqual([id(2)])
+    expect(await poll(f)).toEqual([])
+    expect(logged()).toEqual([`ITEM_UPDATE ${id(2)} failed; retried on the next polls: lookup failed`])
+  })
+
+  it('fails every row of a page whose handler throws', async () => {
+    items.push({ id: id(1), at: stamp(SECOND) }, { id: id(2), at: stamp(SECOND) })
+    clock = 2 * SECOND
+    const f = feed()
+    await f.poll(async () => { throw new Error('forums unavailable') })
+    expect(await poll(f)).toEqual([id(1), id(2)])
+    expect(logged()).toEqual([
+      `ITEM_UPDATE ${id(1)} failed; retried on the next polls: forums unavailable`,
+      `ITEM_UPDATE ${id(2)} failed; retried on the next polls: forums unavailable`,
+    ])
+  })
+
+  it('drops a row after its attempts and goes on', async () => {
+    items.push({ id: id(1), at: stamp(SECOND) }, { id: id(2), at: stamp(2 * SECOND) }, { id: id(3), at: stamp(3 * SECOND) })
+    clock = 4 * SECOND
+    const f = feed({ attempts: 3 })
+    // The row holds the pass at its page: the page after it waits.
+    expect(await poll(f, [id(2)])).toEqual([id(1), id(2)])
+    expect(await poll(f, [id(2)])).toEqual([id(2)])
+    expect(await poll(f, [id(2)])).toEqual([id(2), id(3)])
+    expect(await poll(f, [id(2)])).toEqual([])
+    expect(logged()).toEqual([
+      `ITEM_UPDATE ${id(2)} failed; retried on the next polls: lookup failed`,
+      `ITEM_UPDATE ${id(2)} dropped after 3 attempts: lookup failed`,
+    ])
+  })
+
+  it('keeps its position when a read fails', async () => {
+    for (let n = 1; n <= 4; n++) items.push({ id: id(n), at: stamp(SECOND) })
+    clock = 2 * SECOND
+    failReads = (read) => read === 2
+    const f = feed()
+    expect(await poll(f)).toEqual([id(1), id(2)])
+    expect(await poll(f)).toEqual([id(3), id(4)])
+    expect(reads[2]).toMatchObject({ p_after_at: stamp(SECOND), p_after_id: id(2) })
+    expect(logged()).toEqual(['ITEM_UPDATE feed: connection reset'])
   })
 })

@@ -5,8 +5,8 @@ import { OutgoingWebhookRoutes, OUTGOING_WEBHOOK_REFRESH_MS } from './outgoingWe
 import { withSignedMessageMedia } from '../utils/messageMedia.js'
 import { absoluteAvatarUrl } from '../utils/avatarUrl.js'
 import { upstream } from '../utils/upstreamBackoff.js'
-import { THREAD_IDLE_COLUMNS, archivedForInactivity, loadForums } from '../utils/forums.js'
-import { StampFeed, timestampMicros } from './stampFeed.js'
+import { archivedForInactivity, loadForums } from '../utils/forums.js'
+import { type FeedFailure, StampFeed, timestampMicros } from './stampFeed.js'
 import { bridgedMessageAuthor } from '../bridge/bridgeAuthors.js'
 import { bridgeMappingOf } from '../bridge/bridgeMapping.js'
 import {
@@ -121,9 +121,12 @@ interface FeedPosition {
 
 export { timestampMicros }
 
-/** threads columns of THREAD_UPDATE (20261203200001_forum_bridge_feed.sql). */
-const THREAD_STATE_COLUMNS = `id, channel_id, parent_message_id, name, archived, locked, created_at, applied_tags, pinned, state_changed_at, ${THREAD_IDLE_COLUMNS}`
+// A page's ids go into one PostgREST `in` filter (discordThreadPairs, loadForums): 50 uuids are
+// 1.9 KB of URL. The journey stack (nginx before PostgREST 14.18) answers 200 for 3.6 KB (95
+// uuids), 502 for 3.8 KB (100) and 414 for 7.9 KB (200). 2,000 rows a tick.
+const STAMP_FEED_PAGES = { page: 50, pagesPerTick: 40 }
 
+/** A threads row as thread_state_changes answers it (20261203200001_forum_bridge_feed.sql). */
 interface ThreadStateRow extends Record<string, unknown> {
   id: string
   channel_id: string
@@ -135,8 +138,7 @@ interface ThreadStateRow extends Record<string, unknown> {
   applied_tags: string[] | null
   pinned: boolean | null
   state_changed_at: string
-  archived_at: string | null
-  last_message_at: string | null
+  auto_archived: boolean | null
   auto_archive_duration: number | null
 }
 
@@ -160,10 +162,10 @@ export class EventDispatcher {
   // A thread's name, archive, lock, pin or tags (THREAD_UPDATE), and a forum's settings or tags
   // (FORUM_UPDATE). Both start at the change feed's database clock.
   private threadFeed = new StampFeed<ThreadStateRow>({
-    table: 'threads', column: 'state_changed_at', key: 'id', columns: THREAD_STATE_COLUMNS,
+    name: 'THREAD_UPDATE', rpc: 'thread_state_changes', column: 'state_changed_at', key: 'id', ...STAMP_FEED_PAGES,
   })
   private forumFeed = new StampFeed<ForumStampRow>({
-    table: 'forum_settings', column: 'updated_at', key: 'channel_id', columns: 'channel_id, updated_at',
+    name: 'FORUM_UPDATE', rpc: 'forum_setting_changes', column: 'updated_at', key: 'channel_id', ...STAMP_FEED_PAGES,
   })
   // Highest server_member_changes.id handled; null until read at start. Ids are taken at insert
   // and seen at commit, so each read goes MEMBER_ID_OVERLAP behind it; memberSeen holds the ids
@@ -459,15 +461,17 @@ export class EventDispatcher {
   /**
    * THREAD_UPDATE to the bots reading each thread's channel: the thread object of GET /threads/:id.
    * A bridge reader the name is withheld from gets WITHHELD_THREAD_NAME; the bot whose Discord
-   * bridge paired the thread gets its discord_thread_id, every other reader null.
+   * bridge paired the thread gets its discord_thread_id, every other reader null. Answers the rows
+   * whose server, readers or dispatch failed; throws when the pairs cannot be read.
    */
-  private async dispatchThreadUpdates(rows: ThreadStateRow[]) {
+  private async dispatchThreadUpdates(rows: ThreadStateRow[]): Promise<FeedFailure<ThreadStateRow>[]> {
     const pairs = await this.discordThreadPairs(rows.map((r) => r.id))
+    const failed: FeedFailure<ThreadStateRow>[] = []
     for (const row of rows) {
       try {
-        const serverId = await this.resolveServerId(row.channel_id)
+        const serverId = await this.readServerId(row.channel_id)
         if (!serverId) continue
-        const readers = await this.resolveReaders(serverId, row.channel_id)
+        const readers = await this.resolveReaders(serverId, row.channel_id, undefined, true)
         if (readers.length === 0) continue
         const withheld = (await threadNameWithheldFrom(readers, serverId, row.channel_id, [row.id])).get(row.id) ?? new Set<string>()
         const pair = pairs.get(row.id) ?? null
@@ -503,13 +507,17 @@ export class EventDispatcher {
           this.gateway.sendToMultipleBots(group.ids, { op: 0, t: 'THREAD_UPDATE', d })
           await this.webhooks.enqueue('THREAD_UPDATE', serverId, row.channel_id, group.ids, d, true)
         }
-      } catch (error: any) {
-        console.error(`THREAD_UPDATE for thread ${row.id} failed:`, error?.message ?? error)
+      } catch (error) {
+        failed.push({ row, error })
       }
     }
+    return failed
   }
 
-  /** thread id -> the Discord bridge pair of it: the bridge's bot and the Discord thread. */
+  /**
+   * thread id -> the Discord bridge pair of it: the bridge's bot and the Discord thread. Throws
+   * when a read fails.
+   */
   private async discordThreadPairs(threadIds: string[]): Promise<Map<string, { botId: string; discordThreadId: string }>> {
     const out = new Map<string, { botId: string; discordThreadId: string }>()
     if (threadIds.length === 0) return out
@@ -517,9 +525,11 @@ export class EventDispatcher {
       .from('discord_bridge_threads')
       .select('thread_id, bridge_id, discord_thread_id')
       .in('thread_id', threadIds)
-    if (error || !Array.isArray(pairs) || pairs.length === 0) return out
+    if (error) throw new Error(`discord_bridge_threads: ${error.message}`)
+    if (!Array.isArray(pairs) || pairs.length === 0) return out
     const bridgeIds = [...new Set(pairs.map((p: any) => p.bridge_id as string))]
-    const { data: bridges } = await supabase.from('discord_bridges').select('id, bot_id').in('id', bridgeIds)
+    const { data: bridges, error: bridgeError } = await supabase.from('discord_bridges').select('id, bot_id').in('id', bridgeIds)
+    if (bridgeError) throw new Error(`discord_bridges: ${bridgeError.message}`)
     const botOf = new Map(((bridges ?? []) as Array<{ id: string; bot_id: string | null }>).map((b) => [b.id, b.bot_id]))
     for (const p of pairs as Array<{ thread_id: string; bridge_id: string; discord_thread_id: string }>) {
       const botId = botOf.get(p.bridge_id)
@@ -528,19 +538,27 @@ export class EventDispatcher {
     return out
   }
 
-  /** FORUM_UPDATE to the bots reading each forum: the forum object of GET /channels/:id/forum. */
-  private async dispatchForumUpdates(rows: ForumStampRow[]) {
+  /**
+   * FORUM_UPDATE to the bots reading each forum: the forum object of GET /channels/:id/forum.
+   * Answers the rows whose server, readers or dispatch failed; throws when the forums cannot be
+   * read.
+   */
+  private async dispatchForumUpdates(rows: ForumStampRow[]): Promise<FeedFailure<ForumStampRow>[]> {
     const forums = await loadForums([...new Set(rows.map((r) => r.channel_id))])
-    for (const [channelId, forum] of forums) {
+    const failed: FeedFailure<ForumStampRow>[] = []
+    for (const row of rows) {
+      const forum = forums.get(row.channel_id)
+      if (!forum) continue
       try {
-        const serverId = await this.resolveServerId(channelId)
+        const serverId = await this.readServerId(row.channel_id)
         if (!serverId) continue
-        const readers = await this.resolveReaders(serverId, channelId)
-        if (readers.length > 0) await this.dispatch('FORUM_UPDATE', serverId, channelId, readers, forum)
-      } catch (error: any) {
-        console.error(`FORUM_UPDATE for forum ${channelId} failed:`, error?.message ?? error)
+        const readers = await this.resolveReaders(serverId, row.channel_id, undefined, true)
+        if (readers.length > 0) await this.dispatch('FORUM_UPDATE', serverId, row.channel_id, readers, forum)
+      } catch (error) {
+        failed.push({ row, error })
       }
     }
+    return failed
   }
 
   // A tick that finds its previous run unfinished is skipped. Overlapping runs
@@ -724,6 +742,16 @@ export class EventDispatcher {
    */
   private async resolveServerId(channelId: string | null | undefined): Promise<string | null> {
     if (!channelId) return null
+    try {
+      return await this.readServerId(channelId)
+    } catch (error) {
+      console.warn(`channels lookup for ${channelId} returned a transient error; skipping cache:`, error)
+      return null
+    }
+  }
+
+  /** resolveServerId, throwing the lookup's error where that answers null for a failed read. */
+  private async readServerId(channelId: string): Promise<string | null> {
     const cached = this.channelToServerCache.get(channelId)
     if (cached !== undefined) return cached
 
@@ -735,10 +763,7 @@ export class EventDispatcher {
 
     // PGRST116 = no row returned by .single(); the channel does not exist.
     // Any other error is transient and must not be cached as a negative.
-    if (error && error.code !== 'PGRST116') {
-      console.warn(`channels lookup for ${channelId} returned a transient error; skipping cache:`, error)
-      return null
-    }
+    if (error && error.code !== 'PGRST116') throw error
 
     const serverId = channel?.server_id ?? null
     this.channelToServerCache.set(channelId, serverId)
@@ -751,8 +776,9 @@ export class EventDispatcher {
    *
    * As in `resolveServerId`, only clean responses are cached. Caching `[]`
    * from a transient error silences every bot on that server for the TTL.
+   * `strict` throws that error.
    */
-  private async resolveBotPermissions(serverId: string): Promise<BotPermissionRow[]> {
+  private async resolveBotPermissions(serverId: string, strict = false): Promise<BotPermissionRow[]> {
     const cached = this.botPermissionsCache.get(serverId)
     if (cached !== undefined) return cached
 
@@ -765,6 +791,7 @@ export class EventDispatcher {
       .eq('is_active', true)
 
     if (error) {
+      if (strict) throw error
       console.warn(`bot_server_permissions lookup for ${serverId} returned a transient error; skipping cache:`, error)
       return []
     }
@@ -822,11 +849,18 @@ export class EventDispatcher {
     if (serverId) this.botPermissionsCache.delete(serverId)
   }
 
-  /** @everyone's layer on a channel. Failed lookups are not cached. */
-  private async resolveEveryoneLayer(serverId: string, channelId: string): Promise<EveryoneLayer | null> {
+  /**
+   * @everyone's layer on a channel. Failed lookups are not cached; `strict` throws theirs, and
+   * where the stored masks do not parse.
+   */
+  private async resolveEveryoneLayer(serverId: string, channelId: string, strict = false): Promise<EveryoneLayer | null> {
     const cached = this.channelLayerCache.get(channelId)
     if (cached !== undefined) return cached
-    const layer = await loadEveryoneLayer(serverId, channelId)
+    let failure = `Channel ${channelId}: visibility unknown`
+    const layer = strict
+      ? await loadEveryoneLayer(serverId, channelId, (what, detail) => { failure = `${what}: ${detail}` })
+      : await loadEveryoneLayer(serverId, channelId)
+    if (!layer && strict) throw new Error(failure)
     if (layer) this.channelLayerCache.set(channelId, layer)
     return layer
   }
@@ -836,13 +870,13 @@ export class EventDispatcher {
    * VIEW_CHANNEL as a holder of @everyone (botCanReadChannel). None when visibility cannot be
    * established. With `createdAt`, only bots whose history of the channel reaches that message:
    * READ_MESSAGE_HISTORY (botReadsHistory) or an install no later than it, as the REST
-   * history gate (BotRestAPI.historySince).
+   * history gate (BotRestAPI.historySince). `strict` throws where a failed lookup answers none.
    */
-  private async resolveReaders(serverId: string, channelId: string, createdAt?: string): Promise<string[]> {
-    const botPermissions = await this.resolveBotPermissions(serverId)
+  private async resolveReaders(serverId: string, channelId: string, createdAt?: string, strict = false): Promise<string[]> {
+    const botPermissions = await this.resolveBotPermissions(serverId, strict)
     if (botPermissions.length === 0) return []
 
-    const layer = await this.resolveEveryoneLayer(serverId, channelId)
+    const layer = await this.resolveEveryoneLayer(serverId, channelId, strict)
     if (!layer) {
       console.warn(`Channel ${channelId}: visibility unknown, dispatching to no bot`)
       return []

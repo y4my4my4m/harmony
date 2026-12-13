@@ -1609,6 +1609,7 @@
       "mod": "MODO"
     },
     "unknownServer": "Serveur inconnu",
+    "unknownBot": "Bot inconnu",
     "decryptFailed": "Impossible de déchiffrer le message",
     "composer": {
       "dismissCommand": "Fermer (Échap)",
@@ -11589,6 +11590,7 @@
       "pinned": "Épinglée",
       "locked": "Verrouillée",
       "closed": "Fermée",
+      "unread": "Non lu",
       "starterDeleted": "Le message d’origine a été supprimé",
       "starterEncrypted": "Message chiffré",
       "replies": "{count} réponse | {count} réponses",
@@ -11632,6 +11634,7 @@
       "save": "Enregistrer les réglages du forum",
       "saved": "Réglages du forum enregistrés",
       "failed": "Impossible d’enregistrer les réglages du forum.",
+      "loadFailed": "Impossible de charger les réglages du forum.",
       "copyTagId": "Copier l'ID du tag",
       "tagIdCopied": "ID du tag copié",
       "tagIdCopyFailed": "Impossible de copier l'ID du tag"

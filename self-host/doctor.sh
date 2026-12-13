@@ -309,8 +309,11 @@ check_activity_purge() {
 
 # pg_cron connects to each job's recorded nodename:nodeport. A restore from an install on another
 # port keeps that port and every run fails with "connection failed". Fields: active jobs on this
-# server with another port | active jobs | active jobs whose latest run in a day failed, with the
-# start of its message.
+# server with another port | active jobs | active jobs whose latest run failed, unless it started
+# over a day ago, with the start of its message.
+#
+# The latest run is the highest runid: a run that failed to connect can carry NULL start_time and
+# end_time (pg_cron.c, CRON_TASK_ERROR). A job scheduled without a name has a NULL jobname.
 check_scheduled_jobs() {
 	local row wrong active failing
 	row="$(db_sql <<'SQL' 2>/dev/null
@@ -319,14 +322,17 @@ SELECT count(*) FILTER (WHERE j.nodeport <> current_setting('port')::integer
                                               'localhost', '127.0.0.1', '::1', '')
                                OR j.nodename LIKE '/%')),
        count(*),
-       coalesce(string_agg(j.jobname || ' (' || last.msg || ')', ', ' ORDER BY j.jobname)
-                  FILTER (WHERE last.status = 'failed'), '')
+       coalesce(string_agg(coalesce(j.jobname, 'job ' || j.jobid) || ' (' || last.msg || ')', ', '
+                           ORDER BY j.jobname, j.jobid)
+                  FILTER (WHERE last.status = 'failed'
+                            AND (last.start_time IS NULL OR last.start_time > now() - interval '1 day')), '')
   FROM cron.job j
   LEFT JOIN LATERAL (
-        SELECT d.status, left(regexp_replace(coalesce(d.return_message, ''), '[|\s]+', ' ', 'g'), 40) AS msg
+        SELECT d.status, d.start_time,
+               left(regexp_replace(coalesce(d.return_message, ''), '[|\s]+', ' ', 'g'), 40) AS msg
           FROM cron.job_run_details d
-         WHERE d.jobid = j.jobid AND d.start_time > now() - interval '1 day'
-         ORDER BY d.start_time DESC LIMIT 1) last ON true
+         WHERE d.jobid = j.jobid
+         ORDER BY d.runid DESC LIMIT 1) last ON true
  WHERE j.active;
 SQL
 )" || { report WARN "scheduled jobs" "could not read cron.job: is pg_cron installed?" "harmony logs db"; return; }

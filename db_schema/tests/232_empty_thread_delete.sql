@@ -61,8 +61,8 @@ SELECT is((SELECT count(*)::int FROM realtime.messages
               AND payload ->> 'type' = 'thread:delete'
               AND payload -> 'old' ->> 'id' = current_setting('t.solo')),
           1, 'thread:delete is broadcast to the server, as for a manual delete');
-SELECT is((SELECT is_deleted FROM public.messages WHERE id = 'e2320000-0000-0000-0000-000000000001'),
-          true, 'the message stays deleted');
+SELECT is((SELECT count(*)::int FROM public.messages WHERE id = 'e2320000-0000-0000-0000-000000000001'),
+          0, 'the deleted message goes with its thread');
 SELECT is(pg_temp.thread_deletes(current_setting('t.solo')::uuid), 0,
           'a server with federation off queues no Delete');
 

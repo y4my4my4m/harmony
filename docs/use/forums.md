@@ -30,10 +30,10 @@ Closed posts are listed under **Closed posts** at the bottom. A post closes when
 1. Select **New post**, or type a title in the search box and press Enter.
 2. Fill in **Post title** (1 to 100 characters).
 3. Under **Tags**, select up to five tags. A forum can require at least one; the label then says **Required**. Moderated tags, marked with a shield, are offered only to members who can manage threads.
-4. Write the first message. It works as any message: mentions, emoji, files, images, GIFs and stickers. A GIF or sticker picked from the picker is sent as the first message at once.
+4. Write the first message. It works as any message: mentions, emoji, files, images, GIFs and stickers. A GIF or sticker picked from the picker is added under the message box and sent with the message; the ✕ on it removes it. The first message cannot be a voice message.
 5. Select **Post**, or press Enter in the message box.
 
-The post opens in a panel beside the list. If the first message is refused, for example by the server's AutoMod or slow mode, no post is created and your title, tags and message stay in the form.
+The post opens in a panel beside the list. The server's AutoMod checks the title together with the first message. If the post is refused, for example by AutoMod or slow mode, no post is created and your title, tags and message stay in the form.
 
 Starting a post needs the **Send Messages** permission in the forum.
 

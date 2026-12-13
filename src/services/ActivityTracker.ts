@@ -4,11 +4,15 @@
  * counts as input. With hiddenIsIdle (phones), a hidden page is idle at once, as Discord's
  * mobile app marks a backgrounded session away. Idle never ends presence: the device stays
  * listed until it stops checking in.
+ *
+ * Input is what a person does: pointer, key, wheel, touch. `scroll` is not listened for: a list
+ * pinned to its newest row scrolls itself, and a person's scroll arrives as wheel, touch, key
+ * or a pointer on the scrollbar.
  */
 
 export const AWAY_AFTER_MS = 5 * 60 * 1000
 const CHECK_INTERVAL_MS = 30 * 1000
-const INPUT_EVENTS = ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchstart', 'scroll'] as const
+const INPUT_EVENTS = ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchstart'] as const
 
 export interface IdleChangeDetail {
   idle: boolean
@@ -20,7 +24,19 @@ class ActivityTracker extends EventTarget {
   private hiddenIsIdle = false
   private tracking = false
   private timer: ReturnType<typeof setInterval> | null = null
-  private readonly onInput = () => this.markActive()
+  private pointerX: number | null = null
+  private pointerY: number | null = null
+  private readonly onInput = (event: Event) => {
+    // WebKit dispatches mousemove, and pointermove with it, for a pointer at rest when content
+    // scrolls under it (EventHandler::fakeMouseMoveEventTimerFired): same screen position.
+    if (event.type === 'pointermove') {
+      const { screenX, screenY } = event as PointerEvent
+      if (screenX === this.pointerX && screenY === this.pointerY) return
+      this.pointerX = screenX
+      this.pointerY = screenY
+    }
+    this.markActive()
+  }
   private readonly onVisibility = () => {
     if (document.visibilityState === 'visible') this.markActive()
     else this.check()

@@ -19,7 +19,7 @@ Server members with Manage Server change the flags under **Server settings** →
 | `send_messages` | **Send messages** (required) | Posting, editing its own messages, silent patches, metadata merges, threads, typing | `SEND_MESSAGES` |
 | `add_reactions` | **Add reactions** | Adding and removing its own reactions | `ADD_REACTIONS` |
 | `manage_messages` | **Manage messages** | Deleting messages written by others | `MANAGE_MESSAGES` |
-| `manage_channels` | **Manage channels** | Creating channels and categories, moving channels, editing categories, writing channel permission overrides | `MANAGE_CHANNELS` |
+| `manage_channels` | **Manage channels** | Creating channels and categories, moving channels, editing categories, writing channel permission overrides, writing in locked threads | `MANAGE_CHANNELS`, `MANAGE_THREADS` |
 | `manage_roles` | **Manage roles** | Creating, editing and deleting roles within its reach, and giving them to and taking them from members; see [Role writes](#role-writes) | `MANAGE_ROLES` |
 | `attach_files` | **Attach files** | Uploading files to post; see [Upload a file](/build/rest#upload-a-file) | `ATTACH_FILES` |
 | `mention_everyone` | Not shown | Keeping @everyone and @here as mentions, and notifying through any role | `MENTION_EVERYONE` |

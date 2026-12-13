@@ -42,14 +42,32 @@ import { forgetBridgeConsent } from '../../bridge/memberConsent.js'
 let db: FakeDb
 // Discord opt-outs of the server's members (bridge_member_optout_ids).
 let optedOut: string[]
+// bot_post_starts (20261203200001): the forum posts of the bot that await a first message, and
+// those discarded without one. bot_discard_post_start and bot_reopen_post_start act on them.
+let awaiting: Set<string>
+let discarded: Set<string>
 
 type Rpc = (fn: string, args: Record<string, unknown>) => Promise<unknown>
 
-/** The consent lookups answered from `optedOut`, every other rpc by `other`. */
+/** The consent lookups answered from `optedOut`, post starts from the sets, every other rpc by `other`. */
 function rpcs(other: Rpc) {
   mocks.rpc.mockImplementation(async (fn: string, args: Record<string, unknown>) => {
     if (fn === 'bridge_channel_platform') return { data: 'discord', error: null }
     if (fn === 'bridge_member_optout_ids') return { data: { user_ids: optedOut }, error: null }
+    const post = args?.p_thread_id as string
+    if (fn === 'bot_discard_post_start') {
+      if (!awaiting.delete(post)) return { data: false, error: null }
+      db.tables.threads = db.rows('threads').filter((t) => t.id !== post)
+      discarded.add(post)
+      return { data: true, error: null }
+    }
+    if (fn === 'bot_reopen_post_start') {
+      if (!discarded.delete(post)) return { data: null, error: null }
+      db.rows('threads').push({ id: post, channel_id: args.p_channel_id, parent_message_id: STARTER, name: 'Reopened',
+        archived: false, locked: false, created_at: '2026-12-03T00:00:00Z', applied_tags: [] })
+      awaiting.add(post)
+      return { data: post, error: null }
+    }
     return other(fn, args)
   })
 }
@@ -98,6 +116,8 @@ beforeEach(() => {
   mocks.from.mockReset()
   forgetBridgeConsent()
   optedOut = []
+  awaiting = new Set()
+  discarded = new Set()
   rpcs(async (fn) => {
     throw new Error(`test called unmocked rpc: ${fn}`)
   })
@@ -128,6 +148,69 @@ describe('POST /channels/:id/messages with thread_id', () => {
     expect((await send(OTHER_THREAD)).status).toBe(400)
     expect((await send('not-a-thread')).status).toBe(400)
     expect((await send(LOCKED)).status).toBe(403)
+  })
+
+  it('posts into a locked thread when the bot holds Manage Threads in the channel', async () => {
+    const send = () => supertest(app()).post(`/api/v1/channels/${PAIRED}/messages`).send({ content: 'from a moderator', thread_id: LOCKED })
+    // Bit 32.
+    const MANAGE_THREADS = 4294967296
+
+    // The install's manage_channels flag carries the bit.
+    seed()
+    db.rows('bot_server_permissions')[0].manage_channels = true
+    const relayed = await send()
+    expect([relayed.status, relayed.body.thread_id]).toEqual([201, LOCKED])
+
+    // @everyone's override denies the bit in the channel.
+    seed()
+    db.rows('bot_server_permissions')[0].manage_channels = true
+    db.rows('channel_permission_overrides').push({
+      id: 'ov-1', channel_id: PAIRED, target_type: 'role', role_id: EVERYONE_ROLE, user_id: null,
+      allow_permissions: 0, deny_permissions: MANAGE_THREADS,
+    })
+    expect((await send()).body).toEqual({ error: 'Thread is locked' })
+
+    // The override allows it to @everyone: a bot without the flag holds it too.
+    seed()
+    db.rows('channel_permission_overrides').push({
+      id: 'ov-2', channel_id: PAIRED, target_type: 'role', role_id: EVERYONE_ROLE, user_id: null,
+      allow_permissions: MANAGE_THREADS, deny_permissions: 0,
+    })
+    expect((await send()).status).toBe(201)
+  })
+
+  it('removes the forum post the bot opened when its first message is refused', async () => {
+    seed()
+    const POST = '00000000-0000-0000-0000-0000000000f7'
+    db.rows('threads').push({ id: POST, channel_id: PAIRED, parent_message_id: STARTER, name: 'Empty', archived: false, locked: false, created_at: '2026-12-03T00:00:00Z' })
+    awaiting.add(POST)
+    const refused = await supertest(app()).post(`/api/v1/channels/${PAIRED}/messages`).send({ content: [], thread_id: POST })
+    expect([refused.status, refused.body.error]).toEqual([400, 'Cannot send an empty message'])
+    expect(db.rows('threads').some((t) => t.id === POST)).toBe(false)
+    expect(mocks.rpc).toHaveBeenCalledWith('bot_discard_post_start', { p_bot_id: BOT_ID, p_thread_id: POST })
+  })
+
+  it('leaves the thread of a stored message alone', async () => {
+    seed()
+    awaiting.add(THREAD)
+    const res = await supertest(app()).post(`/api/v1/channels/${PAIRED}/messages`).send({ content: 'first', thread_id: THREAD })
+    expect(res.status).toBe(201)
+    expect(mocks.rpc).not.toHaveBeenCalledWith('bot_discard_post_start', expect.anything())
+    expect(awaiting.has(THREAD)).toBe(true)
+  })
+
+  it('opens a discarded post again, under its id, for a message sent with that id', async () => {
+    seed()
+    const POST = '00000000-0000-0000-0000-0000000000f8'
+    discarded.add(POST)
+    const res = await supertest(app()).post(`/api/v1/channels/${PAIRED}/messages`).send({ content: 'a later reply', thread_id: POST })
+    expect([res.status, res.body.thread_id]).toEqual([201, POST])
+    expect(mocks.rpc).toHaveBeenCalledWith('bot_reopen_post_start', { p_bot_id: BOT_ID, p_channel_id: PAIRED, p_thread_id: POST })
+
+    // No discarded post under the id: as any unknown thread.
+    const unknown = await supertest(app()).post(`/api/v1/channels/${PAIRED}/messages`)
+      .send({ content: 'x', thread_id: '00000000-0000-0000-0000-0000000000f9' })
+    expect([unknown.status, unknown.body.error]).toEqual([400, 'thread_id is not a thread of this channel'])
   })
 })
 
@@ -240,6 +323,64 @@ describe('POST /channels/:id/threads', () => {
     const res = await supertest(app()).post(`/api/v1/channels/${PAIRED}/threads`).send({ name: 'Release 2.0', applied_tags: [tag] })
     expect(res.status).toBe(201)
     expect(res.body.applied_tags).toEqual([tag])
+  })
+
+  describe('with message', () => {
+    const FORUM = '00000000-0000-0000-0000-0000000000c5'
+    const POST = '00000000-0000-0000-0000-0000000000f7'
+
+    // A forum the bridge pairs; bot_create_thread opens POST in it.
+    function seedForum() {
+      seed()
+      db.rows('channels').push({ id: FORUM, server_id: SERVER_ID, name: 'help', type: 15 })
+      db.rows('discord_bridge_channels').push({ id: 'pair-2', bridge_id: BRIDGE_ID, harmony_channel_id: FORUM, discord_channel_id: '12' })
+      rpcs(async (fn, args) => {
+        expect(fn).toBe('bot_create_thread')
+        db.rows('threads').push({ id: POST, channel_id: FORUM, parent_message_id: STARTER, name: args.p_name,
+          archived: false, locked: false, created_at: '2026-12-03T00:00:00Z', applied_tags: [] })
+        awaiting.add(POST)
+        return { data: POST, error: null }
+      })
+    }
+    const open = (body: Record<string, unknown>, channel = FORUM) =>
+      supertest(app()).post(`/api/v1/channels/${channel}/threads`).send({ name: 'Crash on start', ...body })
+
+    it('opens the post with its first message and answers both', async () => {
+      seedForum()
+      const res = await open({ message: { content: 'It crashes', metadata: { discord_message_id: '555' } }, discord_thread_id: '555' })
+      expect(res.status).toBe(201)
+      expect(res.body).toMatchObject({ id: POST, channel_id: FORUM, name: 'Crash on start' })
+      expect(res.body.message).toMatchObject({ channel_id: FORUM, thread_id: POST, content: 'It crashes' })
+      const stored = db.rows('messages').find((m) => m.id === res.body.message.id)
+      expect(stored).toMatchObject({ thread_id: POST, bot_id: BOT_ID, metadata: { discord_message_id: '555' } })
+      expect(db.rows('threads').some((t) => t.id === POST)).toBe(true)
+    })
+
+    it('leaves no post when the message is refused, and answers as Create message does', async () => {
+      seedForum()
+      const empty = await open({ message: { content: [] } })
+      expect([empty.status, empty.body]).toEqual([400, { error: 'Cannot send an empty message' }])
+      expect(db.rows('threads').some((t) => t.id === POST)).toBe(false)
+      expect(db.rows('messages').some((m) => m.thread_id === POST)).toBe(false)
+    })
+
+    it('takes message in a forum only, as an object', async () => {
+      seedForum()
+      const text = await open({ message: { content: 'x' } }, PAIRED)
+      expect([text.status, text.body.error]).toEqual([400, 'message opens a forum post: the channel is not a forum'])
+      expect((await open({ message: 'x' })).body).toEqual({ error: 'message must be an object' })
+      expect(mocks.rpc).not.toHaveBeenCalledWith('bot_create_thread', expect.anything())
+    })
+
+    it('opens the post without a message as before: the next message sent with its id is its first', async () => {
+      seedForum()
+      const opened = await open({})
+      expect(opened.status).toBe(201)
+      expect(opened.body).not.toHaveProperty('message')
+      const first = await supertest(app()).post(`/api/v1/channels/${FORUM}/messages`).send({ content: 'It crashes', thread_id: POST })
+      expect([first.status, first.body.thread_id]).toEqual([201, POST])
+      expect(db.rows('threads').some((t) => t.id === POST)).toBe(true)
+    })
   })
 
   it('answers a refused tag with its sentence and code', async () => {

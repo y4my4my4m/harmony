@@ -1658,6 +1658,7 @@
       "mod": "MOD"
     },
     "unknownServer": "Onbekende server",
+    "unknownBot": "Onbekende bot",
     "decryptFailed": "Bericht kon niet worden ontsleuteld",
     "composer": {
       "dismissCommand": "Sluiten (Esc)",
@@ -11589,6 +11590,7 @@
       "pinned": "Vastgepind",
       "locked": "Vergrendeld",
       "closed": "Gesloten",
+      "unread": "Ongelezen",
       "starterDeleted": "Het oorspronkelijke bericht is verwijderd",
       "starterEncrypted": "Versleuteld bericht",
       "replies": "{count} antwoord | {count} antwoorden",
@@ -11632,6 +11634,7 @@
       "save": "Foruminstellingen opslaan",
       "saved": "Foruminstellingen opgeslagen",
       "failed": "De foruminstellingen konden niet worden opgeslagen.",
+      "loadFailed": "De foruminstellingen konden niet worden geladen.",
       "copyTagId": "Tag-ID kopiëren",
       "tagIdCopied": "Tag-ID gekopieerd",
       "tagIdCopyFailed": "De tag-ID kon niet worden gekopieerd"

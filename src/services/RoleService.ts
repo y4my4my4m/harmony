@@ -173,6 +173,15 @@ export function permissionsToBitmask(permissions: Record<Permission, boolean> | 
 }
 
 /**
+ * Every bit this client names. A role or override update sends it as the harmony-permission-bits
+ * preference; the bits a write does not name keep their stored value
+ * (keep_unnamed_permission_bits). An instance before 1.9.10 ignores the preference.
+ */
+export const NAMED_PERMISSION_BITS = Object.values(PERMISSION_BITS)
+  .reduce((mask, bit) => mask | (BigInt(1) << BigInt(bit)), BigInt(0))
+const NAMED_BITS_PREFERENCE = `harmony-permission-bits=${NAMED_PERMISSION_BITS}`
+
+/**
  * Convert bigint bitmask from database to permissions object
  */
 export function bitmaskToPermissions(bitmask: bigint | number | string): Record<Permission, boolean> {
@@ -498,12 +507,12 @@ class RoleService {
         dbParams.permissions = Number(permissionsToBitmask(params.permissions as Record<Permission, boolean>))
       }
       
-      const { data, error } = await supabase
+      let update = supabase
         .from('server_roles')
         .update(dbParams)
         .eq('id', roleId)
-        .select()
-        .single()
+      if ('permissions' in dbParams) update = update.setHeader('Prefer', NAMED_BITS_PREFERENCE)
+      const { data, error } = await update.select().single()
 
       if (error) throw error
 
@@ -1060,6 +1069,7 @@ class RoleService {
             updated_at: new Date().toISOString(),
           })
           .eq('id', existing.id)
+          .setHeader('Prefer', NAMED_BITS_PREFERENCE)
         if (updErr) throw updErr
       } else {
         const { error: insErr } = await supabase

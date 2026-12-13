@@ -79,6 +79,8 @@ export type InstallRow = Record<string, unknown>
 // bot_server_permissions flag -> role-permission bits. Production carries flags the migrations
 // lack (view_channels, read_message_history, manage_roles, ...); an absent column reads as false.
 // send_tts_messages, change_nickname and manage_nicknames have no role-permission bit.
+// manage_channels carries MANAGE_THREADS: no install flag names that bit, and 20261203100001 gives
+// it to every role holding MANAGE_CHANNELS.
 const INSTALL_FLAG_BITS: Readonly<Record<string, bigint>> = {
   read_messages: permissionMask('VIEW_CHANNEL', 'READ_MESSAGE_HISTORY'),
   view_channels: permissionMask('VIEW_CHANNEL'),
@@ -90,7 +92,7 @@ const INSTALL_FLAG_BITS: Readonly<Record<string, bigint>> = {
   mention_everyone: permissionMask('MENTION_EVERYONE'),
   use_external_emojis: permissionMask('USE_EXTERNAL_EMOJIS'),
   add_reactions: permissionMask('ADD_REACTIONS'),
-  manage_channels: permissionMask('MANAGE_CHANNELS'),
+  manage_channels: permissionMask('MANAGE_CHANNELS', 'MANAGE_THREADS'),
   manage_roles: permissionMask('MANAGE_ROLES'),
   manage_webhooks: permissionMask('MANAGE_WEBHOOKS'),
   create_instant_invite: permissionMask('CREATE_INVITE'),
@@ -206,6 +208,19 @@ export function botCanWriteChannel(
   if (install[flag] !== true) return false
   if (installGrantsChannel(install, channelId)) return true
   return (botChannelMask(install, layer, channelId) & CHANNEL_WRITE_BITS[flag]) !== 0n
+}
+
+const MANAGE_THREADS = permissionMask('MANAGE_THREADS')
+
+/**
+ * The bot holds MANAGE_THREADS in the channel, which a message in a locked thread needs
+ * (channel_send_permission): botCanSeeChannel, and the bit in botChannelMask or, for a channel
+ * listed in allowed_channel_ids, the install's manage_channels flag.
+ */
+export function botManagesThreads(install: InstallRow, layer: EveryoneLayer, channelId: string): boolean {
+  if (!botCanSeeChannel(install, layer, channelId)) return false
+  if (install.manage_channels === true && installGrantsChannel(install, channelId)) return true
+  return (botChannelMask(install, layer, channelId) & MANAGE_THREADS) !== 0n
 }
 
 // Bits a bot may set on a role: the install's and @everyone's, which every member already holds.
@@ -340,8 +355,12 @@ export async function loadEveryoneLayers(
   return layers
 }
 
-/** Null when a lookup fails or a stored mask does not parse. */
-export async function loadEveryoneLayer(serverId: string, channelId: string): Promise<EveryoneLayer | null> {
+/** Null when a lookup fails or a stored mask does not parse. `failed` is told of a failed lookup. */
+export async function loadEveryoneLayer(
+  serverId: string,
+  channelId: string,
+  failed: (what: string, detail?: string) => void = (what, detail) => console.error(`${what}:`, detail),
+): Promise<EveryoneLayer | null> {
   const { data: everyone, error } = await supabase
     .from('server_roles')
     .select('id, permissions')
@@ -349,7 +368,7 @@ export async function loadEveryoneLayer(serverId: string, channelId: string): Pr
     .eq('is_default', true)
     .maybeSingle()
   if (error) {
-    console.error(`@everyone lookup failed for ${serverId}:`, error.message)
+    failed(`@everyone lookup failed for ${serverId}`, error.message)
     return null
   }
   if (!everyone) return { permissions: 0n, allow: 0n, deny: 0n }
@@ -364,7 +383,7 @@ export async function loadEveryoneLayer(serverId: string, channelId: string): Pr
     .eq('role_id', everyone.id)
     .is('user_id', null)
   if (overrideError || !Array.isArray(overrides)) {
-    console.error(`@everyone override lookup failed for ${channelId}:`, overrideError?.message)
+    failed(`@everyone override lookup failed for ${channelId}`, overrideError?.message)
     return null
   }
 

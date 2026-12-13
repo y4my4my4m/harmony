@@ -671,7 +671,7 @@ import Icon from '@/components/common/Icon.vue';
 import EmptyState from '@/components/common/EmptyState.vue';
 import { historyCutoff } from '@/services/channelHistoryCutoff';
 import { classifySendFailure, permissionRefusalMessage } from '@/utils/sendFailure';
-import { computed, ref, watch, nextTick, onMounted, onUnmounted } from 'vue';
+import { computed, reactive, ref, watch, nextTick, onMounted, onUnmounted } from 'vue';
 import { debug } from '@/utils/debug'
 import type { PropType, Ref, ComputedRef } from 'vue';
 import type { Message, MessagePart, User, Emoji, ReactionActor, ReactionGroup, StickerContent } from '@/types';
@@ -1313,10 +1313,13 @@ const {
   getUserProfile
 } = useUserData();
 
+// Bots whose read has ended, with or without a row.
+const botsRead = reactive(new Set<string>());
+
 // A bot author is a user cache entry (userDataService, isBot); reading one asks for it when absent
 // or stale, batched with the profiles the same render asks for.
 const botAuthor = (botId: string) => {
-  void userDataService.ensureBotsLoaded([botId]);
+  void userDataService.ensureBotsLoaded([botId]).then(() => { botsRead.add(botId); });
   return getUser(botId).value;
 };
 
@@ -1429,8 +1432,10 @@ function instanceBadgeTitle(badge: InstanceStaffBadge): string {
   return t(badge.kind === 'admin' ? 'activitypub.instanceAdmin' : 'activitypub.instanceModerator');
 }
 
-// A bot's name; empty until its row arrives.
-const botDisplayName = (botId: string): string => botAuthor(botId)?.displayName ?? '';
+// A bot's name: empty while its row is read, "Unknown bot" once the read ended without one (a
+// removed bot, a failed read).
+const botDisplayName = (botId: string): string =>
+  botAuthor(botId)?.displayName ?? (botsRead.has(botId) ? t('message.unknownBot') : '');
 
 /** The invoker of the slash command a bot reply answers is in the user cache. */
 const interactionUserKnown = (message: Message): boolean => {

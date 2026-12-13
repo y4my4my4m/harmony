@@ -2,7 +2,9 @@
 --
 --   presence_devices.platform  desktop | web | mobile, as the client reports it
 --   presence_devices.idle      that device's user has been away from it
---   user_presence.status       the status the user chose: 1 online, 2 away, 3 busy, 4 invisible
+--   presence_devices.status    the status that device sent in its last heartbeat; NULL: none
+--   user_presence.status       the status the user chose, one for the account: 1 online, 2 away,
+--                              3 busy, 4 invisible
 --
 -- Published status: 0 with no live device or chosen invisible; chosen online reads away when
 -- every live device is idle; any other choice reads as chosen. Published phone: published
@@ -10,23 +12,66 @@
 -- Discord's client draws the phone for the same case (client_status.mobile online, desktop
 -- and web not), never beside away or busy.
 --
+-- The chosen status changes through presence_set_status. presence_heartbeat answers it, and
+-- takes a choice only from a client that sends the status it holds on every beat (p_status): a
+-- status that differs from the one the same device sent before. A device's first beat and a
+-- repeated status choose nothing.
+--
 -- presence_heartbeat keeps its three-argument call: p_is_mobile without p_platform is mobile or
--- web, and a client that sends no p_idle is never idle; such a client sends away as status 2.
+-- web. Such a client sends no p_idle and reports an idle device as status 2: after online, or on
+-- the device's first beat, 2 marks the device idle and chooses nothing.
+--
+-- Two transactions, profiles first. Each waits for one table's ACCESS EXCLUSIVE lock holding
+-- none on the other: presence_heartbeat locks profiles before presence_devices and
+-- presence_sweep presence_devices before profiles, so both ALTERs in one transaction deadlock
+-- with one of them in either order.
 
 BEGIN;
 
-ALTER TABLE public.presence_devices
-    ADD COLUMN IF NOT EXISTS platform text NOT NULL DEFAULT 'web',
-    ADD COLUMN IF NOT EXISTS idle boolean NOT NULL DEFAULT false;
-ALTER TABLE public.presence_devices DROP CONSTRAINT IF EXISTS presence_devices_platform_check;
-ALTER TABLE public.presence_devices ADD CONSTRAINT presence_devices_platform_check
-    CHECK (platform IN ('desktop', 'web', 'mobile'));
-UPDATE public.presence_devices SET platform = 'mobile' WHERE is_mobile AND platform <> 'mobile';
+SET LOCAL lock_timeout = '3s';
 
 ALTER TABLE public.profiles
     ADD COLUMN IF NOT EXISTS presence_show_mobile boolean NOT NULL DEFAULT true;
 COMMENT ON COLUMN public.profiles.presence_show_mobile IS
   'Others see a phone in place of the status dot while this user is online from phones only.';
+
+CREATE OR REPLACE FUNCTION public.presence_show_mobile_changed()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+BEGIN
+    PERFORM public.presence_publish(NEW.id);
+    RETURN NULL;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS presence_show_mobile_changed ON public.profiles;
+CREATE TRIGGER presence_show_mobile_changed
+    AFTER UPDATE OF presence_show_mobile ON public.profiles
+    FOR EACH ROW
+    WHEN (OLD.presence_show_mobile IS DISTINCT FROM NEW.presence_show_mobile)
+    EXECUTE FUNCTION public.presence_show_mobile_changed();
+
+COMMIT;
+
+BEGIN;
+
+SET LOCAL lock_timeout = '3s';
+
+ALTER TABLE public.presence_devices
+    ADD COLUMN IF NOT EXISTS platform text NOT NULL DEFAULT 'web',
+    ADD COLUMN IF NOT EXISTS idle boolean NOT NULL DEFAULT false,
+    ADD COLUMN IF NOT EXISTS status smallint;
+ALTER TABLE public.presence_devices DROP CONSTRAINT IF EXISTS presence_devices_platform_check;
+ALTER TABLE public.presence_devices ADD CONSTRAINT presence_devices_platform_check
+    CHECK (platform IN ('desktop', 'web', 'mobile'));
+UPDATE public.presence_devices SET platform = 'mobile' WHERE is_mobile AND platform <> 'mobile';
+
+-- A status 2 stored before this migration is an idle device's report or a chosen away, one
+-- number for both. Idle is per device from here; every stored 2 becomes online.
+UPDATE public.user_presence SET status = 1 WHERE status = 2;
 
 -- Presence as others see it, from live devices (150 s) and the chosen status. self_mobile is
 -- the phone rule without presence_show_mobile: the user's own view.
@@ -132,14 +177,70 @@ BEGIN
 END;
 $$;
 
+-- Sets the status p_profile_id chose. A change reaches the account's own devices as
+-- presence:update on its user channel: the state others read, and the choice as `chosen`.
+CREATE OR REPLACE FUNCTION public.presence_choose(p_profile_id uuid, p_status smallint)
+RETURNS void
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+    v_state record;
+BEGIN
+    INSERT INTO public.user_presence AS up (profile_id, status)
+    VALUES (p_profile_id, p_status)
+    ON CONFLICT (profile_id) DO UPDATE SET status = EXCLUDED.status
+     WHERE up.status <> EXCLUDED.status;
+    IF NOT FOUND THEN
+        RETURN;
+    END IF;
+
+    SELECT * INTO v_state FROM public.presence_state(p_profile_id);
+    PERFORM realtime.send(
+        jsonb_build_object(
+            'type', 'presence:update',
+            'user_id', p_profile_id,
+            'online', v_state.status <> 0,
+            'status', v_state.status,
+            'is_mobile', v_state.mobile,
+            'chosen', p_status),
+        'user_event', 'user:' || p_profile_id::text, true);
+END;
+$$;
+
+-- The caller's status, for every device of the account.
+CREATE OR REPLACE FUNCTION public.presence_set_status(p_status smallint)
+RETURNS void
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+    v_me uuid := public.get_current_profile_id();
+BEGIN
+    IF v_me IS NULL THEN
+        RAISE EXCEPTION 'presence_set_status: no profile for the caller' USING ERRCODE = '42501';
+    END IF;
+    IF p_status IS NULL OR p_status NOT BETWEEN 1 AND 4 THEN
+        RAISE EXCEPTION 'presence_set_status: invalid status' USING ERRCODE = '22023';
+    END IF;
+
+    PERFORM public.presence_choose(v_me, p_status);
+    PERFORM public.presence_publish(v_me);
+END;
+$$;
+
+-- Returns the chosen status. p_status NULL: the client chooses through presence_set_status.
 DROP FUNCTION IF EXISTS public.presence_heartbeat(text, smallint, boolean);
+DROP FUNCTION IF EXISTS public.presence_heartbeat(text, smallint, boolean, text, boolean);
 CREATE OR REPLACE FUNCTION public.presence_heartbeat(
     p_device_id text,
-    p_status smallint,
+    p_status smallint DEFAULT NULL,
     p_is_mobile boolean DEFAULT false,
     p_platform text DEFAULT NULL,
     p_idle boolean DEFAULT false)
-RETURNS void
+RETURNS smallint
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public, pg_temp
@@ -147,14 +248,28 @@ AS $$
 DECLARE
     v_me       uuid := public.get_current_profile_id();
     v_platform text := COALESCE(p_platform, CASE WHEN p_is_mobile THEN 'mobile' ELSE 'web' END);
+    v_idle     boolean := COALESCE(p_idle, false);
+    v_prev     smallint;
+    v_sent     smallint := p_status;
+    v_chosen   smallint;
 BEGIN
     IF v_me IS NULL THEN
         RAISE EXCEPTION 'presence_heartbeat: no profile for the caller' USING ERRCODE = '42501';
     END IF;
     IF p_device_id IS NULL OR char_length(p_device_id) NOT BETWEEN 1 AND 64
-       OR p_status IS NULL OR p_status NOT BETWEEN 1 AND 4
+       OR p_status NOT BETWEEN 1 AND 4
        OR v_platform NOT IN ('desktop', 'web', 'mobile') THEN
         RAISE EXCEPTION 'presence_heartbeat: invalid device, status or platform' USING ERRCODE = '22023';
+    END IF;
+
+    SELECT d.status INTO v_prev
+      FROM public.presence_devices d
+     WHERE d.profile_id = v_me AND d.device_id = p_device_id;
+
+    -- A three-argument client's idle device: away after online, or on its first beat.
+    IF p_platform IS NULL AND p_status = 2 AND COALESCE(v_prev, 1) = 1 THEN
+        v_idle := true;
+        v_sent := v_prev;
     END IF;
 
     -- At most 20 devices per profile: the oldest gives way.
@@ -166,17 +281,24 @@ BEGIN
                           ORDER BY d.last_seen_at DESC
                           OFFSET 19);
 
-    INSERT INTO public.presence_devices (profile_id, device_id, is_mobile, platform, idle, last_seen_at)
-    VALUES (v_me, p_device_id, v_platform = 'mobile', v_platform, COALESCE(p_idle, false), now())
+    INSERT INTO public.presence_devices (profile_id, device_id, is_mobile, platform, idle, status, last_seen_at)
+    VALUES (v_me, p_device_id, v_platform = 'mobile', v_platform, v_idle, v_sent, now())
     ON CONFLICT (profile_id, device_id)
     DO UPDATE SET is_mobile = EXCLUDED.is_mobile, platform = EXCLUDED.platform,
-                  idle = EXCLUDED.idle, last_seen_at = EXCLUDED.last_seen_at;
+                  idle = EXCLUDED.idle, status = EXCLUDED.status, last_seen_at = EXCLUDED.last_seen_at;
 
-    INSERT INTO public.user_presence (profile_id, status)
-    VALUES (v_me, p_status)
-    ON CONFLICT (profile_id) DO UPDATE SET status = EXCLUDED.status;
+    IF v_sent <> v_prev THEN
+        PERFORM public.presence_choose(v_me, v_sent);
+    ELSE
+        INSERT INTO public.user_presence (profile_id, status)
+        VALUES (v_me, COALESCE(v_sent, 1))
+        ON CONFLICT (profile_id) DO NOTHING;
+    END IF;
 
     PERFORM public.presence_publish(v_me);
+
+    SELECT up.status INTO v_chosen FROM public.user_presence up WHERE up.profile_id = v_me;
+    RETURN v_chosen;
 END;
 $$;
 
@@ -208,25 +330,6 @@ BEGIN
 END;
 $$;
 
-CREATE OR REPLACE FUNCTION public.presence_show_mobile_changed()
-RETURNS trigger
-LANGUAGE plpgsql
-SECURITY DEFINER
-SET search_path = public, pg_temp
-AS $$
-BEGIN
-    PERFORM public.presence_publish(NEW.id);
-    RETURN NULL;
-END;
-$$;
-
-DROP TRIGGER IF EXISTS presence_show_mobile_changed ON public.profiles;
-CREATE TRIGGER presence_show_mobile_changed
-    AFTER UPDATE OF presence_show_mobile ON public.profiles
-    FOR EACH ROW
-    WHEN (OLD.presence_show_mobile IS DISTINCT FROM NEW.presence_show_mobile)
-    EXECUTE FUNCTION public.presence_show_mobile_changed();
-
 DO $$
 DECLARE
     fn regprocedure;
@@ -235,7 +338,7 @@ BEGIN
     FOR fn IN
         SELECT p.oid::regprocedure FROM pg_proc p
          WHERE p.pronamespace = 'public'::regnamespace
-           AND p.proname = 'presence_heartbeat'
+           AND p.proname IN ('presence_heartbeat', 'presence_set_status')
     LOOP
         EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC, anon, authenticated', fn);
         EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO authenticated, service_role', fn);
@@ -244,7 +347,8 @@ BEGIN
     FOR fn IN
         SELECT p.oid::regprocedure FROM pg_proc p
          WHERE p.pronamespace = 'public'::regnamespace
-           AND p.proname IN ('presence_state', 'presence_publish', 'presence_sweep', 'presence_show_mobile_changed')
+           AND p.proname IN ('presence_state', 'presence_publish', 'presence_choose', 'presence_sweep',
+                             'presence_show_mobile_changed')
     LOOP
         EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC, anon, authenticated', fn);
         FOREACH grantee IN ARRAY ARRAY['postgres', 'supabase_admin', 'service_role'] LOOP

@@ -6,7 +6,10 @@
  *
  * Presence is kept in the database, keyed by the caller's profile: each tab
  * calls presence_heartbeat every HEARTBEAT_INTERVAL, and presence_offline once
- * when it goes Offline and when it closes. Others' presence comes from
+ * when it goes Offline and when it closes. The status is the account's: a choice
+ * goes out once, through presence_set_status, and every tab takes the status the
+ * heartbeat answers and the one presence:update carries on its own user channel
+ * (`chosen`). Others' presence comes from
  * get_presence, which answers only for profiles sharing a server or a
  * conversation with the viewer, or that it follows, and changes arrive as
  * presence:update on server-presence:{serverId} and on the private user channel
@@ -136,6 +139,10 @@ class UserDataService extends EventTarget {
   private presencePublishes = new Set<Promise<void>>()
   // The status the last successful publish carried; null before the first.
   private lastPublishedStatus: UserStatus | null = null
+  // Status choices made in this tab, and those still on their way to the server. The account's
+  // status read before a choice of this tab settled is older than that choice.
+  private statusChoices = 0
+  private statusChoicesInFlight = 0
   private heartbeatFailures = 0
   private readonly MAX_HEARTBEAT_FAILURES = 3
   private customStatusExpiryTimer: ReturnType<typeof setTimeout> | null = null
@@ -343,8 +350,8 @@ class UserDataService extends EventTarget {
         // a manual choice only and answers for a profile with no presence yet.
         let finalStatus = UserStatus.Online // default for an active user
         const { data: ownPresence } = await supabase.rpc('get_presence', { p_profile_ids: [userId] })
-        const storedStatus: UserStatus | null | undefined =
-          ((ownPresence ?? []) as PresenceRow[]).find(r => r.profile_id === userId)?.status ?? profile.status
+        const ownStatus = ((ownPresence ?? []) as PresenceRow[]).find(r => r.profile_id === userId)?.status
+        const storedStatus: UserStatus | null | undefined = ownStatus ?? profile.status
 
         // The manual status flag survives tab close.
         const savedManualFlag = this.getManualStatusFlag()
@@ -353,8 +360,10 @@ class UserDataService extends EventTarget {
           this.manualStatus = savedManualFlag.manualStatus
         }
 
-        // Primary: Use database status if it exists and is valid
-        if (storedStatus !== null && storedStatus !== undefined) {
+        if (hasCapability('presence-platforms')) {
+          // The account's status, whichever device chose it; this device's idle is apart from it.
+          finalStatus = ownStatus ?? UserStatus.Online
+        } else if (storedStatus !== null && storedStatus !== undefined) {
           if (storedStatus === UserStatus.Away || storedStatus === UserStatus.Busy || storedStatus === UserStatus.Invisible) {
             if (this.wasManuallySet && this.manualStatus === storedStatus) {
               // User explicitly chose this status - preserve it
@@ -547,7 +556,7 @@ class UserDataService extends EventTarget {
     await this.publishPresence()
   }
 
-  /** This tab's presence: the chosen status, or offline for UserStatus.Offline. */
+  /** This tab's presence: a heartbeat, or offline for UserStatus.Offline. */
   private publishPresence(): Promise<void> {
     if (this.presenceEnded) return Promise.resolve()
     const run = this.sendPresence()
@@ -565,13 +574,18 @@ class UserDataService extends EventTarget {
     this.presenceOfflineSent = offline
     const deviceId = getClientDeviceId()
     const platform = presencePlatform()
-    // An instance without presence-platforms takes the three-argument call, and away as status 2.
-    const heartbeat = hasCapability('presence-platforms')
-      ? { p_device_id: deviceId, p_status: userData.status, p_is_mobile: platform === 'mobile',
-          p_platform: platform, p_idle: this.deviceIdle }
+    const platforms = hasCapability('presence-platforms')
+    // No status: a tab's cached status may be older than a choice made on another device. An
+    // instance without presence-platforms takes the three-argument call, the status in it, and
+    // away as status 2.
+    const heartbeat = platforms
+      ? { p_device_id: deviceId, p_is_mobile: platform === 'mobile', p_platform: platform, p_idle: this.deviceIdle }
       : { p_device_id: deviceId, p_is_mobile: platform === 'mobile',
           p_status: this.deviceIdle && userData.status === UserStatus.Online ? UserStatus.Away : userData.status }
-    const { error } = offline
+    // An answer to a beat sent while a choice of this tab was on its way may predate it.
+    const settled = this.statusChoicesInFlight === 0
+    const choices = this.statusChoices
+    const { data, error } = offline
       ? await supabase.rpc('presence_offline', { p_device_id: deviceId })
       : await supabase.rpc('presence_heartbeat', heartbeat)
     if (error) {
@@ -579,11 +593,14 @@ class UserDataService extends EventTarget {
       if (offline) this.presenceOfflineSent = false
       return
     }
+    // presence_heartbeat answers the account's status.
+    if (!offline && platforms && settled && choices === this.statusChoices) this.adoptAccountStatus(data)
     // A change of status moves this user in lists ordered by presence; no broadcast of its
     // own reaches this client. Not the first publish: a list read before it already places
     // the caller by the status it chose.
-    const changed = this.lastPublishedStatus !== null && this.lastPublishedStatus !== userData.status
-    this.lastPublishedStatus = userData.status
+    const status = this.users.get(this.currentUserId)?.status ?? userData.status
+    const changed = this.lastPublishedStatus !== null && this.lastPublishedStatus !== status
+    this.lastPublishedStatus = status
     if (changed) this.emitEvent('presence-event', { userId: this.currentUserId, self: true })
   }
 
@@ -623,10 +640,33 @@ class UserDataService extends EventTarget {
     if (error) debug.warn('presence_offline failed:', error.message)
   }
 
+  /**
+   * The account's status as the server holds it, chosen on any of its devices. Not taken while
+   * a choice of this tab is on its way, nor into an Offline tab.
+   */
+  private adoptAccountStatus(status: unknown): void {
+    if (status !== UserStatus.Online && status !== UserStatus.Away
+        && status !== UserStatus.Busy && status !== UserStatus.Invisible) return
+    if (this.statusChoicesInFlight > 0 || !this.currentUserId) return
+    const self = this.users.get(this.currentUserId)
+    if (!self || self.status === status || self.status === UserStatus.Offline) return
+    self.status = status
+    self.lastCacheUpdate = new Date().toISOString()
+    this.lastPublishedStatus = status
+    this.emitEvent('status-changed', { userId: self.id, status })
+    this.emitEvent('user-updated', { userId: self.id })
+    this.emitEvent('presence-event', { userId: self.id, self: true })
+  }
+
   /** presence:update from server-presence or the user channel, or a get_presence row. */
   private applyPresenceUpdate(data: any): void {
     const userId = data?.user_id
-    if (typeof userId !== 'string' || userId === this.currentUserId) return
+    if (typeof userId !== 'string') return
+    // The account's own row on its user channel: `chosen` is the status picked on one of its devices.
+    if (userId === this.currentUserId) {
+      this.adoptAccountStatus(data.chosen)
+      return
+    }
     // Heard by the member directory, whose group counts move with members it has not loaded.
     this.emitEvent('presence-event', { userId, online: data.online === true })
     if (data.online === true) {
@@ -1617,10 +1657,19 @@ class UserDataService extends EventTarget {
       }
     }
     
+    const previous = userData.status
     userData.status = status
     userData.lastCacheUpdate = new Date().toISOString()
     userData.lastHeartbeat = new Date().toISOString()
-    
+
+    // The account's status changes by this call alone (presence_set_status); heartbeats carry
+    // none. An instance without presence-platforms reads the status from the heartbeat.
+    const choice = isManual && status !== UserStatus.Offline && hasCapability('presence-platforms')
+    if (choice) {
+      this.statusChoices++
+      this.statusChoicesInFlight++
+    }
+
     try {
       // profiles.status is readable by anyone and push reads Busy from it: it
       // holds a manual choice only, Invisible as Online. Automatic changes and
@@ -1632,6 +1681,13 @@ class UserDataService extends EventTarget {
           .eq('id', this.currentUserId)
         if (error) {
           throw new Error(`Database update failed: ${error.message}`)
+        }
+      }
+
+      if (choice) {
+        const { error } = await supabase.rpc('presence_set_status', { p_status: status })
+        if (error) {
+          throw new Error(`Status update failed: ${error.message}`)
         }
       }
 
@@ -1651,7 +1707,16 @@ class UserDataService extends EventTarget {
     } catch (error) {
       debug.error('Failed to update status:', error)
       // NOTE: the local change is already applied; only the DB write failed.
+      // With presence-platforms the account kept its status: the change is undone, unless a
+      // later choice is on its way.
+      const self = this.users.get(this.currentUserId)
+      if (choice && self && self.status === status && this.statusChoicesInFlight === 1) {
+        self.status = previous
+        this.emitEvent('user-updated', { userId: self.id })
+      }
       throw error
+    } finally {
+      if (choice) this.statusChoicesInFlight--
     }
   }
 

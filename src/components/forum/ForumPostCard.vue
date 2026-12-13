@@ -1,9 +1,10 @@
 <template>
   <li
     class="forum-post"
-    :class="[layout, { open: active, closed: post.archived }]"
+    :class="[layout, { open: active, closed, unread }]"
     :data-testid="`forum-post-${post.id}`"
     :data-post-name="post.name"
+    :data-unread="unread ? 'true' : undefined"
   >
     <button
       type="button"
@@ -18,6 +19,9 @@
       </span>
       <span class="forum-post-body">
         <span class="forum-post-title-row">
+          <span v-if="unread" class="forum-post-unread" data-testid="forum-post-unread">
+            <span class="sr-only">{{ t('forum.post.unread') }}</span>
+          </span>
           <Icon v-if="post.pinned" name="pin" :size="14" class="forum-post-flag" :title="t('forum.post.pinned')" />
           <Icon v-if="post.locked" name="lock" :size="14" class="forum-post-flag" :title="t('forum.post.locked')" />
           <span class="forum-post-title">{{ post.name }}</span>
@@ -39,7 +43,7 @@
           </span>
           <span class="forum-post-dot" aria-hidden="true">·</span>
           <time :datetime="activityIso" :title="activityFull">{{ activityText }}</time>
-          <span v-if="post.archived" class="forum-post-closed">{{ t('forum.post.closed') }}</span>
+          <span v-if="closed" class="forum-post-closed">{{ t('forum.post.closed') }}</span>
         </span>
       </span>
       <span v-if="layout === 'list' && thumbnail" class="forum-post-thumb" aria-hidden="true">
@@ -77,6 +81,7 @@ import { cutRuns, messagePreviewRuns } from '@/utils/previewRuns'
 import { mediaPartSource } from '@/services/privateMedia'
 import { formatFullDateTime, formatShortRelativeTime } from '@/utils/shortRelativeTime'
 import { uid as makeUid } from '@/utils/a11y/focus'
+import { isPostClosed } from '@/utils/forumPosts'
 import type { ForumPost } from '@/services/ForumService'
 import type { MessagePart } from '@/types'
 
@@ -85,6 +90,8 @@ const props = defineProps<{
   layout: 'list' | 'gallery'
   serverId?: string | null
   active?: boolean
+  /** Messages later than the reader's marker. */
+  unread?: boolean
   mediaHidden?: boolean
   reaction: { emoji: string | null; emojiId: string | null } | null
 }>()
@@ -94,6 +101,9 @@ defineEmits<{ open: [post: ForumPost]; react: [post: ForumPost] }>()
 const { t, locale } = useI18n()
 const forumStore = useForumStore()
 const uid = makeUid('forum-post')
+
+// Archived by a person; a post the idle sweep archived is drawn as an open one.
+const closed = computed(() => isPostClosed(props.post))
 
 const tags = computed(() =>
   props.post.applied_tags
@@ -191,6 +201,18 @@ const activityFull = computed(() => formatFullDateTime(activityAt.value, locale.
 .forum-post-flag {
   flex-shrink: 0;
   color: var(--text-muted);
+}
+
+.forum-post-unread {
+  flex-shrink: 0;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--text-primary);
+}
+
+.forum-post.unread .forum-post-title {
+  font-weight: 700;
 }
 
 .forum-post-title {

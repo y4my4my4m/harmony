@@ -89,6 +89,10 @@ export const CAPABILITIES = [
   // presence_heartbeat takes p_platform and p_idle; profiles.presence_show_mobile (20261205200001).
   // An app on an older instance sends the three-argument call, with away as status 2.
   'presence-platforms',
+  // Forum channels: channels.type 15, forum_settings, forum_tags, create_forum_post,
+  // list_forum_posts and permission bit 32, MANAGE_THREADS (20261203100001). On an older instance
+  // create_channel takes type 15 unchecked and MANAGE_CHANNELS moderates threads.
+  'forum-channels',
 ] as const;
 
 export type Capability = (typeof CAPABILITIES)[number];

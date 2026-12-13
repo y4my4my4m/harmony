@@ -32,8 +32,8 @@ import {
   resolveMessageInChannel,
   notAfterNow,
   logDenied,
-  THREAD_STUB_STATUS,
 } from './channelWriteAuthz.js';
+import { dropEmptyStub, openStubThread, settleStub } from './threadStubs.js';
 import { HARMONY_CONTEXT } from './harmonyContext.js';
 import { parseChannelPosition } from './copyMirror.js';
 import { applyForumToCopy, FORUM_CHANNEL_TYPE, parseForum } from './forumFederation.js';
@@ -928,8 +928,8 @@ async function processCreateActivity(
     }
   }
 
-  // Thread first: a thread message needs SEND_MESSAGES_IN_THREADS, and a stub
-  // thread for an unknown one needs a thread-creation permission.
+  // Thread first: a thread message needs SEND_MESSAGES_IN_THREADS; one naming a thread not held
+  // here opens it as a stub before the message is stored (threadStubs.ts).
   let resolvedThreadId: string | null = null;
   const threadApIdValue: string | null =
     typeof object['harmony:threadId'] === 'string' ? object['harmony:threadId'] : null;
@@ -939,28 +939,19 @@ async function processCreateActivity(
       logDenied('Create(Note)', actorUrl, `thread ${threadApIdValue} is not in channel ${channel.id}`);
       return;
     }
-    if (thread.status === 'found') {
-      resolvedThreadId = thread.id;
-    } else {
-      logger.warn(`Thread not found for AP ID ${threadApIdValue}, will create stub thread after message insert.`);
-    }
+    if (thread.status === 'found') resolvedThreadId = thread.id;
   }
+  const opensThread = !!threadApIdValue && !resolvedThreadId;
 
-  const kinds = !threadApIdValue
-    ? (['message'] as const)
-    : resolvedThreadId
-      ? (['thread_message'] as const)
-      : (['thread_message', 'thread_create'] as const);
-  const newUploads = federatedUploadUrls(object).length;
-  for (const kind of kinds) {
-    const authz = await authorizeChannelWrite(supabase, {
-      actorUrl, serverId, channelId: channel.id, kind, newUploads,
-      threadId: kind === 'thread_message' ? resolvedThreadId : undefined,
-    });
-    if (!authz.ok) {
-      logDenied('Create(Note)', actorUrl, authz.reason);
-      return;
-    }
+  const authz = await authorizeChannelWrite(supabase, {
+    actorUrl, serverId, channelId: channel.id,
+    kind: !threadApIdValue ? 'message' : opensThread ? 'thread_starter' : 'thread_message',
+    newUploads: federatedUploadUrls(object).length,
+    threadId: resolvedThreadId,
+  });
+  if (!authz.ok) {
+    logDenied('Create(Note)', actorUrl, authz.reason);
+    return;
   }
 
   let messageContent: any[];
@@ -1007,9 +998,6 @@ async function processCreateActivity(
     from_domain: new URL(actorUrl).hostname,
     federated: true,
   };
-  if (threadApIdValue && !resolvedThreadId) {
-    messageMetadata.pending_thread_ap_id = threadApIdValue;
-  }
   const voiceFromAp = harmonyVoiceMessageFromObject(object);
   if (voiceFromAp) {
     Object.assign(messageMetadata, voiceFromAp);
@@ -1029,6 +1017,25 @@ async function processCreateActivity(
     }
   }
 
+  const stub = opensThread
+    ? await openStubThread(supabase, {
+        threadApId: threadApIdValue!, channelId: channel.id, authorId: author.id,
+        parentRef: object['harmony:parentMessageId'],
+      })
+    : null;
+  if (stub) {
+    resolvedThreadId = stub.id;
+  } else if (opensThread) {
+    if (authz.forum) {
+      logger.warn(`Server message ${object.id} dropped: its post ${threadApIdValue} could not be opened`);
+      return;
+    }
+    // Outside a forum the message waits in the channel; the thread's Create adopts it.
+    messageMetadata.pending_thread_ap_id = threadApIdValue;
+  }
+  // A post of a forum does not outlive its refused first message.
+  const dropStub = async () => { if (stub) await dropEmptyStub(supabase, stub, authz.forum); };
+
   // Array response: the server's AutoMod drops a blocked row (zero rows), and PostgREST
   // rolls a zero-row .single() request back with the AutoMod event in it.
   const { data: insertedRows, error } = await supabase.from('messages').insert({
@@ -1045,11 +1052,13 @@ async function processCreateActivity(
   }).select('id, content, metadata');
 
   if (error) {
+    await dropStub();
     logger.error('Failed to insert server message:', error);
     return;
   }
   const insertedMessage = insertedRows?.[0];
   if (!insertedMessage) {
+    await dropStub();
     // Not re-broadcast to member instances either.
     logger.info(`Server message ${object.id} from ${author.username} dropped by AutoMod`);
     return;
@@ -1068,79 +1077,11 @@ async function processCreateActivity(
     await storeInboundPoll(supabase, insertedMessage.id, pollIn.pollId, pollIn.poll, { remote: false, apId: object.id });
   }
 
-  // Messages may arrive before their thread; a stub thread stands in.
-  if (threadApIdValue && !resolvedThreadId && insertedMessage) {
-    try {
-      const threadUuidMatch = threadApIdValue.match(/\/threads\/([a-f0-9-]{36})/);
-      const stubThreadId = threadUuidMatch ? threadUuidMatch[1] : crypto.randomUUID();
-
-      // Parent comes from harmony:parentMessageId, in this channel, not the inserted message.
-      let parentMessageId = insertedMessage.id;
-      const parentMessageApId = object['harmony:parentMessageId'];
-      if (typeof parentMessageApId === 'string') {
-        parentMessageId = (await resolveMessageInChannel(supabase, parentMessageApId, channel.id)) ?? parentMessageId;
-      }
-
-      let threadName = 'Thread';
-      if (Array.isArray(messageContent)) {
-        const textPart = messageContent.find((p: any) => p?.type === 'text' && p?.text);
-        if (textPart) {
-          threadName = String(textPart.text).substring(0, 100);
-        }
-      }
-
-      const { error: stubError } = await supabase
-        .from('threads')
-        .insert({
-          id: stubThreadId,
-          channel_id: channel.id,
-          parent_message_id: parentMessageId,
-          name: threadName,
-          created_by: author.id,
-          ap_id: threadApIdValue,
-          federation_status: THREAD_STUB_STATUS,
-          message_count: 1,
-          member_count: 1,
-        });
-
-      if (stubError) {
-        if (stubError.code === '23505'
-            && (await resolveThreadInChannel(supabase, threadApIdValue, channel.id)).status === 'found') {
-          resolvedThreadId = stubThreadId;
-          logger.info(`Stub thread ${stubThreadId} already exists (race condition), assigning message`);
-        } else {
-          logger.warn(`Failed to create stub thread: ${stubError.message}`);
-        }
-      } else {
-        resolvedThreadId = stubThreadId;
-        logger.info(`Created stub thread ${stubThreadId} for AP ID ${threadApIdValue}`);
-      }
-
-      if (resolvedThreadId) {
-        await supabase
-          .from('messages')
-          .update({ thread_id: resolvedThreadId })
-          .eq('id', insertedMessage.id);
-
-        const { data: orphans } = await supabase
-          .from('messages')
-          .select('id')
-          .eq('channel_id', channel.id)
-          .is('thread_id', null)
-          .eq('metadata->>pending_thread_ap_id', threadApIdValue)
-          .neq('id', insertedMessage.id);
-
-        if (orphans && orphans.length > 0) {
-          await supabase
-            .from('messages')
-            .update({ thread_id: resolvedThreadId })
-            .in('id', orphans.map((m: any) => m.id));
-          logger.info(`Assigned ${orphans.length} additional orphaned messages to stub thread ${resolvedThreadId}`);
-        }
-      }
-    } catch (err) {
-      logger.warn('Failed to create stub thread from message:', err);
-    }
+  if (stub && threadApIdValue) {
+    await settleStub(supabase, stub, {
+      serverId, hosted: authz.server.is_local_server !== false, forum: authz.forum, actorUrl, threadApId: threadApIdValue,
+      content: messageContent,
+    });
   }
 
   await relayToChannelReaders(serverId, channel.id, activity, actorUrl, 'message');
