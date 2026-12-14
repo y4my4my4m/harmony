@@ -297,6 +297,8 @@ import { takeJumpTarget } from '@/utils/messageJumpQuery'
 import { useI18n } from 'vue-i18n'
 import { useToast } from 'vue-toastification'
 import { threadService, isThreadNoticeParent } from '@/services/ThreadService'
+import { isModerationRejectionCode } from '@/services/AutoModService'
+import { isChannelEncryptionError } from '@/services/core/channelMessageEncryption'
 import { supabase } from '@/supabase'
 import { useUserData } from '@/composables/useUserData'
 import { useEncryptionFallbackPrompt } from '@/composables/useEncryptionFallbackPrompt'
@@ -337,6 +339,7 @@ import type { ThreadWithDetails } from '@/services/ThreadService'
 import type { FilePreviewData } from '@/components/FilePreview.vue'
 import { attachmentParts, mediaRoom } from '@/services/privateMedia'
 import { insertMessageSorted } from '@/stores/shared/messageCacheUtils'
+import { noteAnswered } from '@/stores/shared/gapFill'
 import { sendKeyForThread, takeSendTurn } from '@/stores/shared/sendOrder'
 import { useConfirmDialog } from '@/composables/useConfirmDialog'
 import { useOpenThreadGone } from '@/composables/useOpenThreadGone'
@@ -368,6 +371,17 @@ const mediaHidden = useServerMediaHidden(() => props.serverId)
 const { runWithEncryptionFallback } = useEncryptionFallbackPrompt()
 const toast = useToast()
 const { t, locale } = useI18n()
+
+// Encryption failures are reported by the send wrapper (setup or unlock prompt).
+const notifySendFailure = (error: unknown) => {
+  if (isChannelEncryptionError(error)) return
+  const e = error as { code?: string; message?: string } | null
+  if (isModerationRejectionCode(e?.code) && e?.message) {
+    toast.error(e.message)
+    return
+  }
+  toast.error(t('chat.threadReplyFailed'))
+}
 
 
 // Current user identity for MessageDisplay / reactions. App data keys on
@@ -407,7 +421,7 @@ const composerElement = computed(() => messageInputRef.value?.composerRef || nul
 // State
 const thread = ref<ThreadWithDetails | null>(null)
 const { canManageThreads, isForumPost, canRename, canClose, canLock, canDelete, canPin, canEditTags } =
-  useThreadModeration(() => thread.value)
+  useThreadModeration(() => thread.value, () => messages.value)
 const postTagsRef = ref<InstanceType<typeof ForumPostTags> | null>(null)
 const pinPost = useForumPostPin()
 
@@ -465,6 +479,9 @@ const formatDate = (date: string | Date) => {
 let loadSeq = 0
 let refreshInFlight = false
 const arrivedDuringFetch = new Set<string>()
+// The topic joined while a refresh ran: replies committed between the refresh's read and the join
+// reach neither, and are read once it answers.
+let gapAfterRefresh = false
 
 /**
  * Stale-while-revalidate. The store entry and any cached messages render
@@ -473,6 +490,8 @@ const arrivedDuringFetch = new Set<string>()
 const loadThread = async () => {
   const seq = ++loadSeq
   const threadId = props.threadId
+  loadingMore.value = false
+  gapAfterRefresh = false
 
   const seeded = threadsStore.byId[threadId] ?? null
   thread.value = seeded
@@ -521,6 +540,10 @@ const loadThread = async () => {
     if (seq === loadSeq) {
       refreshInFlight = false
       loading.value = false
+      if (gapAfterRefresh) {
+        gapAfterRefresh = false
+        void fillReplyGap()
+      }
     }
   }
 }
@@ -531,17 +554,21 @@ const loadMore = async () => {
   const oldest = messages.value[0]
   if (!oldest) return
   
+  // The page belongs to the list it was read for: another thread, or a reload, drops it.
+  const seq = loadSeq
+  const threadId = thread.value.id
   loadingMore.value = true
   try {
-    const result = await threadService.getThreadMessages(thread.value.id, {
+    const result = await threadService.getThreadMessages(threadId, {
       before: oldest.created_at.toString(),
     })
+    if (seq !== loadSeq || thread.value?.id !== threadId) return
     messages.value = [...result.messages, ...messages.value]
     hasMore.value = result.has_more
   } catch (error) {
     console.error('Failed to load more:', error)
   } finally {
-    loadingMore.value = false
+    if (seq === loadSeq) loadingMore.value = false
   }
 }
 
@@ -731,13 +758,12 @@ const copyThreadId = async () => {
   await navigator.clipboard.writeText(thread.value.id)
 }
 
-// Use unified content parsing system (DRY - same as ChatComponent)
-const parseMessageInput = (input: string): Promise<MessagePart[]> =>
-  channelComposerParts(input, { serverId: props.serverId, channelId: thread.value?.channel_id })
-
 const handleSendMessage = async (content: string, files: FilePreviewData[] = [], replyMessageId?: string) => {
+  // Fixed at Enter: the reply lands in this thread, under this channel, whatever the view shows by
+  // the time it is sent.
+  const target = thread.value
   // Allow sending if we have content OR files
-  if ((!content.trim() && files.length === 0) || !thread.value) return
+  if ((!content.trim() && files.length === 0) || !target) return
   
   // MessageInput emits only once every upload finished; an unfinished attachment
   // is refused here rather than left out of the message.
@@ -748,27 +774,36 @@ const handleSendMessage = async (content: string, files: FilePreviewData[] = [],
   
   // Taken before parsing: replies leave in the order they were typed.
   const turn = takeSendTurn(threadOrderKey())
+  const targetThreadId = target.id
+  const channelId = target.channel_id
+  const serverId = props.serverId
+  const replyTo = replyMessageId || replyingToMessageId.value || undefined
+  const room = mediaRoom({ channelId })
+  // MessageInput cleared the text on Enter; the reply bar clears with it.
+  clearReplyTarget()
+  const shown = () => thread.value?.id === targetThreadId
+  const restoreDraft = () => {
+    if (content && shown() && !messageText.value.trim()) messageText.value = content
+  }
   
   try {
     const messageParts: MessagePart[] = []
     
-    // Parse text content if present (handles mentions, emojis, URLs/embeds - same as chat)
+    // Mentions, emojis, URLs/embeds: the channel composer's parsing.
     if (content.trim()) {
-      const parsedMessage = await parseMessageInput(content)
-      messageParts.push(...parsedMessage)
+      messageParts.push(...await channelComposerParts(content, { serverId, channelId }))
     }
     
-    messageParts.push(...await attachmentParts(files, threadMediaRoom.value))
+    messageParts.push(...await attachmentParts(files, room))
     
     // Only send if we have message parts
     if (messageParts.length > 0) {
-      const targetThreadId = thread.value.id
       const sendResult = await runWithEncryptionFallback(
         ({ allowPlaintextFallback }) =>
           turn.run(() => threadService.sendThreadMessage(
             targetThreadId,
             messageParts,
-            replyMessageId || replyingToMessageId.value || undefined,
+            replyTo,
             undefined,
             { allowPlaintextFallback },
           )),
@@ -777,27 +812,37 @@ const handleSendMessage = async (content: string, files: FilePreviewData[] = [],
 
       if (sendResult.status === 'ok' && sendResult.result) {
         const newMessage = sendResult.result
+        noteAnswered(newMessage.id)
         threadService.addMessageToCache(targetThreadId, newMessage)
-        // The view is reused across threads: the list, draft and reply target on screen are
-        // another thread's when the user switched during the send.
-        if (thread.value?.id === targetThreadId) {
+        // The view is reused across threads: the list on screen is another thread's when the user
+        // switched during the send.
+        if (shown()) {
           addSentReply(newMessage)
-          messageText.value = ''
-          replyingToMessageId.value = ''
-          replyingToUserName.value = ''
-          replyingToUserId.value = ''
           await nextTick()
           scrollToBottom()
         }
-      } else if (sendResult.status === 'error') {
+      } else if (sendResult.status === 'declined') {
+        restoreDraft()
+      } else {
+        // No row: the thread is gone or the send failed.
         debug.error('Failed to send thread message:', sendResult.error)
+        notifySendFailure(sendResult.error)
+        restoreDraft()
       }
     }
   } catch (error) {
     debug.error('Failed to send message:', error)
+    notifySendFailure(error)
+    restoreDraft()
   } finally {
     turn.release()
   }
+}
+
+const clearReplyTarget = () => {
+  replyingToMessageId.value = ''
+  replyingToUserName.value = ''
+  replyingToUserId.value = ''
 }
 
 /** Send order key of the thread: its parent message, as in ThreadView. */
@@ -919,15 +964,20 @@ const handleSendVoiceMessage = async (data: { url: string, path: string, duratio
 
     if (sendResult.status === 'ok' && sendResult.result) {
       const newMessage = sendResult.result
-      addSentReply(newMessage)
+      noteAnswered(newMessage.id)
       threadService.addMessageToCache(targetThreadId, newMessage)
-      await nextTick()
-      scrollToBottom()
-    } else if (sendResult.status === 'error') {
+      if (thread.value?.id === targetThreadId) {
+        addSentReply(newMessage)
+        await nextTick()
+        scrollToBottom()
+      }
+    } else if (sendResult.status !== 'declined') {
       debug.error('Error sending voice message in thread:', sendResult.error)
+      notifySendFailure(sendResult.error)
     }
   } catch (error) {
     debug.error('Error sending voice message in thread:', error)
+    notifySendFailure(error)
   } finally {
     turn.release()
   }
@@ -947,12 +997,13 @@ const sendPickedMedia = async (messageParts: MessagePart[]) => {
   if (!thread.value) return
   
   const turn = takeSendTurn(threadOrderKey())
+  const targetThreadId = thread.value.id
+  const replyTo = replyingToMessageId.value || undefined
+  clearReplyTarget()
   try {
-    
-    const targetThreadId = thread.value.id
     const sendResult = await runWithEncryptionFallback(
       ({ allowPlaintextFallback }) =>
-        turn.run(() => threadService.sendThreadMessage(targetThreadId, messageParts, replyingToMessageId.value || undefined, undefined, {
+        turn.run(() => threadService.sendThreadMessage(targetThreadId, messageParts, replyTo, undefined, {
           allowPlaintextFallback,
         })),
       { scope: 'thread', contextKey: `thread:${targetThreadId}` },
@@ -960,18 +1011,20 @@ const sendPickedMedia = async (messageParts: MessagePart[]) => {
 
     if (sendResult.status === 'ok' && sendResult.result) {
       const newMessage = sendResult.result
-      addSentReply(newMessage)
+      noteAnswered(newMessage.id)
       threadService.addMessageToCache(targetThreadId, newMessage)
-      replyingToMessageId.value = ''
-      replyingToUserName.value = ''
-      replyingToUserId.value = ''
-      await nextTick()
-      scrollToBottom()
-    } else if (sendResult.status === 'error') {
+      if (thread.value?.id === targetThreadId) {
+        addSentReply(newMessage)
+        await nextTick()
+        scrollToBottom()
+      }
+    } else if (sendResult.status !== 'declined') {
       debug.error('Failed to send GIF:', sendResult.error)
+      notifySendFailure(sendResult.error)
     }
   } catch (error) {
     debug.error('Failed to send GIF:', error)
+    notifySendFailure(error)
   } finally {
     turn.release()
   }
@@ -1107,6 +1160,8 @@ const setupRealtimeSubscription = () => {
   threadSubscription.value = realtimeConnectionManager.subscribeBroadcast({
     channelName,
     broadcasts: [{ event: 'message_event', handler: (payload) => routeMessageEvent(payload, handlers) }],
+    // Replies committed between the page read and the first join reach no transport.
+    gapFillOnJoin: true,
     // Replies sent while the topic was down reach no transport.
     onReconnected: () => fillReplyGap(),
   })
@@ -1114,10 +1169,14 @@ const setupRealtimeSubscription = () => {
   debug.log(`Subscribed to thread messages: ${channelName}`)
 }
 
-/** Lands the replies a Realtime gap kept from the list. A refresh in flight reads them itself. */
+/** Lands the replies a Realtime gap kept from the list, once a refresh in flight answers. */
 const fillReplyGap = async () => {
   const threadId = thread.value?.id
-  if (!threadId || refreshInFlight) return
+  if (!threadId) return
+  if (refreshInFlight) {
+    gapAfterRefresh = true
+    return
+  }
   try {
     const gap = await fillThreadGap(
       () => (thread.value?.id === threadId ? messages.value : null),
@@ -1217,8 +1276,10 @@ watch(() => route.query.messageId, async () => {
 }, { immediate: true })
 
 // Watch for threadId changes
-watch(() => props.threadId, () => {
-  if (props.threadId) {
+watch(() => props.threadId, (threadId, previous) => {
+  // A reply target is a message of the thread it was picked in.
+  if (previous !== undefined) clearReplyTarget()
+  if (threadId) {
     loadThread()
   }
 }, { immediate: true })

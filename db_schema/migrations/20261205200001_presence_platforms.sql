@@ -3,6 +3,8 @@
 --   presence_devices.platform  desktop | web | mobile, as the client reports it
 --   presence_devices.idle      that device's user has been away from it
 --   presence_devices.status    the status that device sent in its last heartbeat; NULL: none
+--   presence_device_statuses   the status a three-argument client's device sent last, kept
+--                              after its presence_devices row goes
 --   user_presence.status       the status the user chose, one for the account: 1 online, 2 away,
 --                              3 busy, 4 invisible
 --
@@ -15,18 +17,25 @@
 -- The chosen status changes through presence_set_status. presence_heartbeat answers it, and
 -- takes a choice only from a client that sends the status it holds on every beat (p_status): a
 -- status that differs from the one the same device sent before. A repeated status chooses
--- nothing, nor does a five-argument client's first beat.
+-- nothing, nor does a device's first beat. An account's first beat starts it with the status it
+-- carries.
 --
 -- presence_heartbeat keeps its three-argument call: p_is_mobile without p_platform is mobile or
--- web. Such a client (1.9.9) shows the status it sends and reads none back: a status from a
--- device that holds none, its first beat or a row from before this migration, is a choice. It
--- sends no p_idle and reports an idle device as status 2: after online, or on the device's
--- first beat, 2 marks the device idle and chooses nothing.
+-- web. Such a client (1.9.9) shows the status it sends and reads none back, and resumes with that
+-- status after its device row goes (150 s silent, presence_offline): the status it sent before is
+-- read from presence_device_statuses, so a resumed beat with it chooses nothing and a changed one
+-- is a choice. A device with no status kept (a new tab, a row from before this migration) chooses
+-- nothing on its first beat. It sends no p_idle and reports an idle device as status 2: after
+-- online, or on the device's first beat, 2 marks the device idle and chooses nothing. Cost on its
+-- beat: one primary-key read of presence_device_statuses; a write on a device's first status and
+-- on each change. Measured with pgbench, 3,000 beats a run (supabase/postgres 15.8.1.060): 1.7 to
+-- 1.9 ms a beat with the read, 1.8 to 2.0 ms without it.
 --
 -- Two transactions, profiles first. Each waits for one table's ACCESS EXCLUSIVE lock holding
 -- none on the other: presence_heartbeat locks profiles before presence_devices and
 -- presence_sweep presence_devices before profiles, so both ALTERs in one transaction deadlock
--- with one of them in either order.
+-- with one of them in either order. presence_device_statuses references profiles alone and is
+-- created in the first.
 
 BEGIN;
 
@@ -55,6 +64,26 @@ CREATE TRIGGER presence_show_mobile_changed
     FOR EACH ROW
     WHEN (OLD.presence_show_mobile IS DISTINCT FROM NEW.presence_show_mobile)
     EXECUTE FUNCTION public.presence_show_mobile_changed();
+
+-- At most 20 devices per profile, as presence_devices: the least recently changed gives way.
+CREATE TABLE IF NOT EXISTS public.presence_device_statuses (
+    profile_id uuid NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
+    device_id  text NOT NULL,
+    status     smallint NOT NULL,
+    changed_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (profile_id, device_id),
+    CONSTRAINT presence_device_statuses_status_check CHECK (status BETWEEN 1 AND 4),
+    CONSTRAINT presence_device_statuses_device_id_length CHECK (char_length(device_id) BETWEEN 1 AND 64)
+);
+COMMENT ON TABLE public.presence_device_statuses IS
+'The status each three-argument (1.9.9) client device sent last; outlives its presence_devices row.';
+
+ALTER TABLE public.presence_device_statuses ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.presence_device_statuses FROM PUBLIC, anon, authenticated;
+GRANT ALL ON public.presence_device_statuses TO service_role;
+DROP POLICY IF EXISTS presence_device_statuses_service_role ON public.presence_device_statuses;
+CREATE POLICY presence_device_statuses_service_role ON public.presence_device_statuses
+    TO service_role USING (true) WITH CHECK (true);
 
 COMMIT;
 
@@ -252,6 +281,7 @@ DECLARE
     v_platform text := COALESCE(p_platform, CASE WHEN p_is_mobile THEN 'mobile' ELSE 'web' END);
     v_idle     boolean := COALESCE(p_idle, false);
     v_prev     smallint;
+    v_kept     smallint;
     v_sent     smallint := p_status;
     v_chosen   smallint;
 BEGIN
@@ -267,6 +297,12 @@ BEGIN
     SELECT d.status INTO v_prev
       FROM public.presence_devices d
      WHERE d.profile_id = v_me AND d.device_id = p_device_id;
+    IF p_platform IS NULL THEN
+        SELECT s.status INTO v_kept
+          FROM public.presence_device_statuses s
+         WHERE s.profile_id = v_me AND s.device_id = p_device_id;
+        v_prev := COALESCE(v_kept, v_prev);
+    END IF;
 
     -- A three-argument client's idle device: away after online, or on its first beat.
     IF p_platform IS NULL AND p_status = 2 AND COALESCE(v_prev, 1) = 1 THEN
@@ -289,12 +325,28 @@ BEGIN
     DO UPDATE SET is_mobile = EXCLUDED.is_mobile, platform = EXCLUDED.platform,
                   idle = EXCLUDED.idle, status = EXCLUDED.status, last_seen_at = EXCLUDED.last_seen_at;
 
-    IF v_sent <> v_prev OR (p_platform IS NULL AND v_prev IS NULL AND v_sent IS NOT NULL) THEN
+    IF v_sent <> v_prev THEN
         PERFORM public.presence_choose(v_me, v_sent);
     ELSE
         INSERT INTO public.user_presence (profile_id, status)
         VALUES (v_me, COALESCE(v_sent, 1))
         ON CONFLICT (profile_id) DO NOTHING;
+    END IF;
+
+    IF p_platform IS NULL AND v_sent IS NOT NULL AND v_sent IS DISTINCT FROM v_kept THEN
+        INSERT INTO public.presence_device_statuses (profile_id, device_id, status, changed_at)
+        VALUES (v_me, p_device_id, v_sent, now())
+        ON CONFLICT (profile_id, device_id)
+        DO UPDATE SET status = EXCLUDED.status, changed_at = EXCLUDED.changed_at;
+        IF v_kept IS NULL THEN
+            DELETE FROM public.presence_device_statuses
+             WHERE profile_id = v_me
+               AND device_id <> p_device_id
+               AND device_id IN (SELECT s.device_id FROM public.presence_device_statuses s
+                                  WHERE s.profile_id = v_me AND s.device_id <> p_device_id
+                                  ORDER BY s.changed_at DESC
+                                  OFFSET 19);
+        END IF;
     END IF;
 
     PERFORM public.presence_publish(v_me);

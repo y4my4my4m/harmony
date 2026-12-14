@@ -4,11 +4,17 @@
  * A url part linking to /d/<token> or /drive/file/<id> on this instance (APP_URL or
  * INSTANCE_DOMAIN) names a Drive file; src/services/drive/driveLinks.ts reads the same two
  * forms. public.federation_drive_link_files (20261213100001) answers the files the message's
- * room reads: public ones, and in a channel those a live share admits the room through, when the
- * message's author holds ATTACH_FILES there. Each becomes a file part with the object's path,
- * which federateContentParts and fileAttachmentsToAp turn into the audience's capability URL;
- * federation_media_access admits the audience while the share stands. A file a server share
- * alone admits is not attached for the public audience, which federation_media_access refuses.
+ * room reads: public ones linked by token, and in a channel those a live share admits the room
+ * through. A Drive link is a link, as on this instance: its author needs no ATTACH_FILES. Each
+ * becomes a file part with the object's path, which federateContentParts and fileAttachmentsToAp
+ * turn into the audience's capability URL; federation_media_access admits the audience while
+ * the share stands. A file a server share alone admits is not attached for the public audience,
+ * which federation_media_access refuses.
+ *
+ * A server hosted elsewhere takes the files only when its Group says it counts them as links
+ * (HARMONY_DRIVE_LINKS, servers.federation_metadata.drive_links): a host before 1.9.10 counts
+ * the file as an upload and refuses the message of an author without ATTACH_FILES there. To
+ * any other host the link leaves as a link (hostTakesDriveFiles).
  *
  * The part carries `driveUrl`: the link on this instance, https://<INSTANCE_DOMAIN>/d/<token> or
  * /drive/file/<id>, which a receiver shows once the file stops loading. A file linked under
@@ -24,6 +30,16 @@ import { logger } from '../utils/logger.js';
 import { PUBLIC_AUDIENCE } from '../utils/privateMedia.js';
 
 type DriveLinkRef = { kind: 'file'; id: string } | { kind: 'token'; token: string };
+
+/** Group property: the server's host counts a Drive link's file part as a link, not an upload (1.9.10). */
+export const HARMONY_DRIVE_LINKS = 'harmony:driveLinks';
+
+/** Messages to server `server` carry the files of their Drive links. */
+export function hostTakesDriveFiles(server: { is_local_server?: boolean | null; federation_metadata?: unknown }): boolean {
+  if (server.is_local_server !== false) return true;
+  const meta = server.federation_metadata as { drive_links?: unknown } | null | undefined;
+  return meta?.drive_links === true;
+}
 
 /** A linked file the room reads: the url as written, and the file part that stands for it. */
 export interface DriveLinkFile {
@@ -104,9 +120,9 @@ function linksIn(content: unknown): Array<{ url: string; ref: DriveLinkRef }> {
 
 /**
  * Sets `drive_link_files` on rows whose content links to Drive files of this instance: one
- * federation_drive_link_files read per such row, for the row's author (none for a bot or a
- * webhook). A failed read leaves the row without files: the message federates as it did before
- * 1.9.10, its links as text. Every spelling of a link to one file names the same part.
+ * federation_drive_link_files read per such row. A failed read leaves the row without files: the
+ * message federates as it did before 1.9.10, its links as text. Every spelling of a link to one
+ * file names the same part.
  */
 export async function withDriveLinkFiles(supabase: any, rows: any[]): Promise<void> {
   for (const row of rows) {
@@ -119,7 +135,6 @@ export async function withDriveLinkFiles(supabase: any, rows: any[]): Promise<vo
       p_conversation_id: row.channel_id ? null : row.conversation_id ?? null,
       p_tokens: tokens,
       p_file_ids: fileIds,
-      p_author: row.user_id ?? null,
     });
     if (error) {
       logger.warn(`Drive links of message ${row.id} not read: ${error.message}`);

@@ -8836,7 +8836,9 @@
       "backToChannel": "채널로 돌아가기",
       "channelFallback": "채널",
       "renameMessage": "이 스레드의 이름을 변경합니다.",
-      "deleteConfirm": "\"{name}\"을(를) 삭제하시겠습니까? 이 작업은 취소할 수 없습니다."
+      "deleteConfirm": "\"{name}\"을(를) 삭제하시겠습니까? 이 작업은 취소할 수 없습니다.",
+      "deleteRefused": "이 스레드는 관리자만 삭제할 수 있습니다. 잠겨 있거나 다른 사람이 답글을 남겼습니다.",
+      "deleteFailed": "스레드를 삭제하지 못했습니다"
     },
     "header": {
       "pinnedCount": "고정된 메시지 {count}개",

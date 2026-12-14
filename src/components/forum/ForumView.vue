@@ -204,10 +204,12 @@ import { threadService } from '@/services/ThreadService'
 import { userEventChannel } from '@/services/UserEventChannel'
 import {
   freshPostFields,
+  goneFromFirstPage,
   isPostUnread,
   livePostState,
   mergeFirstPage,
   pageCursor,
+  sameFields,
   splitPosts,
   type LivePostState,
 } from '@/utils/forumPosts'
@@ -292,11 +294,15 @@ const settingsFailed = ref(false)
 const sentinel = ref<HTMLElement | null>(null)
 const guidelinesOpen = ref(false)
 
+// The live copy last drawn of each loaded row. A copy with the same fields as the last one is the
+// last one: its card is not drawn again when another post changes.
+const drawn = new WeakMap<ForumPost, ForumPost>()
+
 // Fields a thread:update broadcast changes; the list draws the store's copy over its own.
 const live = (post: ForumPost): ForumPost => {
   const row = threadsStore.byId[post.id]
   if (!row) return post
-  return {
+  const copy = {
     ...post,
     name: row.name ?? post.name,
     archived: row.archived ?? post.archived,
@@ -307,6 +313,10 @@ const live = (post: ForumPost): ForumPost => {
     message_count: row.message_count ?? post.message_count,
     last_message_at: row.last_message_at ?? post.last_message_at,
   }
+  const last = drawn.get(post)
+  if (last && sameFields(last, copy)) return last
+  drawn.set(post, copy)
+  return copy
 }
 
 // Both lists come from every loaded row in its live state: a post a person closes or reopens,
@@ -352,6 +362,13 @@ let listed = ''
 // The settings read of the forum on screen. A list read draws once both have answered: without
 // the viewer's pick, the page's own sort, else the forum's default, is the sort it is drawn in.
 let settingsRead: Promise<boolean> = Promise.resolve(true)
+// List reads in flight under the options of a load, those a later read made stale included: the
+// server runs each to its end. A search typed meanwhile waits for none to run (searchQueued), and
+// the text typed by then is read once.
+let readsInFlight = 0
+let searchQueued = false
+// Sort the loaded open rows were read in (sort_at): the forum's default when the viewer picked none.
+let rowsSort: ForumSort | null = null
 
 // Live fields of this forum's held thread entries, when a list read starts.
 const heldNow = () => {
@@ -368,12 +385,14 @@ const load = async () => {
   const since = heldNow()
   loading.value = true
   loadError.value = false
+  readsInFlight += 1
   try {
     const [page] = await Promise.all([forumService.listPosts(props.channelId, listOptions(false)), settingsRead])
     if (current !== seq || key !== listKey()) return
     if (!picked.value) sort.value = page.sort ?? settings.value.default_sort
     posts.value = page.posts
     hasMore.value = page.hasMore
+    rowsSort = page.sort ?? null
     prime(page.posts, since)
   } catch (error) {
     if (current !== seq) return
@@ -381,8 +400,16 @@ const load = async () => {
     loadError.value = true
   } finally {
     if (current === seq) loading.value = false
+    readDone()
   }
   if (showClosed.value) void loadClosed(false)
+}
+
+const readDone = () => {
+  readsInFlight -= 1
+  if (!searchQueued || readsInFlight > 0) return
+  searchQueued = false
+  if (listKey() !== listed) void load()
 }
 
 const loadMore = async () => {
@@ -408,6 +435,7 @@ const loadClosed = async (more: boolean) => {
   closedLoading.value = true
   const current = seq
   const since = heldNow()
+  readsInFlight += 1
   try {
     const after = more ? pageCursor(closedPosts.value) : null
     const page = await forumService.listPosts(props.channelId, { ...listOptions(true), after })
@@ -419,6 +447,7 @@ const loadClosed = async (more: boolean) => {
     debug.error('Failed to list closed forum posts:', error)
   } finally {
     closedLoading.value = false
+    readDone()
   }
 }
 
@@ -460,31 +489,79 @@ const prime = (list: ForumPost[], since: Map<string, LivePostState>) => {
 }
 
 // A post opened or bumped elsewhere: the first page is read again and merged into the loaded rows,
-// which keeps the later pages and the scroll position.
-const refreshHead = async () => {
+// which keeps the later pages and the scroll position. With `closed`, the shown closed list's first
+// page too. With `prune`, loaded rows the first pages leave out within their range go (deleted, or
+// out of the list's filters, while no event reached this client). Options changed since the last
+// list read leave it to the read they start.
+const refreshHead = async (closed = false, prune = false) => {
   if (loading.value) {
-    scheduleReload()
+    scheduleReload(closed, prune)
     return
   }
   const current = seq
+  const key = listKey()
+  if (key !== listed) return
   const since = heldNow()
+  const heldOpen = [...posts.value]
+  const heldClosed = [...closedPosts.value]
   try {
-    const page = await forumService.listPosts(props.channelId, listOptions(false))
-    if (current !== seq) return
-    posts.value = mergeFirstPage(posts.value, page.posts)
+    const [page, closedPage] = await Promise.all([
+      forumService.listPosts(props.channelId, listOptions(false)),
+      closed && showClosed.value ? forumService.listPosts(props.channelId, listOptions(true)) : null,
+    ])
+    if (current !== seq || key !== listKey()) return
+    // Read in another sort (the forum's default changed, none picked): its sort_at orders nothing
+    // loaded, and the pages start the lists.
+    const resorted = prune && !!page.sort && !!rowsSort && page.sort !== rowsSort
+    if (resorted) {
+      if (!picked.value) sort.value = page.sort!
+      posts.value = page.posts
+      hasMore.value = page.hasMore
+      rowsSort = page.sort
+    } else {
+      const gone = prune ? goneFromFirstPage(heldOpen, page.posts, page.hasMore) : null
+      posts.value = mergeFirstPage(gone ? posts.value.filter((p) => !gone.has(p.id)) : posts.value, page.posts)
+    }
     prime(page.posts, since)
+    if (closedPage && showClosed.value) {
+      if (resorted) {
+        closedPosts.value = closedPage.posts
+        closedHasMore.value = closedPage.hasMore
+      } else {
+        const gone = prune ? goneFromFirstPage(heldClosed, closedPage.posts, closedPage.hasMore) : null
+        closedPosts.value = mergeFirstPage(gone ? closedPosts.value.filter((p) => !gone.has(p.id)) : closedPosts.value, closedPage.posts)
+      }
+      prime(closedPage.posts, since)
+    }
   } catch (error) {
     debug.error('Failed to refresh forum posts:', error)
   }
 }
 
 let reloadTimer: ReturnType<typeof setTimeout> | null = null
-const scheduleReload = () => {
+let reloadClosed = false
+let reloadPrune = false
+const scheduleReload = (closed = false, prune = false) => {
   if (reloadTimer) clearTimeout(reloadTimer)
+  reloadClosed ||= closed
+  reloadPrune ||= prune
   reloadTimer = setTimeout(() => {
     reloadTimer = null
-    void refreshHead()
+    const withClosed = reloadClosed
+    const withPrune = reloadPrune
+    reloadClosed = false
+    reloadPrune = false
+    void refreshHead(withClosed, withPrune)
   }, 400)
+}
+
+// forum:update and thread:* events sent while the server's server-structure topic was down reached
+// no client: the forum's settings and tags and the lists' first pages are read again.
+const onStructureResumed = (event: Event) => {
+  const resumed = (event as CustomEvent<{ serverId?: string } | null>).detail?.serverId
+  if (!resumed || resumed !== serverId.value) return
+  void readSettings(true)
+  void refreshHead(true, true)
 }
 
 const toggleFilter = (id: string) => {
@@ -559,7 +636,9 @@ watch(query, () => {
   if (queryTimer) clearTimeout(queryTimer)
   queryTimer = setTimeout(() => {
     queryTimer = null
-    if (listKey() !== listed) void load()
+    if (listKey() === listed) return
+    if (readsInFlight > 0) searchQueued = true
+    else void load()
   }, 250)
 })
 watch([picked, () => filterTags.value.join(',')], () => {
@@ -583,6 +662,7 @@ watch(() => props.channelId, () => {
   openPostId.value = null
   composing.value = false
   query.value = ''
+  searchQueued = false
   filterTags.value = []
   posts.value = []
   hasMore.value = false
@@ -633,6 +713,7 @@ watch(tags, (list) => {
 let observer: IntersectionObserver | null = null
 onMounted(() => {
   document.addEventListener('visibilitychange', onVisibility)
+  window.addEventListener('server-structure:resumed', onStructureResumed)
   // A post read in another session of this account.
   stopThreadRead = userEventChannel.on('thread:read', (payload) => forumStore.applyRead(payload))
   if (typeof IntersectionObserver === 'undefined' || !sentinel.value) return
@@ -644,6 +725,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   document.removeEventListener('visibilitychange', onVisibility)
+  window.removeEventListener('server-structure:resumed', onStructureResumed)
   stopThreadRead?.()
   observer?.disconnect()
   if (reloadTimer) clearTimeout(reloadTimer)

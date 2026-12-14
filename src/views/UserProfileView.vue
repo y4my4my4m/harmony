@@ -856,13 +856,26 @@ const formatJoinDate = (dateString: string): string => {
   return new Intl.DateTimeFormat(locale.value, { month: 'long', year: 'numeric' }).format(new Date(dateString));
 };
 
+// Each load supersedes the one before it: a superseded load writes nothing, so a slow lookup
+// never replaces the profile shown.
+let profileLoadSeq = 0;
+
 const loadUserProfile = async (handle: string, forceRefresh: boolean = false) => {
+  const seq = ++profileLoadSeq;
+  const current = () => seq === profileLoadSeq;
   debug.log(`Loading profile for handle: ${handle}${forceRefresh ? ' (force refresh)' : ''}`);
   isLoading.value = true;
   error.value = null;
   user.value = null;
   followRequested.value = false;
   mediaCount.value = null;
+  remoteOutboxUrl.value = null;
+  oldestRemotePostId.value = null;
+  hasMorePostsRef.value = false;
+  userPosts.value = [];
+  pinnedPosts.value = [];
+  followingUsers.value = [];
+  followerUsers.value = [];
   
   try {
     if (handle.startsWith('@')) {
@@ -871,12 +884,14 @@ const loadUserProfile = async (handle: string, forceRefresh: boolean = false) =>
     
     debug.log(`Processing handle: ${handle}`);
     
+    let found: FederatedUser | null = null;
     if (handle.includes('@')) {
       debug.log(`Resolving federated user...${forceRefresh ? ' (force refresh)' : ''}`);
-      user.value = await activityPubService.getUserByHandle(handle, forceRefresh);
+      found = await activityPubService.getUserByHandle(handle, forceRefresh);
+      if (!current()) return;
       
-      if (user.value && !user.value.is_local && (user.value as any).outbox_url) {
-        remoteOutboxUrl.value = (user.value as any).outbox_url;
+      if (found && !found.is_local && (found as any).outbox_url) {
+        remoteOutboxUrl.value = (found as any).outbox_url;
         debug.log(`Saved outbox URL for remote pagination: ${remoteOutboxUrl.value}`);
       }
     } else {
@@ -885,7 +900,7 @@ const loadUserProfile = async (handle: string, forceRefresh: boolean = false) =>
       // Local users resolve through the ActivityPub service first.
       try {
         debug.log(`Fetching user by handle: @${handle}`);
-        user.value = await activityPubService.getUserByHandle(`@${handle}`);
+        found = await activityPubService.getUserByHandle(`@${handle}`);
       } catch (localError) {
         debug.log('ActivityPub lookup failed, trying profile service...');
         
@@ -903,7 +918,7 @@ const loadUserProfile = async (handle: string, forceRefresh: boolean = false) =>
             // Placeholder; the posts load sets the real count.
             const posts_count = 0;
 
-            user.value = {
+            found = {
               id: currentUser.id,
               username: profile.username || currentUsername,
               domain: runtimeConfig.domain as string,
@@ -920,16 +935,16 @@ const loadUserProfile = async (handle: string, forceRefresh: boolean = false) =>
             };
             
             debug.log(`Created user object with ActivityPub counts:`, {
-              followers_count: user.value.followers_count,
-              following_count: user.value.following_count,
-              posts_count: user.value.posts_count
+              followers_count: found.followers_count,
+              following_count: found.following_count,
+              posts_count: found.posts_count
             });
           }
         } else {
           // Unresolved handle: synthesize a placeholder local profile.
           debug.log('Searching for user in system...');
           
-          user.value = {
+          found = {
             id: handle,
             username: handle,
             domain: runtimeConfig.domain as string,
@@ -946,7 +961,9 @@ const loadUserProfile = async (handle: string, forceRefresh: boolean = false) =>
           };
         }
       }
+      if (!current()) return;
     }
+    user.value = found;
     
     if (user.value) {
       debug.log('User profile loaded:', user.value.display_name);
@@ -969,10 +986,11 @@ const loadUserProfile = async (handle: string, forceRefresh: boolean = false) =>
       error.value = t('activitypub.userNotFound');
     }
   } catch (err) {
+    if (!current()) return;
     debug.error('Failed to load user profile:', err);
     error.value = t('activitypub.profileA11y.loadFailed');
   } finally {
-    isLoading.value = false;
+    if (current()) isLoading.value = false;
   }
 };
 
@@ -1004,15 +1022,18 @@ const syncRemoteProfile = async (handle: string) => {
 };
 
 const loadUserPosts = async (retryCount = 0) => {
-  if (!user.value) return;
+  const target = user.value;
+  if (!target) return;
+  const isTarget = () => user.value?.id === target.id;
   
   isLoadingPosts.value = true;
   emptyOutboxImports = 0;
   try {
-    debug.log(`Loading posts for user: ${user.value.username} (ID: ${user.value.id})${retryCount > 0 ? ` (retry ${retryCount})` : ''}`);
+    debug.log(`Loading posts for user: ${target.username} (ID: ${target.id})${retryCount > 0 ? ` (retry ${retryCount})` : ''}`);
     
     // Same path for local and remote users.
-    const posts = (await activityPubService.getUserPosts(user.value.id, { limit: POSTS_PAGE_SIZE })) as TimelinePost[] || [];
+    const posts = (await activityPubService.getUserPosts(target.id, { limit: POSTS_PAGE_SIZE })) as TimelinePost[] || [];
+    if (!user.value || !isTarget()) return;
     olderMayBeStored.value = posts.length >= POSTS_PAGE_SIZE;
 
     // Retries poll while the backend backfills a freshly-imported remote
@@ -1044,7 +1065,7 @@ const loadUserPosts = async (retryCount = 0) => {
     if (!user.value.is_local && userPosts.value.length === 0 && retryCount < 3) {
       debug.log(`No posts yet for remote user, will retry in 2s (attempt ${retryCount + 1}/3)`);
       setTimeout(() => {
-        loadUserPosts(retryCount + 1);
+        if (isTarget()) loadUserPosts(retryCount + 1);
       }, 2000);
       return; // retry pending; leave isLoadingPosts set
     }
@@ -1069,13 +1090,14 @@ const loadUserPosts = async (retryCount = 0) => {
       debug.log('Raw posts data:', userPosts.value.slice(0, 2));
     }
   } catch (error) {
+    if (!isTarget()) return;
     debug.error('Failed to load user posts:', error);
     userPosts.value = [];
     hasMorePostsRef.value = false;
     olderMayBeStored.value = false;
   } finally {
     // Loading indicator stays on while retries are pending.
-    if (retryCount >= 3 || userPosts.value.length > 0 || user.value?.is_local) {
+    if (isTarget() && (retryCount >= 3 || userPosts.value.length > 0 || user.value?.is_local)) {
       isLoadingPosts.value = false;
     }
   }
@@ -1093,13 +1115,15 @@ const loadMediaCount = async () => {
 };
 
 const loadFollowing = async () => {
-  if (!user.value) return;
+  const target = user.value;
+  if (!target) return;
   
   try {
-    debug.log(`Loading following for user: ${user.value.username} (ID: ${user.value.id})`);
+    debug.log(`Loading following for user: ${target.username} (ID: ${target.id})`);
     
     // Same path for local and remote users.
-    const following = await activityPubService.getFollowing(user.value.id, { limit: 50 });
+    const following = await activityPubService.getFollowing(target.id, { limit: 50 });
+    if (user.value?.id !== target.id) return;
     followingUsers.value = following || [];
     
     debug.log(`Loaded ${followingUsers.value.length} following for ${user.value?.username || 'unknown'}`);
@@ -1107,19 +1131,22 @@ const loadFollowing = async () => {
     // following_count comes from the DB. This list is capped at the page size
     // of 50, so its length is not the count.
   } catch (error) {
+    if (user.value?.id !== target.id) return;
     debug.error('Failed to load following:', error);
     followingUsers.value = [];
   }
 };
 
 const loadFollowers = async () => {
-  if (!user.value) return;
+  const target = user.value;
+  if (!target) return;
   
   try {
-    debug.log(`Loading followers for user: ${user.value.username} (ID: ${user.value.id})`);
+    debug.log(`Loading followers for user: ${target.username} (ID: ${target.id})`);
     
     // Same path for local and remote users.
-    const followers = await activityPubService.getFollowers(user.value.id, { limit: 50 });
+    const followers = await activityPubService.getFollowers(target.id, { limit: 50 });
+    if (user.value?.id !== target.id) return;
     followerUsers.value = followers || [];
     
     debug.log(`Loaded ${followerUsers.value.length} followers for ${user.value?.username || 'unknown'}`);
@@ -1128,18 +1155,22 @@ const loadFollowers = async () => {
     // Count comes from profiles.followers_count; it is not overwritten here.
     isLoading.value = false;
   } catch (error) {
+    if (user.value?.id !== target.id) return;
     debug.error('Failed to load followers:', error);
     followerUsers.value = [];
   }
 };
 
 const loadPinnedPosts = async () => {
-  if (!user.value) return;
+  const target = user.value;
+  if (!target) return;
   try {
-    const posts = await services.posts.getPinnedPosts(user.value.id);
+    const posts = await services.posts.getPinnedPosts(target.id);
+    if (user.value?.id !== target.id) return;
     pinnedPosts.value = posts as TimelinePost[] || [];
-    debug.log(`Loaded ${pinnedPosts.value.length} pinned posts for ${user.value.username}`);
+    debug.log(`Loaded ${pinnedPosts.value.length} pinned posts for ${target.username}`);
   } catch (err) {
+    if (user.value?.id !== target.id) return;
     debug.error('Failed to load pinned posts:', err);
     pinnedPosts.value = [];
   }
@@ -1148,12 +1179,14 @@ const loadPinnedPosts = async () => {
 /** Stored posts older than the last one listed, keyset (created_at, id). */
 const readOlderPosts = async (): Promise<TimelinePost[]> => {
   const oldest = userPosts.value[userPosts.value.length - 1];
-  if (!user.value || !oldest) return [];
-  const posts = ((await activityPubService.getUserPosts(user.value.id, {
+  const target = user.value;
+  if (!target || !oldest) return [];
+  const posts = ((await activityPubService.getUserPosts(target.id, {
     limit: POSTS_PAGE_SIZE,
     before: oldest.created_at,
     beforeId: oldest.id,
   })) as TimelinePost[]) || [];
+  if (user.value?.id !== target.id) return [];
   olderMayBeStored.value = posts.length >= POSTS_PAGE_SIZE;
   return posts;
 };
@@ -1172,11 +1205,13 @@ const appendPosts = (posts: TimelinePost[]): number => {
 };
 
 const loadMorePosts = async () => {
-  if (!user.value || isLoadingPosts.value || isLoadingMoreRemote.value || !hasMorePostsRef.value) return;
+  const target = user.value;
+  if (!target || isLoadingPosts.value || isLoadingMoreRemote.value || !hasMorePostsRef.value) return;
+  const isTarget = () => user.value?.id === target.id;
   
   isLoadingPosts.value = true;
   try {
-    debug.log(`Loading more posts for user: ${user.value.username}`);
+    debug.log(`Loading more posts for user: ${target.username}`);
 
     if (userPosts.value.length === 0) {
       hasMorePostsRef.value = false;
@@ -1184,6 +1219,7 @@ const loadMorePosts = async () => {
     }
 
     const stored = await readOlderPosts();
+    if (!user.value || !isTarget()) return;
     if (stored.length > 0) {
       appendPosts(stored);
       // A remote account's outbox can hold more than this instance stores.
@@ -1205,10 +1241,13 @@ const loadMorePosts = async () => {
         maxId: oldestPost?.ap_id || oldestRemotePostId.value,
         limit: POSTS_PAGE_SIZE,
       });
+      if (!isTarget()) return;
       oldestRemotePostId.value = result.oldestId;
       debug.log(`Federation response: has_more=${result.hasMore}`);
 
-      const added = appendPosts(await readOlderPosts());
+      const older = await readOlderPosts();
+      if (!isTarget()) return;
+      const added = appendPosts(older);
       if (added > 0) {
         emptyOutboxImports = 0;
         hasMorePostsRef.value = true;

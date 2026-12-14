@@ -8836,7 +8836,9 @@
       "backToChannel": "チャンネルに戻る",
       "channelFallback": "チャンネル",
       "renameMessage": "このスレッドの名前を変更します。",
-      "deleteConfirm": "「{name}」を削除してもよろしいですか？この操作は元に戻せません。"
+      "deleteConfirm": "「{name}」を削除してもよろしいですか？この操作は元に戻せません。",
+      "deleteRefused": "このスレッドを削除できるのはモデレーターだけです。ロックされているか、ほかの人が返信しています。",
+      "deleteFailed": "スレッドを削除できませんでした"
     },
     "header": {
       "pinnedCount": "ピン留めされたメッセージ {count} 件",

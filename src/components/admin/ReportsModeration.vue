@@ -491,7 +491,11 @@ const loadRole = async () => {
   }
 }
 
+// Each read supersedes the one before it: a filter switch never lists the previous filter's page.
+let reportsSeq = 0
+
 const loadReports = async (append = false) => {
+  const seq = ++reportsSeq
   const statusParam = activeReportFilter.value === 'all' ? null : activeReportFilter.value
   const result = await reportService.getReports({
     status: statusParam,
@@ -499,6 +503,7 @@ const loadReports = async (append = false) => {
     offset: append ? reports.value.length : 0,
     serverId: props.serverId ?? null,
   })
+  if (seq !== reportsSeq) return
   reports.value = append ? [...reports.value, ...result.reports] : result.reports
   total.value = result.total
   const ids = result.reports

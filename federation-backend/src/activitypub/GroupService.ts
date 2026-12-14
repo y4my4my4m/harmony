@@ -40,7 +40,7 @@ import { categoryFlagProperties, channelFlagProperties } from './channelFlags.js
 import { forumProperties } from './forumFederation.js';
 import { groupDiscoverability, instanceFederationOpen } from './serverDirectory.js';
 import { channelMessageActivity, messageObjectId, withParentObjectIds } from './channelMessageActivity.js';
-import { withDriveLinkFiles } from './driveLinkFiles.js';
+import { HARMONY_DRIVE_LINKS, withDriveLinkFiles } from './driveLinkFiles.js';
 import { withCardActors } from '../utils/cardUsers.js';
 import { withMessagePolls } from './messagePolls.js';
 import { groupAuthorOf } from './groupAuthor.js';
@@ -155,6 +155,9 @@ function serverToGroup(
     // Polls in its channels federate (1.9.3, activitypub/messagePolls.ts): a copy's members vote
     // through this Group. Older hosts keep a poll on the instance it was posted on.
     'harmony:polls': true,
+    // A Drive link's file part is a link, not an upload (1.9.10, driveLinkFiles.ts): a copy's
+    // members send their Drive links' files.
+    [HARMONY_DRIVE_LINKS]: true,
     'harmony:suspended': server.suspended_at
       ? { at: server.suspended_at, reason: server.suspended_reason ?? null }
       : null,

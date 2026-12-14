@@ -74,7 +74,10 @@ const AUTOMOD_BLOCKED_BODY = {
   code: 'AUTOMOD_BLOCKED',
 } as const
 
-// Rejections raised by the messages trigger (20261005100001_server_automod.sql).
+const TITLE_BLOCKED = Symbol('title blocked')
+
+// Refusals AutoMod raises (20261005100001_server_automod.sql) on a message, a thread's title or a
+// rename.
 function moderationErrorResponse(error: { message?: string; details?: string; hint?: string }):
   { status: number; body: { error: string; code: string } } | null {
   const text = [error.message, error.details].filter(Boolean).join(' ')
@@ -763,7 +766,8 @@ export class BotRestAPI {
    * message_id, applied_tags names up to 5 of the forum's tags (unmoderated, unless paired), and
    * its first message is `message` ({ content, embeds?, metadata? }, as Discord's forum thread
    * create) or the bot's next one sent with thread_id. A refused `message` answers as Create
-   * message refuses it and leaves no post; the answer to a stored one adds `message`.
+   * message refuses it and leaves no post; the answer to a stored one adds `message`. A title the
+   * server's AutoMod blocks answers 403 AUTOMOD_BLOCKED, as a blocked message does.
    */
   private async createThread(req: BotRequest, res: Response) {
     try {
@@ -818,12 +822,16 @@ export class BotRestAPI {
         p_auto_archive_duration: auto_archive_duration ?? null,
       })
       if (error) {
+        const blocked = moderationErrorResponse(error)
+        if (blocked) return res.status(blocked.status).json(blocked.body)
         const status = error.code === 'P0002' ? 404 : error.code === '42501' ? 403 : error.code === '22023' ? 400 : 500
         if (FORUM_TAG_REFUSED.test(error.message ?? '')) {
           return res.status(status).json({ error: error.hint || error.message, code: error.message })
         }
         return res.status(status).json({ error: error.message })
       }
+      // bot_create_thread answers no thread for a title AutoMod blocks.
+      if (typeof threadId !== 'string') return res.status(403).json({ ...AUTOMOD_BLOCKED_BODY })
       let first: any = null
       if (message !== undefined) {
         const { content, embeds, metadata } = message
@@ -941,7 +949,8 @@ export class BotRestAPI {
    * Body: any of { name, archived, locked, pinned, applied_tags }; pinned and applied_tags in a
    * forum only. With name, discord_user names the Discord member who started the thread:
    * bot_update_thread keeps the title Thread where that member's words are hidden. Only the
-   * Discord bridge that paired the thread. Answers the thread object.
+   * Discord bridge that paired the thread. Answers the thread object; a name the server's AutoMod
+   * blocks, 403 AUTOMOD_BLOCKED.
    */
   private async updateThread(req: BotRequest, res: Response) {
     try {
@@ -962,11 +971,13 @@ export class BotRestAPI {
       if (!(await this.bridgePairsChannel(botId, thread.channel_id))) {
         return res.status(403).json({ error: 'The channel is not bridged by this bot' })
       }
-      const { error } = await supabase.rpc('bot_update_thread', { p_bot_id: botId, p_thread_id: thread.id, p_patch: patch })
+      const { data: updatedId, error } = await supabase.rpc('bot_update_thread', { p_bot_id: botId, p_thread_id: thread.id, p_patch: patch })
       if (error) {
-        const refused = rpcRefusal(error)
+        const refused = moderationErrorResponse(error) ?? rpcRefusal(error)
         return res.status(refused.status).json(refused.body)
       }
+      // bot_update_thread answers no thread for a name AutoMod blocks.
+      if (typeof updatedId !== 'string') return res.status(403).json({ ...AUTOMOD_BLOCKED_BODY })
       const updated = await this.loadThread(thread.id)
       if (!updated) return res.status(404).json({ error: 'Thread not found' })
       await this.logBotAction(botId, 'thread_updated', { channel_id: thread.channel_id, thread_id: thread.id, fields }, { channelId: thread.channel_id })
@@ -1168,21 +1179,55 @@ export class BotRestAPI {
 
   /**
    * The thread a bot's message names: a thread of the channel, or the forum post of the bot that
-   * was discarded without a message, opened again (bot_reopen_post_start). Null without either.
+   * was discarded without a message, opened again (bot_reopen_post_start). TITLE_BLOCKED when
+   * AutoMod refuses the discarded post's title on reopening. Null otherwise.
    */
-  private async threadForMessage(botId: string, channelId: string, threadId: unknown): Promise<ThreadRow | null> {
+  private async threadForMessage(botId: string, channelId: string, threadId: unknown): Promise<ThreadRow | typeof TITLE_BLOCKED | null> {
     if (typeof threadId !== 'string') return null
     let thread = await this.loadThread(threadId)
     if (!thread && UUID_PATTERN.test(threadId)) {
-      const reopened = await this.postStart('bot_reopen_post_start', { p_bot_id: botId, p_channel_id: channelId, p_thread_id: threadId })
+      const reopened = await this.reopenPostStart(botId, channelId, threadId)
+      if (reopened === TITLE_BLOCKED) return TITLE_BLOCKED
       if (typeof reopened === 'string') thread = await this.loadThread(reopened)
     }
     return thread?.channel_id === channelId ? thread : null
   }
 
+  /**
+   * bot_reopen_post_start's thread id. The function answers null without an error both when no
+   * discarded post is held and when AutoMod refuses the held post's title; the held row tells
+   * them apart (TITLE_BLOCKED). Null on a failed call. Never throws.
+   */
+  private async reopenPostStart(botId: string, channelId: string, threadId: string): Promise<string | typeof TITLE_BLOCKED | null> {
+    try {
+      const { data: reopened, error } = await supabase.rpc('bot_reopen_post_start', {
+        p_bot_id: botId, p_channel_id: channelId, p_thread_id: threadId,
+      })
+      if (error) {
+        console.error(`bot_reopen_post_start failed for thread ${threadId}:`, error.message)
+        return null
+      }
+      if (typeof reopened === 'string') return reopened
+      const { data: held, error: heldError } = await supabase
+        .from('bot_post_starts')
+        .select('discarded_at')
+        .eq('thread_id', threadId)
+        .eq('bot_id', botId)
+        .eq('channel_id', channelId)
+        .maybeSingle()
+      return !heldError && held?.discarded_at ? TITLE_BLOCKED : null
+    } catch (error: any) {
+      console.error(`bot_reopen_post_start failed for thread ${threadId}:`, error?.message ?? error)
+      return null
+    }
+  }
+
   /** The thread a bot's message goes to (threadForMessage), or why it goes to none. */
   private async messageThread(botId: string, channelId: string, threadId: unknown): Promise<ThreadRow | WriteResult> {
     const thread = await this.threadForMessage(botId, channelId, threadId)
+    if (thread === TITLE_BLOCKED) {
+      return { ok: false, status: 403, body: { ...AUTOMOD_BLOCKED_BODY }, failure: 'automod_blocked' }
+    }
     if (!thread) {
       return { ok: false, status: 400, body: { error: 'thread_id is not a thread of this channel' }, failure: 'failed' }
     }

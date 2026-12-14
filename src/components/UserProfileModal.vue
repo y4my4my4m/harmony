@@ -454,6 +454,7 @@ import { useActivityPubStore } from '../stores/useActivityPub'
 import { useServerChannelStore } from '../stores/useServerChannel'
 import { instanceStaffBadge, type InstanceStaffBadge } from '@/utils/instanceBadge'
 import { useUserData, DEFAULT_USER_COLOR } from '@/composables/useUserData'
+import { profileColor } from '@/utils/profileColor'
 import { contrastRatio } from '@/utils/colorUtils'
 import { useLayoutState } from '@/composables/useLayoutState'
 import { getBannerUrl, getRawBannerUrl } from '@/utils/bannerUtils'
@@ -556,7 +557,11 @@ const STAT_PLACEHOLDER = '–'
 
 // Server roles scoped to the current server context.
 const fetchedUserRoles = ref<ServerRole[]>([])
-const isLoadingRoles = ref(false)
+// Reads of the card's roles, instance and moderation rights: each open, close or newer read
+// supersedes the one before it, whose answer is dropped.
+let rolesReadSeq = 0
+let instanceReadSeq = 0
+let moderationReadSeq = 0
 
 // Moderation state
 const showKickBanModal = ref(false)
@@ -586,19 +591,19 @@ async function loadCardRow(userId: string): Promise<boolean> {
 }
 
 async function loadUserRoles(userId: string) {
-  if (!isInServerContext.value || isLoadingRoles.value) return
+  const seq = ++rolesReadSeq
+  if (!isInServerContext.value) return
   const serverId = serverChannelStore.currentServerId!
   
-  isLoadingRoles.value = true
   try {
     const roles = await roleService.getUserRoles(userId, serverId)
+    if (seq !== rolesReadSeq) return
     fetchedUserRoles.value = roles.filter(r => !r.is_default) // Exclude @everyone
     debug.log('Loaded user roles:', fetchedUserRoles.value.length)
   } catch (error) {
+    if (seq !== rolesReadSeq) return
     debug.error('Failed to load user roles:', error)
     fetchedUserRoles.value = []
-  } finally {
-    isLoadingRoles.value = false
   }
 }
 
@@ -609,7 +614,9 @@ async function loadUserRoles(userId: string) {
  * from http://localhost).
  */
 async function loadInstanceInfo(domain: string) {
-  if (!domain || isLoadingInstanceInfo.value) return
+  const seq = ++instanceReadSeq
+  isLoadingInstanceInfo.value = false
+  if (!domain) return
 
   // Current instance: nodeinfo is known locally.
   const currentHost = typeof window !== 'undefined' ? window.location.host : currentDomain
@@ -637,8 +644,10 @@ async function loadInstanceInfo(domain: string) {
       headers: { Accept: 'application/json' },
       signal: AbortSignal.timeout(15000),
     })
+    if (seq !== instanceReadSeq) return
     if (probeRes.ok) {
       const info = await probeRes.json()
+      if (seq !== instanceReadSeq) return
       instanceInfo.value = {
         status: 'active',
         software: info.software || t('activitypub.unknown')
@@ -648,10 +657,11 @@ async function loadInstanceInfo(domain: string) {
 
     instanceInfo.value = { status: 'unknown', software: undefined }
   } catch (error) {
+    if (seq !== instanceReadSeq) return
     debug.error('Failed to load instance info:', JSON.stringify(error))
     instanceInfo.value = { status: 'unknown', software: undefined }
   } finally {
-    isLoadingInstanceInfo.value = false
+    if (seq === instanceReadSeq) isLoadingInstanceInfo.value = false
   }
 }
 
@@ -918,10 +928,8 @@ const avatarUrl = computed(() => {
 
 const userColor = computed(() => {
   if (!props.user) return DEFAULT_USER_COLOR
-  if (isBridged.value) {
-    return props.user.color || DEFAULT_USER_COLOR
-  }
-  return getUserColor(props.user.id).value || '#ffffff'
+  const colour = isBridged.value ? props.user.color : getUserColor(props.user.id).value
+  return profileColor(colour) ?? DEFAULT_USER_COLOR
 })
 
 const bannerUrl = computed(() => {
@@ -940,8 +948,9 @@ const bannerFullSize = computed(() => getRawBannerUrl(bannerUrl.value))
 
 // Colour under the banner image, and the whole banner when there is none.
 const bannerStyle = computed(() => {
-  if (bridgedProfile.value?.accent_color) {
-    return { backgroundColor: bridgedProfile.value.accent_color }
+  const accent = profileColor(bridgedProfile.value?.accent_color)
+  if (accent) {
+    return { backgroundColor: accent }
   }
   // The default name colour is the text colour: a white banner on dark themes.
   const colour = userColor.value && userColor.value !== DEFAULT_USER_COLOR ? userColor.value : 'var(--harmony-primary)'
@@ -1330,6 +1339,7 @@ const handleKickBanDone = (result: { success: boolean; messagesDeleted?: number 
 }
 
 async function loadModerationPermissions() {
+  const seq = ++moderationReadSeq
   if (!isInServerContext.value || !props.user) {
     canKick.value = false
     canBan.value = false
@@ -1349,17 +1359,20 @@ async function loadModerationPermissions() {
   try {
     const { authContextService } = await import('@/services/AuthContextService')
     const profileId = await authContextService.getCurrentProfileId()
-    if (!profileId) return
+    if (!profileId || seq !== moderationReadSeq) return
 
+    const self = isCurrentUser.value
     const [kick, ban, invite] = await Promise.all([
-      isCurrentUser.value ? Promise.resolve(false) : roleService.hasPermission(profileId, serverId, Permission.KICK_MEMBERS),
-      isCurrentUser.value ? Promise.resolve(false) : roleService.hasPermission(profileId, serverId, Permission.BAN_MEMBERS),
-      isCurrentUser.value ? Promise.resolve(false) : roleService.hasPermission(profileId, serverId, Permission.CREATE_INVITE),
+      self ? Promise.resolve(false) : roleService.hasPermission(profileId, serverId, Permission.KICK_MEMBERS),
+      self ? Promise.resolve(false) : roleService.hasPermission(profileId, serverId, Permission.BAN_MEMBERS),
+      self ? Promise.resolve(false) : roleService.hasPermission(profileId, serverId, Permission.CREATE_INVITE),
     ])
+    if (seq !== moderationReadSeq) return
     canKick.value = kick
     canBan.value = ban
     canInvite.value = invite
   } catch {
+    if (seq !== moderationReadSeq) return
     canKick.value = false
     canBan.value = false
     canInvite.value = false
@@ -1496,6 +1509,10 @@ watch(() => ({ show: props.show, userId: props.user?.id }), async (newVal, oldVa
     // await, so a reopen during it keeps its own.
     openSeq++
     cardReadSeq++
+    rolesReadSeq++
+    instanceReadSeq++
+    moderationReadSeq++
+    isLoadingInstanceInfo.value = false
     showActionsMenu.value = false
     bridgedIdCopied.value = false
     if (bridgedIdCopiedTimer) {
@@ -1512,6 +1529,16 @@ watch(() => ({ show: props.show, userId: props.user?.id }), async (newVal, oldVa
     // the previous presence subscription is torn down before the new one.
     const open = ++openSeq
     showActionsMenu.value = false
+    // The previous account's roles, instance and rights are not this one's.
+    rolesReadSeq++
+    instanceReadSeq++
+    moderationReadSeq++
+    fetchedUserRoles.value = []
+    instanceInfo.value = null
+    isLoadingInstanceInfo.value = false
+    canKick.value = false
+    canBan.value = false
+    canInvite.value = false
     const user = props.user
     const bridged = !!bridgedProfilePlatform(user)
 

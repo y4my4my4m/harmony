@@ -304,6 +304,23 @@ describe('PATCH /threads/:id', () => {
     expect([res.status, res.body]).toEqual([403, { error: 'Only the bridge that paired the thread changes it.', code: 'BRIDGE_THREAD_NOT_PAIRED' }])
   })
 
+  it('answers a name AutoMod blocks with AUTOMOD_BLOCKED, without the database text', async () => {
+    seed()
+    const refusals = [
+      { data: null, error: { code: 'P0001', message: 'AUTOMOD_BLOCKED:keyword', hint: 'No slurs here.',
+        details: '{"rule_type": "keyword", "rule_name": "Slurs", "message": "No slurs here."}' } },
+      { data: null, error: { code: '42501', message: 'AUTOMOD_BLOCKED', hint: 'No slurs here.' } },
+      { data: null, error: null },
+    ]
+    for (const refusal of refusals) {
+      rpcs(async () => refusal)
+      const res = await supertest(app()).patch(`/api/v1/threads/${POST}`).send({ name: 'blocked words' })
+      expect([res.status, res.body]).toEqual([403, { error: "Blocked by the server's AutoMod", code: 'AUTOMOD_BLOCKED' }])
+    }
+    expect(db.rows('threads').find((t) => t.id === POST)!.name).toBe('Crash on start')
+    expect(db.rows('bot_audit_log')).toEqual([])
+  })
+
   it('refuses an empty change, an unreadable thread and a bot whose bridge does not pair the channel', async () => {
     seed()
     expect((await supertest(app()).patch(`/api/v1/threads/${POST}`).send({ created_by: null })).status).toBe(400)

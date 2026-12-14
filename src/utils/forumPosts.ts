@@ -78,6 +78,13 @@ export function splitPosts<T extends ForumPostState & ForumPostOrder>(
   return { open, closed }
 }
 
+/** Same keys holding the same values (===). */
+export function sameFields(a: object, b: object): boolean {
+  const keys = Object.keys(a)
+  if (keys.length !== Object.keys(b).length) return false
+  return keys.every((key) => (a as Record<string, unknown>)[key] === (b as Record<string, unknown>)[key])
+}
+
 /**
  * A fresh first page merged into the loaded rows: known rows take the fresh copy in place, new
  * rows go in front. A row the fresh page bumped keeps its place: the next page's cursor is
@@ -117,6 +124,33 @@ export function pageCursor<T extends { id: string; sort_at: string; pinned?: boo
     }
   }
   return oldest
+}
+
+/**
+ * Ids of `held` rows a fresh first page of the same list leaves out: deleted, or out of the
+ * list's filters. A last page holds every row; another holds every row at or above its cursor
+ * (pageCursor) in (sort_at, id), and says nothing of the rows below. The pinned post sorts by its
+ * sort_at here: the first page holds it wherever it sorts.
+ */
+export function goneFromFirstPage<T extends { id: string; sort_at: string; pinned?: boolean | null }>(
+  held: readonly T[],
+  fresh: T[],
+  freshHasMore: boolean,
+): Set<string> {
+  const shown = new Set(fresh.map((row) => row.id))
+  const cursor = freshHasMore ? pageCursor(fresh) : null
+  const gone = new Set<string>()
+  if (freshHasMore && !cursor) return gone
+  const cursorAt = cursor ? micros(cursor.sort_at) : 0
+  for (const row of held) {
+    if (shown.has(row.id)) continue
+    if (cursor) {
+      const at = micros(row.sort_at)
+      if (at < cursorAt || (at === cursorAt && row.id < cursor.id)) continue
+    }
+    gone.add(row.id)
+  }
+  return gone
 }
 
 /** Fields of a post the threads store draws over its list row, in the groups one write changes together. */

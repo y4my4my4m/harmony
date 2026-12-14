@@ -868,7 +868,8 @@ export interface Thread {
   /** The forum's pinned post. */
   pinned?: boolean;
   ap_id?: string;
-  federation_status?: 'pending' | 'synced' | 'failed';
+  /** threads_federation_status_check. 'stub': a federated thread whose own activity has not arrived. */
+  federation_status?: 'pending' | 'queued' | 'processing' | 'completed' | 'failed' | 'skipped' | 'synced' | 'stub' | null;
   federation_metadata?: Record<string, any>;
 }
 

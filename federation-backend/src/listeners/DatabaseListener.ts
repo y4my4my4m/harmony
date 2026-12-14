@@ -15,7 +15,7 @@ import { logger } from '../utils/logger.js';
 import { convertContentToHTML, extractActivityPubTags, extractAttachments } from '../utils/contentUtils.js';
 import { stickerNoteExtension } from '../utils/stickers.js';
 import { fileAttachmentsToAp } from '../utils/privateMedia.js';
-import { contentWithDriveFiles, withDriveLinkFiles } from '../activitypub/driveLinkFiles.js';
+import { contentWithDriveFiles, HARMONY_DRIVE_LINKS, withDriveLinkFiles } from '../activitypub/driveLinkFiles.js';
 import { isAuthServiceLink, linkPreviewService } from '../services/LinkPreviewService.js';
 import { ActivityProcessor } from '../activitypub/ActivityProcessor.js';
 import { getFullServerBannerUrl, getFullServerIconUrl } from '../utils/urlUtils.js';
@@ -980,6 +980,7 @@ export async function handleServerUpdated(server: any, _oldServer: any): Promise
         'harmony:ChatServer': true,
         'harmony:acceptsReports': true,
         'harmony:polls': true,
+        [HARMONY_DRIVE_LINKS]: true,
         'harmony:suspended': server.suspended_at
           ? { at: server.suspended_at, reason: server.suspended_reason ?? null }
           : null,

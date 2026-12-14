@@ -129,6 +129,9 @@ test.afterAll(async () => {
 test('an idle post stays in the list and the pinned post stays open', async ({ page }) => {
   test.setTimeout(150_000)
   await signIn(page, member)
+  // auto_archive_threads sweeps the instance at most once a minute (thread_idle_sweep); another
+  // spec's sweep may predate this one's posts.
+  sql('DELETE FROM public.thread_idle_sweep')
   await openForum(page, true)
 
   await test.step('the sweep archived the idle post and left the pinned one', async () => {

@@ -44,7 +44,7 @@ INSERT INTO public.forum_tags (id, channel_id, name, moderated, position) VALUES
     ('d4330000-0000-0000-0000-0000000000a3', 'd4330000-0000-0000-0000-0000000000f1', 'bug', false, 2);
 
 -- ---------------------------------------------------------------------------
--- A forum post deleted by its author.
+-- A forum post deleted by the server's owner: it holds another member's reply.
 -- ---------------------------------------------------------------------------
 SELECT tests.authenticate_as('bbbbbbbb-0000-0000-0000-000000000002');
 SELECT set_config('t.post', (public.create_forum_post(
@@ -71,10 +71,10 @@ SELECT ok((SELECT count(*) FROM public.message_search_index
 
 DELETE FROM realtime.messages;
 DELETE FROM tests.fed_jobs;
-SELECT tests.authenticate_as('bbbbbbbb-0000-0000-0000-000000000002');
+SELECT tests.authenticate_as('aaaaaaaa-0000-0000-0000-000000000001');
 SELECT lives_ok(
     $q$DELETE FROM public.threads WHERE id = current_setting('t.post')::uuid$q$,
-    'the author deletes the post');
+    'the server''s owner deletes the post');
 SELECT tests.clear_authentication();
 
 SELECT is((SELECT count(*)::int FROM public.threads WHERE id = current_setting('t.post')::uuid), 0,

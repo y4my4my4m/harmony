@@ -1,5 +1,5 @@
 /**
- * A role or override update names the bits this client knows in the harmony-permission-bits
+ * A role or override write names the bits this client knows in the harmony-permission-bits
  * preference; keep_unnamed_permission_bits leaves the other bits of the stored mask. A write that
  * carries no mask sends no preference.
  */
@@ -79,5 +79,25 @@ describe('named permission bits', () => {
     expect(writes[0].op).toBe('update')
     expect(BigInt(writes[0].row!.allow_permissions as string)).toBe(bit(Permission.MANAGE_CHANNELS))
     expect(writes[0].headers).toEqual([['Prefer', PREFERENCE]])
+  })
+
+  it('go with a new override', async () => {
+    const ok = await roleService.setChannelOverride('c1', 'role', 'r1',
+      { [Permission.MANAGE_CHANNELS]: true }, {},
+      [Permission.MANAGE_CHANNELS, Permission.MANAGE_THREADS])
+    expect(ok).toBe(true)
+    expect(writes).toHaveLength(1)
+    expect(writes[0].op).toBe('insert')
+    expect(writes[0].headers).toEqual([['Prefer', PREFERENCE]])
+  })
+
+  it('go with a new role', async () => {
+    await roleService.createRole('s1', {
+      name: 'Mods',
+      permissions: { [Permission.MANAGE_CHANNELS]: true, [Permission.MANAGE_THREADS]: false } as Record<Permission, boolean>,
+    })
+    const insert = writes.find((w) => w.op === 'insert')
+    expect(insert?.table).toBe('server_roles')
+    expect(insert?.headers).toEqual([['Prefer', PREFERENCE]])
   })
 })

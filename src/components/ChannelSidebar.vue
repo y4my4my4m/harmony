@@ -1122,7 +1122,7 @@ const loadActiveThreads = async (forceRefresh = false) => {
   
   loadingThreads.value = true;
   try {
-    // Auto-archive runs first so the query returns only active threads.
+    // The idle sweep, for an instance without pg_cron; the server sweeps at most once a minute.
     supabase.rpc('auto_archive_threads').then(({ error }) => {
       if (error) debug.warn('auto_archive_threads RPC failed:', error);
     });

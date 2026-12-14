@@ -360,14 +360,17 @@ export interface ForumTagRules {
   requireTag: boolean;
 }
 
-/** Tags and settings of forum `channelId`; null when the channel is not a forum. */
+/** Tags and settings of forum `channelId`; null when the channel is not a forum. Throws when a read fails. */
 export async function forumTagRules(supabase: SupabaseClient, channelId: string): Promise<ForumTagRules | null> {
-  const { data: channel } = await supabase.from('channels').select('type').eq('id', channelId).maybeSingle();
+  const { data: channel, error: channelError } = await supabase.from('channels').select('type').eq('id', channelId).maybeSingle();
+  if (channelError) throw new Error(`channel ${channelId} not read: ${channelError.message}`);
   if (Number(channel?.type) !== FORUM_CHANNEL_TYPE) return null;
-  const [{ data: tags }, { data: settings }] = await Promise.all([
+  const [{ data: tags, error: tagsError }, { data: settings, error: settingsError }] = await Promise.all([
     supabase.from('forum_tags').select('id, moderated').eq('channel_id', channelId),
     supabase.from('forum_settings').select('require_tag').eq('channel_id', channelId).maybeSingle(),
   ]);
+  const failed = tagsError ?? settingsError;
+  if (failed) throw new Error(`tags of forum ${channelId} not read: ${failed.message}`);
   return {
     known: new Set((tags ?? []).map((t: any) => t.id as string)),
     moderated: new Set((tags ?? []).filter((t: any) => t.moderated === true).map((t: any) => t.id as string)),

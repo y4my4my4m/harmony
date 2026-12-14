@@ -25,13 +25,13 @@
     <div class="profile-info">
       <div class="name-section">
         <!-- Keyboard and screen-reader way in; the card is the pointer target. -->
-        <h3 class="user-name" :style="{ color: user.color || undefined }">
+        <h3 class="user-name" :style="{ color: profileColor(user.color) ?? undefined }">
           <button v-if="isInteractive" type="button" class="card-name-btn" @click.stop="handleClick">
-            <DisplayName v-if="user.id" :user-id="user.id" :fallback="displayName" :color="user.color || undefined" />
+            <DisplayName v-if="user.id" :user-id="user.id" :fallback="displayName" :color="profileColor(user.color) ?? undefined" />
             <DisplayName v-else :fallback="displayName" />
           </button>
           <template v-else>
-            <DisplayName v-if="user.id" :user-id="user.id" :fallback="displayName" :color="user.color || undefined" />
+            <DisplayName v-if="user.id" :user-id="user.id" :fallback="displayName" :color="profileColor(user.color) ?? undefined" />
             <DisplayName v-else :fallback="displayName" />
           </template>
         </h3>
@@ -181,6 +181,7 @@ import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { useActivityPubStore } from '@/stores/useActivityPub'
 import { useUserData } from '@/composables/useUserData'
+import { profileColor } from '@/utils/profileColor'
 import { services } from '@/services'
 import Avatar from './Avatar.vue'
 import DisplayName from '@/components/DisplayName.vue'

@@ -13,6 +13,8 @@ import type { Message } from '@/types'
 import { threadService, type ThreadWithDetails } from '@/services/ThreadService'
 import { findOptimisticMatchIndex, getRandomId, isOptimisticId } from '@/stores/shared/optimisticMessages'
 import { insertMessageSorted, placeStoredRow } from '@/stores/shared/messageCacheUtils'
+import { gapCursor, noteDelivered } from '@/stores/shared/gapFill'
+import { cursorOf } from '@/utils/messageWindow'
 import { debug } from '@/utils/debug'
 
 export const OPTIMISTIC_THREAD_PREFIX = 'temp-thread-'
@@ -116,6 +118,7 @@ export function mergeFreshThreadMessages(
  * other reply is added by created_at. False when `list` held it already.
  */
 export function landThreadReply(list: Message[], reply: Message): boolean {
+  noteDelivered([reply])
   if (list.some(m => m.id === reply.id)) return false
   const pending = findOptimisticMatchIndex(list, reply)
   if (pending !== -1) placeStoredRow(list, list[pending].id, reply)
@@ -129,10 +132,10 @@ export type ThreadReplyRead = (options: { after?: string; force?: boolean }) =>
 
 /**
  * Replies a Realtime gap kept from a thread's list. `list` returns the list on screen, or null once
- * the view shows another thread. Replies newer than the newest stored one land by landThreadReply,
- * in place. A full page is the thread's newest page and may leave missed replies behind it: it
- * then replaces the stored rows and `hasMore` is set. Rows that arrive during the read stay.
- * Null when the view moved on.
+ * the view shows another thread. Replies newer than the newest delivered one (gapCursor) land by
+ * landThreadReply, in place. A full page is the thread's newest page and may leave missed replies
+ * behind it: it then replaces the stored rows and `hasMore` is set. Rows that arrive during the
+ * read stay. Null when the view moved on.
  */
 export async function fillThreadGap(
   list: () => Message[] | null,
@@ -141,11 +144,9 @@ export async function fillThreadGap(
   const held = list()
   if (!held) return null
   const heldIds = new Set(held.map(m => m.id))
-  const newest = [...held].reverse().find(m => !isOptimisticId(m.id))
-  const after = newest
-    ? newest.created_at instanceof Date ? newest.created_at.toISOString() : String(newest.created_at)
-    : undefined
+  const after = cursorOf(gapCursor(held))
   const page = await read(after ? { after } : { force: true })
+  noteDelivered(page.messages)
   const now = list()
   if (!now) return null
   if (!after || page.has_more) {
@@ -334,12 +335,15 @@ export const useThreadsStore = defineStore('threads', {
     },
 
     /**
-     * server-structure `thread:*` event. Restricted events carry ids only. No event carries
-     * this account's membership. A thread first seen here has none until thread:joined says so,
-     * except one an update reopens: the sidebar's read holds unarchived threads only, so its
-     * membership is read. A restricted update does not say whether it reopens, and is read too.
+     * server-structure `thread:*` event. Restricted events carry ids and channel_id only; one
+     * without channel_id is read. No event carries this account's membership. A thread
+     * first seen here has none until thread:joined says so, except one an update reopens: the
+     * sidebar's read holds unarchived threads only, so its membership is read. A restricted update
+     * does not say whether it reopens, and is read too. A restricted event of a channel `canView`
+     * refuses is dropped unread: threads RLS follows the channel's. A stub (federation_status
+     * 'stub') is in no list (ThreadService NOT_STUB_THREAD); the update that settles it adds it.
      */
-    async applyBroadcast(event: ThreadBroadcast): Promise<void> {
+    async applyBroadcast(event: ThreadBroadcast, canView?: (channelId: string) => boolean): Promise<void> {
       const type = event?.type
       if (!type) return
       if (type === 'thread:delete') {
@@ -350,10 +354,14 @@ export const useThreadsStore = defineStore('threads', {
       const id = event.new?.id
       if (!id) return
       if (!event.restricted) {
+        if (event.new?.federation_status === 'stub') return
         this.upsert(event.new as Partial<StoredThread> & { id: string })
       } else {
+        const channelId = event.new?.channel_id
+        if (channelId && canView && !canView(channelId)) return
         try {
           const row = await threadService.getThreadRow(id)
+          if (row?.federation_status === 'stub') return
           if (row) this.upsert(row)
           else this.remove(id)
         } catch (error) {

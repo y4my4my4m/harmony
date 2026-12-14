@@ -8836,7 +8836,9 @@
       "backToChannel": "Volver al canal",
       "channelFallback": "canal",
       "renameMessage": "Cambia el nombre de este hilo.",
-      "deleteConfirm": "¿Seguro que quieres eliminar «{name}»? No se puede deshacer."
+      "deleteConfirm": "¿Seguro que quieres eliminar «{name}»? No se puede deshacer.",
+      "deleteRefused": "Solo un moderador puede eliminar este hilo: está bloqueado o alguien más ha respondido en él.",
+      "deleteFailed": "No se pudo eliminar el hilo"
     },
     "header": {
       "pinnedCount": "{count} mensaje fijado | {count} mensajes fijados",

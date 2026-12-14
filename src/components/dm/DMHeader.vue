@@ -68,7 +68,7 @@
                 <Icon name="phone" :size="12" class="call-icon" />
                 {{ t('dm.header.callInProgress') }}
               </span>
-              <span v-else-if="isFederatedUser" class="federated-handle" :style="{ color: conversation.other_user?.color || '#0EA5E9' }">
+              <span v-else-if="isFederatedUser" class="federated-handle" :style="{ color: profileColor(conversation.other_user?.color) ?? '#0EA5E9' }">
                 {{ conversation.other_user?.handle || `@${conversation.other_user?.username}@${conversation.other_user?.domain}` }}
               </span>
               <span v-else-if="otherUserStatus !== 'offline'" class="status">
@@ -283,6 +283,7 @@ import { useUserData } from '@/composables/useUserData'
 import { useDMStore, type DMConversation } from '@/stores/useDM'
 import type { Message } from '@/types'
 import { getAvatarUrl } from '@/utils/avatarUtils'
+import { profileColor } from '@/utils/profileColor'
 import { useUnifiedVoiceChannelStore } from '@/stores/unifiedVoiceChannel'
 import { useAuthStore } from '@/stores/auth'
 import { useToast } from 'vue-toastification'

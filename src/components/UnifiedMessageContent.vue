@@ -1,5 +1,5 @@
 <template>
-  <div ref="rootRef" class="unified-content">
+  <div ref="rootRef" class="unified-content" @error.capture="onDriveMediaError">
     <!-- Edit mode: RichTextEditor shows role/user mentions as colored pills -->
     <div v-if="editableMessageId === messageId" class="edit-container">
       <RichTextEditor
@@ -923,7 +923,7 @@ import { namedDownloadUrl, saveFile } from '@/services/downloads';
 import { useLightbox } from '@/composables/useLightbox';
 import { chatLightboxEntries, chatMediaKey, type ChatLightboxHelpers } from '@/utils/messageLightboxMedia';
 import DriveGoneFile from '@/components/drive/DriveGoneFile.vue';
-import { refusedDriveLink } from '@/services/drive/remoteDriveFiles';
+import { checkDriveFile, refusedDriveLink, remoteDriveUrl } from '@/services/drive/remoteDriveFiles';
 import { musicEmbedFor } from '@/utils/musicEmbeds';
 import { messageMediaUploadState } from '@/services/messageMediaUpload';
 import {
@@ -1130,6 +1130,8 @@ export default defineComponent({
       return src ? namedDownloadUrl(src, mediaPartFileName(part)) : '';
     };
     const downloadFilePart = async (part: { url?: string; path?: string; fileName?: string }) => {
+      // A Drive file of another instance is asked first; a refused one reads as its link instead.
+      if (await checkDriveFile(part)) return;
       const url = (await resolveMediaPartUrl(part)) ?? sanitizeUrl(mediaSrc(part) || '');
       if (url) await saveFile(url, mediaPartFileName(part));
     };
@@ -1540,6 +1542,19 @@ export default defineComponent({
     // renders its card alone: the text part beside it spells the poll out for
     // text-only readers.
     const roleMenu = computed(() => roleMenuPartOf(props.content));
+
+    // A picture, video or sound of a Drive file of another instance that failed to load has its
+    // url asked (remoteDriveFiles). Load errors do not bubble: they are caught in the capture
+    // phase, grouped media included. The element's src attribute is the part's url.
+    const onDriveMediaError = (event: Event) => {
+      const target = event.target;
+      if (!(target instanceof HTMLImageElement || target instanceof HTMLMediaElement)) return;
+      const src = target.getAttribute('src');
+      if (!src) return;
+      const part = props.content.find((p) =>
+        p && typeof p === 'object' && p.type === 'file' && p.url === src && remoteDriveUrl(p));
+      if (part) void checkDriveFile(part);
+    };
 
     // A Drive file of another instance whose url answers 403 or 404 (remoteDriveFiles) reads as
     // its link, a plain link without preview, on a line of its own as the file stood; it is
@@ -2313,6 +2328,7 @@ export default defineComponent({
       namedMediaSrc,
       fileDownloadHref,
       downloadFilePart,
+      onDriveMediaError,
       mediaLoadKey,
       hasUpload,
       mediaPartFileName,

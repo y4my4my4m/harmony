@@ -104,7 +104,7 @@ A connection may send 120 frames in any 60-second window. Heartbeats (op 1) are 
 
 ## Reconnect
 
-There is no resume. After any close, open a new connection and identify again; `READY` carries a new `session_id`. The gateway does not queue events for a disconnected bot or replay them on reconnect. Events that occur while the gateway itself restarts are not sent either.
+There is no resume. After any close, open a new connection and identify again; `READY` carries a new `session_id`. The gateway does not queue events for a disconnected bot or replay them on reconnect. Events that occur while the gateway itself restarts are not sent either, except [`THREAD_UPDATE`](#thread-update) and [`FORUM_UPDATE`](#forum-update): the gateway keeps where it stopped, and 30 seconds after it starts again it sends each thread and forum that changed meanwhile to the bots connected by then. After a crash, a change sent just before it can arrive twice.
 
 To recover messages missed while disconnected, read the channels you care about with [`GET /channels/{channel.id}/messages`](/build/rest#get-channel-messages).
 

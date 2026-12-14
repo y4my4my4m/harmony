@@ -3,6 +3,7 @@
 // Requires bot-gateway/node_modules (npm ci in bot-gateway).
 
 import { spawn, type ChildProcess } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import net from 'node:net'
 import os from 'node:os'
@@ -45,7 +46,11 @@ function freePort(): Promise<number> {
   })
 }
 
-/** `extraEnv` adds to or overrides the gateway's environment, e.g. WS_IDENTIFY_TIMEOUT_MS. */
+/**
+ * `extraEnv` adds to or overrides the gateway's environment, e.g. WS_IDENTIFY_TIMEOUT_MS. Each
+ * gateway saves its feed positions under a name of its own; one started with the BOT_GATEWAY_ID of
+ * a stopped one resumes where it stopped.
+ */
 export async function startBotGateway(extraEnv: Record<string, string> = {}): Promise<BotGateway> {
   if (!fs.existsSync(TSX)) throw new Error(`${TSX} missing - run npm ci in bot-gateway/`)
 
@@ -63,6 +68,7 @@ export async function startBotGateway(extraEnv: Record<string, string> = {}): Pr
       SUPABASE_ANON_KEY: env('E2E_SUPABASE_ANON_KEY', 'TEST_SUPABASE_ANON_KEY'),
       SUPABASE_SERVICE_ROLE_KEY: env('E2E_SUPABASE_SERVICE_ROLE_KEY', 'TEST_SUPABASE_SERVICE_ROLE_KEY'),
       INSTANCE_DOMAIN: 'localhost',
+      BOT_GATEWAY_ID: `e2e-${randomUUID()}`,
       ...extraEnv,
     },
     stdio: ['ignore', 'pipe', 'pipe'],

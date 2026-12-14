@@ -54,7 +54,16 @@ watch(channelId, (id) => {
 const editing = ref(false)
 const draft = ref<string[]>([])
 const error = ref('')
-const saving = ref(false)
+// Id of the post whose save is in flight; null when none is.
+const savingPost = ref<string | null>(null)
+const saving = computed(() => savingPost.value !== null && savingPost.value === props.post?.id)
+
+// A draft belongs to the post it was opened on.
+watch(() => props.post?.id, () => {
+  editing.value = false
+  draft.value = []
+  error.value = ''
+})
 
 const startEdit = () => {
   draft.value = [...(props.post?.applied_tags ?? [])]
@@ -63,19 +72,22 @@ const startEdit = () => {
 }
 
 const save = async () => {
-  if (!props.post || saving.value) return
-  saving.value = true
+  const postId = props.post?.id
+  if (!postId || saving.value) return
+  savingPost.value = postId
   error.value = ''
   try {
-    const applied = await forumService.setPostTags(props.post.id, draft.value)
-    threadsStore.patch(props.post.id, { applied_tags: applied })
+    const applied = await forumService.setPostTags(postId, draft.value)
+    threadsStore.patch(postId, { applied_tags: applied })
+    if (props.post?.id !== postId) return
     emit('updated', applied)
     editing.value = false
   } catch (failure) {
+    if (props.post?.id !== postId) return
     const code = forumErrorCode(failure)
     error.value = code ? t(`forum.errors.${code}`) : t('forum.post.tagsFailed')
   } finally {
-    saving.value = false
+    if (savingPost.value === postId) savingPost.value = null
   }
 }
 

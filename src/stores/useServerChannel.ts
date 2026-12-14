@@ -1880,7 +1880,10 @@ export const useServerChannelStore = defineStore('serverChannel', {
       this.serverStructureTopic = markRaw(openRebuildingChannel({
         topic: `server-structure:${serverId}`,
         onSubscribed: (resumed) => {
-          if (resumed) this._scheduleVisibleChannelRefresh(serverId);
+          if (!resumed) return;
+          this._scheduleVisibleChannelRefresh(serverId);
+          // Events sent while the topic was down reached no client.
+          window.dispatchEvent(new CustomEvent('server-structure:resumed', { detail: { serverId } }));
         },
         bind: (channel) => channel.on('broadcast', { event: 'server_event' }, async (payload) => {
           const data = payload.payload ?? payload;
@@ -1918,7 +1921,7 @@ export const useServerChannelStore = defineStore('serverChannel', {
             case 'thread:insert':
             case 'thread:update':
             case 'thread:delete':
-              void useThreadsStore().applyBroadcast(data);
+              void useThreadsStore().applyBroadcast(data, (channelId) => this._channelVisible(serverId, channelId));
               break;
             case 'forum:update': {
               const { useForumStore } = await import('@/stores/useForum');
@@ -1996,12 +1999,22 @@ export const useServerChannelStore = defineStore('serverChannel', {
     },
 
     /**
+     * Whether this user sees a channel of `serverId`: the loaded channel list follows channels
+     * RLS. True while that server's list is not the one loaded.
+     */
+    _channelVisible(serverId: string, channelId: string): boolean {
+      return this._loadedCategoriesServerId !== serverId || this.channels.some(c => c.id === channelId);
+    },
+
+    /**
      * A channel some member cannot view arrives without its row (broadcast_channel_change
-     * sends ids only). channels RLS decides whether this user sees it.
+     * sends ids only). channels RLS decides whether this user sees it. A row of a server no
+     * longer open when the read returns is dropped.
      */
     async _reconcileRestrictedChannel(payload: any): Promise<void> {
       const id = payload.new?.id as string | undefined;
       if (!id) return;
+      const serverId = this.currentServerId;
 
       const pendingExpiry = pendingReorderWrites.get(id);
       if (pendingExpiry !== undefined) {
@@ -2019,6 +2032,7 @@ export const useServerChannelStore = defineStore('serverChannel', {
         debug.error('Failed to refetch restricted channel:', error);
         return;
       }
+      if (this.currentServerId !== serverId || (data && serverId && data.server_id !== serverId)) return;
 
       const existing = this.channels.find(c => c.id === id);
       if (!data) {
@@ -2031,11 +2045,13 @@ export const useServerChannelStore = defineStore('serverChannel', {
 
     /**
      * A category some member cannot see arrives without its row (broadcast_category_change
-     * sends ids only). channel_categories RLS decides whether this user sees it.
+     * sends ids only). channel_categories RLS decides whether this user sees it. A row of a
+     * server no longer open when the read returns is dropped.
      */
     async _reconcileRestrictedCategory(payload: any): Promise<void> {
       const id = payload.new?.id as string | undefined;
       if (!id) return;
+      const serverId = this.currentServerId;
 
       const { data, error } = await supabase
         .from('channel_categories')
@@ -2047,6 +2063,7 @@ export const useServerChannelStore = defineStore('serverChannel', {
         debug.error('Failed to refetch restricted category:', error);
         return;
       }
+      if (this.currentServerId !== serverId || (data && serverId && data.server_id !== serverId)) return;
 
       const existing = this.categories.find(c => c.id === id);
       if (!data) {

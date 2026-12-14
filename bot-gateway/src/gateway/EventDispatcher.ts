@@ -1,4 +1,4 @@
-import { supabase } from '../config/supabase.js'
+import { config, supabase } from '../config/supabase.js'
 import type { WebSocketGateway } from './WebSocketGateway.js'
 import { TTLCache } from '../utils/TTLCache.js'
 import { OutgoingWebhookRoutes, OUTGOING_WEBHOOK_REFRESH_MS } from './outgoingWebhooks.js'
@@ -164,12 +164,15 @@ export class EventDispatcher {
   private forumPollingInterval: NodeJS.Timeout | null = null
   private pollsInFlight = new Set<string>()
   // A thread's name, archive, lock, pin or tags (THREAD_UPDATE), and a forum's settings or tags
-  // (FORUM_UPDATE). Both start at the change feed's database clock.
+  // (FORUM_UPDATE). Both resume where this gateway's stopped, or start at the change feed's
+  // database clock.
   private threadFeed = new StampFeed<ThreadStateRow>({
-    name: 'THREAD_UPDATE', rpc: 'thread_state_changes', column: 'state_changed_at', key: 'id', ...STAMP_FEED_PAGES,
+    name: 'THREAD_UPDATE', rpc: 'thread_state_changes', column: 'state_changed_at', key: 'id',
+    gateway: config.gatewayId, ...STAMP_FEED_PAGES,
   })
   private forumFeed = new StampFeed<ForumStampRow>({
-    name: 'FORUM_UPDATE', rpc: 'forum_setting_changes', column: 'updated_at', key: 'channel_id', ...STAMP_FEED_PAGES,
+    name: 'FORUM_UPDATE', rpc: 'forum_setting_changes', column: 'updated_at', key: 'channel_id',
+    gateway: config.gatewayId, ...STAMP_FEED_PAGES,
   })
   // Highest server_member_changes.id handled; null until read at start. Ids are taken at insert
   // and seen at commit, so each read goes MEMBER_ID_OVERLAP behind it; memberSeen holds the ids
@@ -261,8 +264,7 @@ export class EventDispatcher {
     }
     this.changeCursor = { at: data.now, id: NIL_UUID }
     this.changeFloorMicros = timestampMicros(data.now)
-    this.threadFeed.start(data.now)
-    this.forumFeed.start(data.now)
+    await Promise.all([this.threadFeed.resume(data.now), this.forumFeed.resume(data.now)])
     return true
   }
 
@@ -1370,6 +1372,7 @@ export class EventDispatcher {
     this.threadPollingInterval = null
     this.forumPollingInterval = null
     this.webhookRefreshInterval = null
+    await Promise.all([this.threadFeed.close(), this.forumFeed.close()])
 
     for (const channel of this.subscriptions) {
       await channel.unsubscribe()

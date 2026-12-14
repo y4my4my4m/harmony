@@ -493,7 +493,7 @@ A thread's messages carry the parent channel's `channel_id` and the thread's `th
 | `auto_archive_duration` | integer | `60`, `1440`, `4320` or `10080` minutes; `1440` by default. A bridge sends its thread's, so the thread idles out on both platforms together. |
 | `message` | object | In a forum: the post's first message, `{ "content", "embeds", "metadata" }` as in [Create message](#create-message). |
 
-In a [forum](/use/forums) the thread is a post. It takes no `message_id`. `applied_tags` may not name a moderated tag, and a forum that requires a tag requires one; a bridge's thread (`discord_thread_id`) takes the forum's tags it names, moderated ones included, as its platform applied them.
+In a [forum](/use/forums) the thread is a post. It takes no `message_id`. `applied_tags` may not name a moderated tag, and a forum that requires a tag requires one; a bridge's thread (`discord_thread_id`) takes the forum's tags it names, moderated ones included, as its platform applied them. The server's AutoMod judges a post's title as a message of the bot: a blocked title answers `403` `AUTOMOD_BLOCKED` and opens no post.
 
 A post's first message is `message`, or the bot's next message sent with the post's `thread_id`. With `message` the post and the message are stored together: a message that Create message would refuse answers with that status and error, and no post is left. Without it, the post is removed while it holds no message: at once when a message the bot sends to it is refused, otherwise 10 minutes after it opened. The ID of a removed post stays the bot's for 30 days: a message sent with it opens the post again, with the title and tags it had, or goes to the post the Discord thread is paired with by then.
 
@@ -512,6 +512,7 @@ Returns `201` with the [thread object](#thread-object), also when an existing th
 | varies | the errors of [Create message](#create-message) | `message` was refused. |
 | `400` | a sentence; `code` `FORUM_TAG_UNKNOWN`, `FORUM_TAG_LIMIT` or `FORUM_TAG_REQUIRED` | A tag is not the forum's, more than five, or none where the forum requires one. |
 | `403` | a sentence; `code` `FORUM_TAG_MODERATED` | A moderated tag. |
+| `403` | `Blocked by the server's AutoMod` | `code` is `AUTOMOD_BLOCKED`. The server's AutoMod blocked a post's title. |
 | `403` | `The channel is not bridged by this bot` | `discord_thread_id` from a bot whose bridge does not relay the channel. |
 | `404` | `Message not found in this channel` | `message_id` is not a message of this channel, or is itself in a thread. |
 
@@ -562,12 +563,15 @@ Send any of the fields. Only the Discord bridge that paired the thread changes i
 
 A `name` is stored as `Thread` when the member who started the Discord thread, or the author of the message it is on, opted out of the bridge. The starter is the one `discord_user` names, else the one the thread's notice names. A thread titled `Thread` whose notice names no starter keeps that title unless `discord_user` names one who did not opt out. The other fields of the request apply either way.
 
+The server's AutoMod judges a new `name` as a message of the bot: a blocked name answers `403` `AUTOMOD_BLOCKED`.
+
 | Status | `error` | Cause |
 |---|---|---|
 | `400` | `Send at least one of name, archived, locked, pinned, applied_tags, auto_archive_duration`, `Thread name must be 1 to 100 characters`, `… must be a boolean`, `auto_archive_duration must be 60, 1440, 4320 or 10080` | |
 | `400` | a sentence; `code` `THREAD_NOT_FORUM_POST`, `FORUM_TAG_LIMIT` or `FORUM_TAG_UNKNOWN` | `pinned` or `applied_tags` outside a forum; more than five tags; a tag of another forum. |
 | `403` | `The channel is not bridged by this bot` | The bot's bridge does not relay the channel. |
 | `403` | a sentence; `code` `BRIDGE_THREAD_NOT_PAIRED` or `FORUM_REMOTE` | Another bridge paired the thread, or none did; the thread belongs to a copy. |
+| `403` | `Blocked by the server's AutoMod` | `code` is `AUTOMOD_BLOCKED`. The server's AutoMod blocked the name. |
 | `404` | `Thread not found` | No such thread, or the bot cannot read its channel. |
 
 ## Forums

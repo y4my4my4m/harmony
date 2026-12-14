@@ -215,12 +215,17 @@ const currentDMUsername = computed(() => {
 
 const existingParticipants = computed(() => conversationOthers(currentConversation.value))
 
+// Bumped by every load: a load a later one overtook leaves the loader and the list alone.
+let loadSeq = 0
+
 const loadMessages = async () => {
+  const seq = ++loadSeq
   const conversationId = route.params.conversationId as string
   if (conversationId) {
     const currentUser = getCurrentUser.value
     
     if (dmStore.isCacheValid(conversationId)) {
+      isLoading.value = false
       dmStore.loadCachedMessages(conversationId)
       // Still initialize conversation metadata in background
       if (currentUser?.id) {
@@ -236,21 +241,23 @@ const loadMessages = async () => {
     dmStore.clearDMMessages()
     // Force browser to paint the skeleton before fetching
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+    if (seq !== loadSeq) return
     try {
       if (currentUser?.id) {
         const conversation = await dmStore.initializeDMEnvironmentForDirectAccess(currentUser.id, conversationId)
         
-        if (conversation) {
+        if (conversation && seq === loadSeq) {
           await dmStore.fetchConversationMessages(conversationId)
         }
       }
     } finally {
-      isLoading.value = false
+      if (seq === loadSeq) isLoading.value = false
     }
-  } else if (dmStore.currentConversationId) {
+  } else {
+    isLoading.value = false
     // /dm is the DM home: a conversation left current would render without its
     // channel or a 'dm' view context.
-    dmStore.setCurrentConversation(null)
+    if (dmStore.currentConversationId) dmStore.setCurrentConversation(null)
   }
 }
 

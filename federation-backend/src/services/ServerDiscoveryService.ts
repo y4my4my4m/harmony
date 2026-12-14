@@ -60,6 +60,7 @@ import {
   type PinsAdvert,
 } from '../activitypub/copyMirror.js';
 import { hostFlagsOf } from '../activitypub/channelFlags.js';
+import { HARMONY_DRIVE_LINKS } from '../activitypub/driveLinkFiles.js';
 import { applyForumToCopy, FORUM_CHANNEL_TYPE, HARMONY_FORUM, parseForum } from '../activitypub/forumFederation.js';
 import { CopyMirrorService } from './CopyMirrorService.js';
 import { groupIsPublic } from '../activitypub/serverDirectory.js';
@@ -1686,6 +1687,7 @@ export class ServerDiscoveryService {
           attributedTo: remoteServer.attributedTo,
           accepts_reports: remoteServer['harmony:acceptsReports'] === true,
           message_polls: remoteServer['harmony:polls'] === true,
+          drive_links: remoteServer[HARMONY_DRIVE_LINKS] === true,
           fetched_at: new Date().toISOString(),
         },
       };
@@ -1951,6 +1953,7 @@ export class ServerDiscoveryService {
             attributedTo: remoteServer.attributedTo,
             accepts_reports: remoteServer['harmony:acceptsReports'] === true,
             message_polls: remoteServer['harmony:polls'] === true,
+            drive_links: remoteServer[HARMONY_DRIVE_LINKS] === true,
             synced_at: new Date().toISOString(),
           },
         })

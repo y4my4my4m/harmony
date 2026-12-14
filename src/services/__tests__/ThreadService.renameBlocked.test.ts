@@ -11,7 +11,7 @@ vi.mock('@/services/AuthContextService', () => ({
   authContextService: { getCurrentProfileId: vi.fn(async () => '11111111-1111-1111-1111-111111111111') },
 }))
 
-import { threadService } from '@/services/ThreadService'
+import { storedThreadName, threadService } from '@/services/ThreadService'
 import { useThreadsStore } from '@/stores/useThreads'
 
 const notice = (eventType: 'message' | 'edit') => ({
@@ -70,7 +70,7 @@ describe('updateThread, a rename', () => {
     expect(supabase.rpc).not.toHaveBeenCalled()
   })
 
-  it('of a thread this client does not hold reads its name first', async () => {
+  it('of a thread this client does not hold', async () => {
     serve('Old name', notice('edit'), null)
     await threadService.updateThread('t1', { name: 'A forbidden name' })
     expect(toast.error).toHaveBeenCalledTimes(1)
@@ -82,9 +82,39 @@ describe('updateThread, a rename', () => {
     expect(toast.error).not.toHaveBeenCalled()
   })
 
+  it('held under a stale name, kept under its old name by AutoMod shows the block notice', async () => {
+    serve('Old name', notice('edit'), 'Stale name')
+    const updated = await threadService.updateThread('t1', { name: 'A forbidden name' })
+    expect(updated?.name).toBe('Old name')
+    expect(toast.error).toHaveBeenCalledTimes(1)
+  })
+
+  it('held under a stale name equal to the stored one, taken as asked shows nothing', async () => {
+    serve('Name', notice('edit'), 'Name', 'Other name')
+    await threadService.updateThread('t1', { name: 'Name\u200b' })
+    expect(toast.error).not.toHaveBeenCalled()
+    expect(supabase.rpc).not.toHaveBeenCalled()
+  })
+
+  it('cut to 100 characters by the server is a rename', async () => {
+    const long = `${'\u{1F600}'.repeat(60)}${'x'.repeat(60)}`
+    serve([...long].slice(0, 100).join(''), notice('edit'))
+    await threadService.updateThread('t1', { name: long })
+    expect(toast.error).not.toHaveBeenCalled()
+  })
+
   it('a write without a name reads no notice', async () => {
     serve('Name', notice('edit'))
     await threadService.updateThread('t1', { locked: true })
     expect(supabase.rpc).not.toHaveBeenCalled()
+  })
+})
+
+describe('storedThreadName, as sanitize_profile_string stores a thread name', () => {
+  it('composes to NFC, drops control and format characters, trims spaces only, keeps 100 code points', () => {
+    expect(storedThreadName('Cafe\u0301')).toBe('Caf\u00e9')
+    expect(storedThreadName('  a\u0007b\u200bc\u202ed\ufeff  ')).toBe('abcd')
+    expect(storedThreadName('\u00a0name\u00a0')).toBe('\u00a0name\u00a0')
+    expect([...storedThreadName('\u{1F600}'.repeat(120))]).toHaveLength(100)
   })
 })

@@ -4,7 +4,9 @@
 --   duration last changed, or the cause of its close (threads.auto_archived) (THREAD_UPDATE). updated_at moves with every message of the thread
 --   (update_threads_updated_at), so it cannot tell these apart. Only the trigger writes it: an
 --   inserted row starts NULL and a supplied value is replaced. clock_timestamp(), not now(): a long
---   transaction's change is stamped near its commit. A history import's writes are not stamped.
+--   transaction's change is stamped near its commit. A history import's writes are not stamped,
+--   nor a deleted tag leaving its posts (harmony.forum_tag_cascade): the forum's FORUM_UPDATE
+--   stands for them.
 -- forum_settings.updated_at moves with every change to the forum's settings or tags (FORUM_UPDATE),
 --   whoever writes them: settings RPCs, federation, the bridge.
 -- thread_state_changes, forum_setting_changes: those two feeds a page at a time, rows after
@@ -18,6 +20,11 @@
 --   'Thread' names no starter and keeps that title unless the patch names one.
 -- bot_create_thread: p_auto_archive_duration (60, 1440, 4320 or 10080 minutes; 1440 without it). A
 --   bridged thread idles out on Harmony when its Discord thread does.
+-- bot_create_thread, bot_update_thread: AutoMod judges the title of a new thread, and a new name,
+--   as a message of the bot in the thread's channel, of the bridged Discord author it names
+--   (automod_bot_thread_title): exempt_bots applies as to the bot's messages. A blocked title
+--   writes nothing, leaves AutoMod's event and alert (forum_post_blocked), and the call returns
+--   NULL.
 -- bot_post_starts: forum posts a bot opened whose first message has not arrived. bot_create_thread
 --   adds the row with what reopens the post (args: its stored title, tags, Discord pair and named
 --   starter; no starter and 'Thread' where the title was withheld).
@@ -73,7 +80,8 @@ BEGIN
     -- Read inline: the trigger runs as the writer, who cannot execute is_history_import().
     IF TG_OP = 'INSERT' THEN
         NEW.state_changed_at := NULL;
-    ELSIF current_setting('harmony.history_import', true) = 'true' THEN
+    ELSIF current_setting('harmony.history_import', true) = 'true'
+       OR current_setting('harmony.forum_tag_cascade', true) = 'on' THEN
         NEW.state_changed_at := OLD.state_changed_at;
     ELSIF NEW.name IS DISTINCT FROM OLD.name
        OR NEW.archived IS DISTINCT FROM OLD.archived
@@ -201,6 +209,46 @@ GRANT EXECUTE ON FUNCTION public.forum_setting_changes(timestamptz, uuid, intege
 -- Bridge writes
 -- ---------------------------------------------------------------------------
 
+-- harmony.automod_thread_bot: transaction-local, {bot_id, discord_user} while bot_create_thread
+-- or bot_update_thread writes a thread, else unset or ''. A thread's title, inserted or changed
+-- under it, is judged as an INSERT or UPDATE of a text message of that bot in the thread's
+-- channel by the bot gateway's role (automod_check_message). A blocked title raises SQLSTATE
+-- HF002; its DETAIL is harmony.automod_noted, which the rollback of the caller's block undoes.
+-- Sorts after sanitize_thread_name_trigger.
+CREATE OR REPLACE FUNCTION public.automod_bot_thread_title()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+    v_bot jsonb := NULLIF(current_setting('harmony.automod_thread_bot', true), '')::jsonb;
+    v_judged public.messages;
+BEGIN
+    IF current_setting('harmony.history_import', true) = 'true'
+       OR (TG_OP = 'UPDATE' AND NEW.name IS NOT DISTINCT FROM OLD.name) THEN
+        RETURN NEW;
+    END IF;
+    v_judged.channel_id := NEW.channel_id;
+    v_judged.bot_id := (v_bot ->> 'bot_id')::uuid;
+    v_judged.metadata := jsonb_strip_nulls(jsonb_build_object('discord_user', v_bot -> 'discord_user'));
+    v_judged.content := jsonb_build_array(jsonb_build_object('type', 'text', 'text', NEW.name));
+    v_judged.encrypted := false;
+    IF NOT public.automod_check_message(v_judged, TG_OP, 'service_role') THEN
+        RAISE EXCEPTION 'AUTOMOD_BLOCKED'
+            USING ERRCODE = 'HF002', DETAIL = COALESCE(current_setting('harmony.automod_noted', true), '[]');
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.automod_bot_thread_title() FROM PUBLIC, anon, authenticated;
+
+DROP TRIGGER IF EXISTS trg_moderate_bot_thread_title ON public.threads;
+CREATE TRIGGER trg_moderate_bot_thread_title
+    BEFORE INSERT OR UPDATE OF name ON public.threads
+    FOR EACH ROW WHEN (current_setting('harmony.automod_thread_bot', true) <> '')
+    EXECUTE FUNCTION public.automod_bot_thread_title();
+
 CREATE OR REPLACE FUNCTION public.bot_update_thread(p_bot_id uuid, p_thread_id uuid, p_patch jsonb)
 RETURNS uuid
 LANGUAGE plpgsql
@@ -218,6 +266,7 @@ DECLARE
     v_notice jsonb;
     v_starter text;
     v_message_author text;
+    v_noted text;
 BEGIN
     IF p_patch IS NULL OR jsonb_typeof(p_patch) <> 'object' THEN
         RAISE EXCEPTION 'p_patch must be an object' USING ERRCODE = '22023';
@@ -305,24 +354,42 @@ BEGIN
         END IF;
     END IF;
 
-    IF (p_patch ->> 'pinned')::boolean IS TRUE THEN
-        UPDATE public.threads SET pinned = false
-         WHERE channel_id = v_thread.channel_id AND pinned AND id <> p_thread_id;
+    IF p_patch ? 'name' THEN
+        PERFORM set_config('harmony.automod_noted', '[]', true);
+        PERFORM set_config('harmony.automod_thread_bot',
+            jsonb_build_object('bot_id', p_bot_id,
+                               'discord_user', CASE WHEN v_starter IS NOT NULL THEN jsonb_build_object('id', v_starter) END)::text,
+            true);
     END IF;
+    BEGIN
+        IF (p_patch ->> 'pinned')::boolean IS TRUE THEN
+            UPDATE public.threads SET pinned = false
+             WHERE channel_id = v_thread.channel_id AND pinned AND id <> p_thread_id;
+        END IF;
 
-    UPDATE public.threads
-       SET name = CASE WHEN p_patch ? 'name' THEN v_name ELSE name END,
-           archived = CASE WHEN p_patch ? 'archived' THEN (p_patch ->> 'archived')::boolean ELSE archived END,
-           archived_at = CASE
-               WHEN NOT p_patch ? 'archived' THEN archived_at
-               WHEN (p_patch ->> 'archived')::boolean THEN CASE WHEN archived THEN archived_at ELSE now() END
-               ELSE NULL END,
-           locked = CASE WHEN p_patch ? 'locked' THEN (p_patch ->> 'locked')::boolean ELSE locked END,
-           pinned = CASE WHEN p_patch ? 'pinned' THEN (p_patch ->> 'pinned')::boolean ELSE pinned END,
-           applied_tags = CASE WHEN p_patch ? 'applied_tags' THEN v_tags ELSE applied_tags END,
-           auto_archive_duration = CASE WHEN p_patch ? 'auto_archive_duration'
-               THEN (p_patch ->> 'auto_archive_duration')::integer ELSE auto_archive_duration END
-     WHERE id = p_thread_id;
+        UPDATE public.threads
+           SET name = CASE WHEN p_patch ? 'name' THEN v_name ELSE name END,
+               archived = CASE WHEN p_patch ? 'archived' THEN (p_patch ->> 'archived')::boolean ELSE archived END,
+               archived_at = CASE
+                   WHEN NOT p_patch ? 'archived' THEN archived_at
+                   WHEN (p_patch ->> 'archived')::boolean THEN CASE WHEN archived THEN archived_at ELSE now() END
+                   ELSE NULL END,
+               locked = CASE WHEN p_patch ? 'locked' THEN (p_patch ->> 'locked')::boolean ELSE locked END,
+               pinned = CASE WHEN p_patch ? 'pinned' THEN (p_patch ->> 'pinned')::boolean ELSE pinned END,
+               applied_tags = CASE WHEN p_patch ? 'applied_tags' THEN v_tags ELSE applied_tags END,
+               auto_archive_duration = CASE WHEN p_patch ? 'auto_archive_duration'
+                   THEN (p_patch ->> 'auto_archive_duration')::integer ELSE auto_archive_duration END
+         WHERE id = p_thread_id;
+    EXCEPTION WHEN SQLSTATE 'HF002' THEN
+        GET STACKED DIAGNOSTICS v_noted = PG_EXCEPTION_DETAIL;
+        PERFORM set_config('harmony.automod_thread_bot', '', true);
+        PERFORM public.forum_post_blocked(v_noted::jsonb);
+        RETURN NULL;
+    END;
+    IF p_patch ? 'name' THEN
+        PERFORM set_config('harmony.automod_thread_bot', '', true);
+        PERFORM set_config('harmony.automod_noted', '', true);
+    END IF;
     RETURN p_thread_id;
 END;
 $$;
@@ -391,6 +458,7 @@ DECLARE
     v_withheld boolean;
     v_starter_author text;
     v_starter_at timestamptz;
+    v_noted text;
 BEGIN
     IF p_bot_id IS NULL OR NOT EXISTS (SELECT 1 FROM public.bots WHERE id = p_bot_id) THEN
         RAISE EXCEPTION 'Bot not found' USING ERRCODE = 'P0002';
@@ -472,73 +540,85 @@ BEGIN
             'avatar_url', CASE WHEN p_discord_user->>'avatar_url' ~ '^https://' THEN left(p_discord_user->>'avatar_url', 2048) END)));
     END IF;
 
-    IF p_parent_message_id IS NOT NULL THEN
-        SELECT m.id, m.channel_id, m.user_id, m.thread_id, m.is_system
-          INTO v_parent
-          FROM public.messages m
-         WHERE m.id = p_parent_message_id;
-        IF NOT FOUND OR v_parent.channel_id IS DISTINCT FROM p_channel_id OR v_parent.thread_id IS NOT NULL THEN
-            RAISE EXCEPTION 'Message not found in this channel' USING ERRCODE = 'P0002';
-        END IF;
+    PERFORM set_config('harmony.automod_noted', '[]', true);
+    PERFORM set_config('harmony.automod_thread_bot',
+        jsonb_build_object('bot_id', p_bot_id, 'discord_user', v_notice -> 'discord_user')::text, true);
+    BEGIN
+        IF p_parent_message_id IS NOT NULL THEN
+            SELECT m.id, m.channel_id, m.user_id, m.thread_id, m.is_system
+              INTO v_parent
+              FROM public.messages m
+             WHERE m.id = p_parent_message_id;
+            IF NOT FOUND OR v_parent.channel_id IS DISTINCT FROM p_channel_id OR v_parent.thread_id IS NOT NULL THEN
+                RAISE EXCEPTION 'Message not found in this channel' USING ERRCODE = 'P0002';
+            END IF;
 
-        -- One thread per message, as create_thread; an existing one is paired and returned.
-        PERFORM pg_advisory_xact_lock(hashtext('create_thread:' || p_parent_message_id::text));
-        SELECT t.id INTO v_thread_id FROM public.threads t WHERE t.parent_message_id = p_parent_message_id;
+            -- One thread per message, as create_thread; an existing one is paired and returned.
+            PERFORM pg_advisory_xact_lock(hashtext('create_thread:' || p_parent_message_id::text));
+            SELECT t.id INTO v_thread_id FROM public.threads t WHERE t.parent_message_id = p_parent_message_id;
 
-        IF v_thread_id IS NULL THEN
-            INSERT INTO public.threads (channel_id, parent_message_id, name, created_by, auto_archive_duration)
-            VALUES (p_channel_id, p_parent_message_id, v_name, NULL, COALESCE(p_auto_archive_duration, 1440))
-            RETURNING id INTO v_thread_id;
+            IF v_thread_id IS NULL THEN
+                INSERT INTO public.threads (channel_id, parent_message_id, name, created_by, auto_archive_duration)
+                VALUES (p_channel_id, p_parent_message_id, v_name, NULL, COALESCE(p_auto_archive_duration, 1440))
+                RETURNING id INTO v_thread_id;
 
-            INSERT INTO public.thread_members (thread_id, user_id)
-            SELECT v_thread_id, v_parent.user_id
-             WHERE v_parent.user_id IS NOT NULL
-               AND public.can_view_channel(v_parent.user_id, p_channel_id)
-            ON CONFLICT (thread_id, user_id) DO NOTHING;
+                INSERT INTO public.thread_members (thread_id, user_id)
+                SELECT v_thread_id, v_parent.user_id
+                 WHERE v_parent.user_id IS NOT NULL
+                   AND public.can_view_channel(v_parent.user_id, p_channel_id)
+                ON CONFLICT (thread_id, user_id) DO NOTHING;
 
-            UPDATE public.threads
-               SET member_count = (SELECT count(*) FROM public.thread_members WHERE thread_id = v_thread_id)
-             WHERE id = v_thread_id;
+                UPDATE public.threads
+                   SET member_count = (SELECT count(*) FROM public.thread_members WHERE thread_id = v_thread_id)
+                 WHERE id = v_thread_id;
 
+                INSERT INTO public.messages (channel_id, content, is_system, metadata)
+                VALUES (p_channel_id,
+                        '[{"type": "text", "text": "started a thread"}]'::jsonb, true,
+                        v_notice || jsonb_build_object('thread_id', v_thread_id));
+            END IF;
+        ELSE
+            -- harmony.post_start_thread_id: the id a reopened post keeps (bot_reopen_post_start).
+            v_thread_id := COALESCE(NULLIF(current_setting('harmony.post_start_thread_id', true), '')::uuid, gen_random_uuid());
             INSERT INTO public.messages (channel_id, content, is_system, metadata)
             VALUES (p_channel_id,
                     '[{"type": "text", "text": "started a thread"}]'::jsonb, true,
-                    v_notice || jsonb_build_object('thread_id', v_thread_id));
+                    v_notice || jsonb_build_object('thread_id', v_thread_id, 'standalone', true))
+            RETURNING id INTO v_notice_id;
+
+            PERFORM set_config('harmony.forum_post_open', 'on', true);
+            INSERT INTO public.threads (id, channel_id, parent_message_id, name, created_by, auto_archive_duration, applied_tags)
+            VALUES (v_thread_id, p_channel_id, v_notice_id, v_name, NULL, COALESCE(p_auto_archive_duration, 1440), v_tags);
+            PERFORM set_config('harmony.forum_post_open', '', true);
+
+            -- A post awaits its first message. A withheld title keeps neither the title nor its author.
+            IF v_type = 15 THEN
+                INSERT INTO public.bot_post_starts (thread_id, bot_id, channel_id, args)
+                VALUES (v_thread_id, p_bot_id, p_channel_id, jsonb_strip_nulls(jsonb_build_object(
+                    'name', v_name,
+                    'discord_thread_id', p_discord_thread_id,
+                    'discord_user', CASE WHEN NOT v_withheld THEN v_notice -> 'discord_user' END,
+                    'starter_discord_user_id', CASE WHEN NOT v_withheld THEN p_starter_discord_user_id END,
+                    'created_at', p_created_at,
+                    'applied_tags', to_jsonb(v_tags),
+                    'auto_archive_duration', p_auto_archive_duration)))
+                ON CONFLICT (thread_id) DO UPDATE SET args = EXCLUDED.args, opened_at = now(), discarded_at = NULL;
+            END IF;
         END IF;
-    ELSE
-        -- harmony.post_start_thread_id: the id a reopened post keeps (bot_reopen_post_start).
-        v_thread_id := COALESCE(NULLIF(current_setting('harmony.post_start_thread_id', true), '')::uuid, gen_random_uuid());
-        INSERT INTO public.messages (channel_id, content, is_system, metadata)
-        VALUES (p_channel_id,
-                '[{"type": "text", "text": "started a thread"}]'::jsonb, true,
-                v_notice || jsonb_build_object('thread_id', v_thread_id, 'standalone', true))
-        RETURNING id INTO v_notice_id;
 
-        PERFORM set_config('harmony.forum_post_open', 'on', true);
-        INSERT INTO public.threads (id, channel_id, parent_message_id, name, created_by, auto_archive_duration, applied_tags)
-        VALUES (v_thread_id, p_channel_id, v_notice_id, v_name, NULL, COALESCE(p_auto_archive_duration, 1440), v_tags);
-        PERFORM set_config('harmony.forum_post_open', '', true);
-
-        -- A post awaits its first message. A withheld title keeps neither the title nor its author.
-        IF v_type = 15 THEN
-            INSERT INTO public.bot_post_starts (thread_id, bot_id, channel_id, args)
-            VALUES (v_thread_id, p_bot_id, p_channel_id, jsonb_strip_nulls(jsonb_build_object(
-                'name', v_name,
-                'discord_thread_id', p_discord_thread_id,
-                'discord_user', CASE WHEN NOT v_withheld THEN v_notice -> 'discord_user' END,
-                'starter_discord_user_id', CASE WHEN NOT v_withheld THEN p_starter_discord_user_id END,
-                'created_at', p_created_at,
-                'applied_tags', to_jsonb(v_tags),
-                'auto_archive_duration', p_auto_archive_duration)))
-            ON CONFLICT (thread_id) DO UPDATE SET args = EXCLUDED.args, opened_at = now(), discarded_at = NULL;
+        IF v_bridge_id IS NOT NULL THEN
+            INSERT INTO public.discord_bridge_threads (thread_id, bridge_id, discord_thread_id)
+            VALUES (v_thread_id, v_bridge_id, p_discord_thread_id)
+            ON CONFLICT (thread_id) DO NOTHING;
         END IF;
-    END IF;
-
-    IF v_bridge_id IS NOT NULL THEN
-        INSERT INTO public.discord_bridge_threads (thread_id, bridge_id, discord_thread_id)
-        VALUES (v_thread_id, v_bridge_id, p_discord_thread_id)
-        ON CONFLICT (thread_id) DO NOTHING;
-    END IF;
+    EXCEPTION WHEN SQLSTATE 'HF002' THEN
+        GET STACKED DIAGNOSTICS v_noted = PG_EXCEPTION_DETAIL;
+        PERFORM set_config('harmony.automod_thread_bot', '', true);
+        PERFORM public.forum_post_blocked(v_noted::jsonb);
+        RETURN NULL;
+    END;
+    PERFORM set_config('harmony.automod_thread_bot', '', true);
+    PERFORM set_config('harmony.automod_noted', '', true);
 
     RETURN v_thread_id;
 END;

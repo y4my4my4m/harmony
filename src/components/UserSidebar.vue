@@ -1150,8 +1150,13 @@ onUnmounted(() => {
   if (roleReloadTimer) clearTimeout(roleReloadTimer);
 });
 
+// A roles read lands only while it is the newest and its server is still the one open.
+let rolesLoadSeq = 0;
+
 const loadServerRolesAndAssignments = async (serverId: string) => {
   if (!serverId || rolesLoadedForServer.value === serverId) return;
+  const seq = ++rolesLoadSeq;
+  const current = () => seq === rolesLoadSeq && serverId === serverChannelStore.currentServerId;
   
   try {
     // Member roles come from the roles store: with the member list, or per member on demand.
@@ -1159,11 +1164,12 @@ const loadServerRolesAndAssignments = async (serverId: string) => {
       roleService.getServerRoles(serverId),
       serverRolesStore.ensureServerLoaded(serverId),
     ]);
+    if (!current()) return;
     serverRoles.value = roles;
   } catch (error) {
     debug.error('Failed to load server roles:', error);
   } finally {
-    rolesLoadedForServer.value = serverId;
+    if (current()) rolesLoadedForServer.value = serverId;
   }
 };
 

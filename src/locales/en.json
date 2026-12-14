@@ -8836,7 +8836,9 @@
       "backToChannel": "Back to channel",
       "channelFallback": "channel",
       "renameMessage": "Rename this thread.",
-      "deleteConfirm": "Are you sure you want to delete \"{name}\"? This cannot be undone."
+      "deleteConfirm": "Are you sure you want to delete \"{name}\"? This cannot be undone.",
+      "deleteRefused": "Only a moderator can delete this thread: it is locked, or someone else has replied in it.",
+      "deleteFailed": "Could not delete the thread"
     },
     "header": {
       "pinnedCount": "{count} pinned message | {count} pinned messages",

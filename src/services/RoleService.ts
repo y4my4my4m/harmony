@@ -173,7 +173,7 @@ export function permissionsToBitmask(permissions: Record<Permission, boolean> | 
 }
 
 /**
- * Every bit this client names. A role or override update sends it as the harmony-permission-bits
+ * Every bit this client names. A role or override write sends it as the harmony-permission-bits
  * preference; the bits a write does not name keep their stored value
  * (keep_unnamed_permission_bits). An instance before 1.9.10 ignores the preference.
  */
@@ -478,6 +478,7 @@ class RoleService {
           icon_url: params.icon_url,
           unicode_emoji: params.unicode_emoji,
         })
+        .setHeader('Prefer', NAMED_BITS_PREFERENCE)
         .select()
         .single()
 
@@ -1082,6 +1083,7 @@ class RoleService {
             allow_permissions: allowStr,
             deny_permissions: denyStr,
           })
+          .setHeader('Prefer', NAMED_BITS_PREFERENCE)
         if (insErr) throw insErr
       }
 

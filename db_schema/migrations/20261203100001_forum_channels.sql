@@ -24,18 +24,25 @@
 -- and deletes others' threads, edits locked ones and applies moderated tags, in every channel,
 -- as Discord's. Thread moderation required MANAGE_CHANNELS before: every role, and every
 -- channel and category override allow and deny, holding MANAGE_CHANNELS gains MANAGE_THREADS
--- once, when this migration first names the bit.
+-- once, when this migration first names the bit, and a mask without MANAGE_CHANNELS loses a bit
+-- 32 stored before then: no earlier version names, grants or reads bit 32, so one stored was
+-- written past the client (a raw request of a MANAGE_ROLES holder) and grants nothing. Grants
+-- made through 1.9.10 follow the block, which runs once.
 --
 -- A client's write to server_roles.permissions, or to a channel override's allow and deny,
--- changes the bits it names: the decimal mask of the harmony-permission-bits preference (Prefer
--- request header, RFC 7240), else bits 0 to 31, the 32 permissions a client before 1.9.10
--- knows. Every other bit keeps its stored value (keep_unnamed_permission_bits), except
--- MANAGE_THREADS in a write without the preference that changes MANAGE_CHANNELS: it follows
--- MANAGE_CHANNELS.
+-- inserted or updated, changes the bits it names: the decimal mask of the
+-- harmony-permission-bits preference (Prefer request header, RFC 7240), else bits 0 to 31, the
+-- 32 permissions a client before 1.9.10 knows. Every other bit keeps its stored value, none on
+-- an insert (keep_unnamed_permission_bits), except MANAGE_THREADS in a write without the
+-- preference that changes MANAGE_CHANNELS: it follows MANAGE_CHANNELS. A bit
+-- permission_bit_names() does not name is never a client's to write.
 --
 -- A deleted thread's messages are deleted with it, in every channel, on a host and on a copy
 -- (delete_thread_messages), except outside a forum when the thread goes with its parent message:
 -- messages_thread_id_fkey then leaves them as top-level messages of the channel.
+--
+-- Deleting a thread: MANAGE_THREADS or the server's owner, on a server hosted here; its creator
+-- while it is unlocked and every message in it is the creator's (threads_delete_authorized).
 --
 -- Sending (channel_send_permission): a top-level message needs SEND_MESSAGES, and a client sends
 -- none in a forum (refuse_forum_top_level_message); a thread reply
@@ -73,6 +80,23 @@ BEGIN
     IF 'MANAGE_THREADS' = ANY (public.permission_bit_names()) THEN
         RETURN;
     END IF;
+    UPDATE public.server_roles
+       SET permissions = permissions & ~(1::bigint << 32)
+     WHERE (permissions & ((1::bigint << 32) | 4)) = (1::bigint << 32);
+    UPDATE public.channel_permission_overrides
+       SET allow_permissions = CASE WHEN (COALESCE(allow_permissions, 0) & 4) = 0
+                                    THEN allow_permissions & ~(1::bigint << 32) ELSE allow_permissions END,
+           deny_permissions = CASE WHEN (COALESCE(deny_permissions, 0) & 4) = 0
+                                   THEN deny_permissions & ~(1::bigint << 32) ELSE deny_permissions END
+     WHERE (COALESCE(allow_permissions, 0) & ((1::bigint << 32) | 4)) = (1::bigint << 32)
+        OR (COALESCE(deny_permissions, 0) & ((1::bigint << 32) | 4)) = (1::bigint << 32);
+    UPDATE public.channel_category_permission_overrides
+       SET allow_permissions = CASE WHEN (allow_permissions & 4) = 0
+                                    THEN allow_permissions & ~(1::bigint << 32) ELSE allow_permissions END,
+           deny_permissions = CASE WHEN (deny_permissions & 4) = 0
+                                   THEN deny_permissions & ~(1::bigint << 32) ELSE deny_permissions END
+     WHERE (allow_permissions & ((1::bigint << 32) | 4)) = (1::bigint << 32)
+        OR (deny_permissions & ((1::bigint << 32) | 4)) = (1::bigint << 32);
     UPDATE public.server_roles r
        SET permissions = r.permissions | (1::bigint << 32)
       FROM public.servers s
@@ -121,9 +145,11 @@ AS $$
         'USE_SOUNDBOARD','USE_EXTERNAL_SOUNDS','MANAGE_THREADS']
 $$;
 
--- A client's write changes the permission bits it names; the others keep their stored value.
--- The named bits are the decimal mask of the harmony-permission-bits preference of the Prefer
--- request header (RFC 7240; PostgREST ignores a preference it does not know), else bits 0 to 31.
+-- A client's write changes the permission bits it names; the others keep their stored value, an
+-- inserted row none. The named bits are the decimal mask of the harmony-permission-bits
+-- preference of the Prefer request header (RFC 7240; PostgREST ignores a preference it does not
+-- know), else bits 0 to 31, else, in an insert that sets bit 32 in a mask, bits 0 to 32. A bit
+-- from 33 up is named by no client: permission_bit_names() names bits 0 to 32.
 -- A client before 1.9.10 builds each mask from the 32 names it knows and sends no preference; in
 -- its write MANAGE_THREADS (bit 32) follows MANAGE_CHANNELS (bit 2) where the write changes
 -- MANAGE_CHANNELS, as the grant above: in a role's mask, and in an override's allow and deny each.
@@ -136,6 +162,7 @@ LANGUAGE plpgsql
 SET search_path = public, pg_temp
 AS $$
 DECLARE
+    v_known CONSTANT bigint := (1::bigint << 33) - 1;
     v_preferred bigint;
     v_named bigint;
     v_old bigint[];
@@ -148,14 +175,24 @@ BEGIN
     END IF;
     v_preferred := substring(NULLIF(current_setting('request.headers', true), '')::jsonb ->> 'prefer'
                              FROM '(?:^|[,;[:space:]])harmony-permission-bits=([0-9]{1,18})(?:$|[,;[:space:]])')::bigint;
-    v_named := COALESCE(v_preferred, (1::bigint << 32) - 1);
     IF TG_TABLE_NAME = 'server_roles' THEN
-        v_old := ARRAY[COALESCE(OLD.permissions, 0)];
         v_new := ARRAY[COALESCE(NEW.permissions, 0)];
+        v_old := ARRAY[0::bigint];
+        IF TG_OP = 'UPDATE' THEN
+            v_old := ARRAY[COALESCE(OLD.permissions, 0)];
+        END IF;
     ELSE
-        v_old := ARRAY[COALESCE(OLD.allow_permissions, 0), COALESCE(OLD.deny_permissions, 0)];
         v_new := ARRAY[COALESCE(NEW.allow_permissions, 0), COALESCE(NEW.deny_permissions, 0)];
+        v_old := ARRAY[0::bigint, 0::bigint];
+        IF TG_OP = 'UPDATE' THEN
+            v_old := ARRAY[COALESCE(OLD.allow_permissions, 0), COALESCE(OLD.deny_permissions, 0)];
+        END IF;
     END IF;
+    IF v_preferred IS NULL AND TG_OP = 'INSERT'
+       AND ((v_new[1] | COALESCE(v_new[2], 0)) & (1::bigint << 32)) <> 0 THEN
+        v_preferred := (1::bigint << 33) - 1;
+    END IF;
+    v_named := COALESCE(v_preferred, (1::bigint << 32) - 1) & v_known;
     FOR v_i IN 1 .. cardinality(v_new) LOOP
         IF v_preferred IS NULL AND ((v_new[v_i] # v_old[v_i]) & 4) <> 0 THEN
             v_new[v_i] := (v_new[v_i] & v_named) | (v_old[v_i] & ~v_named & ~(1::bigint << 32))
@@ -185,12 +222,12 @@ REVOKE ALL ON FUNCTION public.keep_unnamed_permission_bits() FROM PUBLIC, anon, 
 -- masks as they will be stored.
 DROP TRIGGER IF EXISTS a_server_roles_bits_named ON public.server_roles;
 CREATE TRIGGER a_server_roles_bits_named
-    BEFORE UPDATE OF permissions ON public.server_roles
+    BEFORE INSERT OR UPDATE OF permissions ON public.server_roles
     FOR EACH ROW EXECUTE FUNCTION public.keep_unnamed_permission_bits();
 
 DROP TRIGGER IF EXISTS a_channel_overrides_bits_named ON public.channel_permission_overrides;
 CREATE TRIGGER a_channel_overrides_bits_named
-    BEFORE UPDATE OF allow_permissions, deny_permissions ON public.channel_permission_overrides
+    BEFORE INSERT OR UPDATE OF allow_permissions, deny_permissions ON public.channel_permission_overrides
     FOR EACH ROW EXECUTE FUNCTION public.keep_unnamed_permission_bits();
 
 -- ---------------------------------------------------------------------------
@@ -375,20 +412,33 @@ CREATE TRIGGER a_threads_forum_rules
     FOR EACH ROW EXECUTE FUNCTION public.apply_forum_thread_rules();
 
 -- A deleted tag leaves the posts that carry it. Copies apply the deletion from the forum's own
--- update, so the cascade queues no thread update (trigger_queue_thread_federation).
+-- update, so the cascade queues no thread update (trigger_queue_thread_federation), and the
+-- forum's one forum:update stands for the posts' changes: under harmony.forum_tag_cascade a post
+-- broadcasts nothing (broadcast_thread_change) and takes no THREAD_UPDATE stamp
+-- (stamp_thread_state_change). The settings RPCs of a forum hosted here send it
+-- (forum_changed); on a copy this trigger does. 5,000 tagged posts, supabase/postgres 15.8.1.060
+-- with the realtime.send stub of scripts/test-db/supabase-compat.sql: 0.8 to 0.9 s, against 1.0
+-- to 1.6 s with a broadcast and a stamp per post (broadcast_thread_change 0.68 s of it).
 CREATE OR REPLACE FUNCTION public.forum_tag_deleted()
 RETURNS trigger
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $$
+DECLARE
+    v_posts integer;
 BEGIN
     PERFORM set_config('harmony.forum_tag_cascade', 'on', true);
     UPDATE public.threads
        SET applied_tags = array_remove(applied_tags, OLD.id)
      WHERE channel_id = OLD.channel_id
        AND applied_tags @> ARRAY[OLD.id];
+    GET DIAGNOSTICS v_posts = ROW_COUNT;
     PERFORM set_config('harmony.forum_tag_cascade', '', true);
+    IF v_posts > 0 AND EXISTS (SELECT 1 FROM public.channels c JOIN public.servers s ON s.id = c.server_id
+                                WHERE c.id = OLD.channel_id AND s.is_local_server IS NOT TRUE) THEN
+        PERFORM public.forum_changed(OLD.channel_id);
+    END IF;
     RETURN NULL;
 END;
 $$;
@@ -445,23 +495,51 @@ BEGIN
 END;
 $$;
 
--- Creator, or the owner or a MANAGE_THREADS holder of a server hosted here.
+-- True when every message of thread p_thread_id but the server's own rows is p_user_id's. Reads
+-- past messages' policies: a history cutoff hides no reply from it.
+CREATE OR REPLACE FUNCTION harmony_private.thread_holds_only(p_thread_id uuid, p_user_id uuid)
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+    SELECT NOT EXISTS (SELECT 1 FROM public.messages m
+                        WHERE m.thread_id = p_thread_id
+                          AND m.is_system IS NOT TRUE
+                          AND m.user_id IS DISTINCT FROM p_user_id)
+$$;
+
+REVOKE ALL ON FUNCTION harmony_private.thread_holds_only(uuid, uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION harmony_private.thread_holds_only(uuid, uuid) TO authenticated, service_role;
+
+-- Update: the creator, or the owner or a MANAGE_THREADS holder of a server hosted here. Delete:
+-- the owner or a MANAGE_THREADS holder of a server hosted here, or the creator while the thread
+-- is unlocked and holds no one else's message, as Discord leaves a thread with others' replies
+-- to Manage Threads.
 DO $$
 DECLARE
-    v_threads CONSTANT text := $p$(
-        channel_id IN (SELECT public.current_user_viewable_channel_ids())
-        AND (created_by = (SELECT public.get_current_profile_id())
-             OR EXISTS (SELECT 1 FROM public.servers s
+    v_moderator CONSTANT text := $p$EXISTS (SELECT 1 FROM public.servers s
                          WHERE s.id = (SELECT c.server_id FROM public.channels c WHERE c.id = threads.channel_id)
                            AND s.is_local_server
                            AND (s.owner = (SELECT public.get_current_profile_id())
                                 OR public.has_permission((SELECT public.get_current_profile_id()), s.id,
-                                                         'MANAGE_THREADS', threads.channel_id)))))$p$;
+                                                         'MANAGE_THREADS', threads.channel_id)))$p$;
+    v_update CONSTANT text := format($p$(
+        channel_id IN (SELECT public.current_user_viewable_channel_ids())
+        AND (created_by = (SELECT public.get_current_profile_id())
+             OR %s))$p$, v_moderator);
+    v_delete CONSTANT text := format($p$(
+        channel_id IN (SELECT public.current_user_viewable_channel_ids())
+        AND ((created_by = (SELECT public.get_current_profile_id())
+              AND locked IS NOT TRUE
+              AND harmony_private.thread_holds_only(id, created_by))
+             OR %s))$p$, v_moderator);
 BEGIN
     DROP POLICY IF EXISTS threads_update_authorized ON public.threads;
-    EXECUTE format('CREATE POLICY threads_update_authorized ON public.threads FOR UPDATE TO authenticated USING %1$s WITH CHECK %1$s', v_threads);
+    EXECUTE format('CREATE POLICY threads_update_authorized ON public.threads FOR UPDATE TO authenticated USING %1$s WITH CHECK %1$s', v_update);
     DROP POLICY IF EXISTS threads_delete_authorized ON public.threads;
-    EXECUTE format('CREATE POLICY threads_delete_authorized ON public.threads FOR DELETE TO authenticated USING %s', v_threads);
+    EXECUTE format('CREATE POLICY threads_delete_authorized ON public.threads FOR DELETE TO authenticated USING %s', v_delete);
 END;
 $$;
 
@@ -474,7 +552,9 @@ $$;
 -- One DELETE under harmony.history_import: the rows broadcast and federate nothing
 -- (20261110900004). thread:delete (broadcast_thread_change) and the thread's Delete
 -- (trigger_queue_thread_delete_federation) stand for them; a copy on 1.9.10 deletes them by this
--- trigger, a copy on an older version keeps them as messages of its channel.
+-- trigger, a copy on an older version keeps them as messages of its channel. A message of the
+-- thread that another thread starts from goes first, outside the flag: that thread goes with its
+-- parent message as anywhere else, with its own broadcast and Delete.
 --
 -- AFTER DELETE: while the thread row is there, thread_message_delete_handler writes it and
 -- delete_emptied_thread deletes it, and the outer DELETE fails on the changed row.
@@ -498,6 +578,9 @@ BEGIN
         RETURN NULL;
     END IF;
 
+    DELETE FROM public.messages m
+     WHERE m.thread_id = OLD.id
+       AND EXISTS (SELECT 1 FROM public.threads n WHERE n.parent_message_id = m.id);
     PERFORM set_config('harmony.history_import', 'true', true);
     DELETE FROM public.messages m WHERE m.thread_id = OLD.id;
     IF v_forum THEN
@@ -549,7 +632,12 @@ CREATE TRIGGER a_messages_forum_top_level
     BEFORE INSERT ON public.messages
     FOR EACH ROW EXECUTE FUNCTION public.refuse_forum_top_level_message();
 
--- Permission a message of p_user_id in thread p_thread_id needs (none: a top-level message).
+-- Permission a message of p_user_id in thread p_thread_id needs (none: a top-level message). The
+-- creator's first message in its own forum post is the starter: SEND_MESSAGES, also after
+-- another member's reply arrived first (a federated post settled from a stub). A caller with a
+-- profile hears SEND_MESSAGES_IN_THREADS, as for an unknown thread, of a thread in a channel it
+-- cannot view (can_view_channel). A reply in an unlocked thread by anyone but a forum post's
+-- creator reads nothing more than the thread and its channel.
 CREATE OR REPLACE FUNCTION public.channel_send_permission(p_thread_id uuid, p_user_id uuid)
 RETURNS text
 LANGUAGE sql
@@ -559,9 +647,17 @@ SET search_path = public, pg_temp
 AS $$
     SELECT CASE
         WHEN p_thread_id IS NULL THEN 'SEND_MESSAGES'
+        WHEN t.locked IS NOT TRUE
+             AND (c.type = 15 AND t.created_by = p_user_id
+                  AND (t.message_count = 0
+                       OR NOT EXISTS (SELECT 1 FROM public.messages m
+                                       WHERE m.thread_id = t.id AND m.user_id = p_user_id))) IS NOT TRUE
+            THEN 'SEND_MESSAGES_IN_THREADS'
+        WHEN public.get_current_profile_id() IS NOT NULL
+             AND NOT public.can_view_channel(public.get_current_profile_id(), t.channel_id)
+            THEN 'SEND_MESSAGES_IN_THREADS'
         WHEN t.locked IS TRUE THEN 'MANAGE_THREADS'
-        WHEN c.type = 15 AND t.created_by = p_user_id AND t.message_count = 0 THEN 'SEND_MESSAGES'
-        ELSE 'SEND_MESSAGES_IN_THREADS'
+        ELSE 'SEND_MESSAGES'
     END
       FROM (SELECT 1) one
       LEFT JOIN public.threads t ON t.id = p_thread_id

@@ -64,8 +64,10 @@ async function upsertApproval(req: DeviceApprovalRequest) {
     void maybeClearOwnPendingAfterUnlock()
     return
   }
-  if (!currentUserId) return
-  if (!(await deviceIdentityService.canActAsApprover(currentUserId, req))) return
+  const userId = currentUserId
+  if (!userId) return
+  if (!(await deviceIdentityService.canActAsApprover(userId, req))) return
+  if (userId !== currentUserId) return
 
   const idx = pendingApprovals.value.findIndex(r => r.id === req.id)
   if (idx >= 0) pendingApprovals.value[idx] = req
@@ -83,11 +85,23 @@ function removeApproval(id: string) {
 
 async function refreshOwnPending(userId: string) {
   try {
-    ownPendingRequest.value = await deviceIdentityService.getOwnPendingApproval(userId)
+    const own = await deviceIdentityService.getOwnPendingApproval(userId)
+    if (userId !== currentUserId) return
+    ownPendingRequest.value = own
     await maybeClearOwnPendingAfterUnlock()
   } catch {
-    ownPendingRequest.value = null
+    if (userId === currentUserId) ownPendingRequest.value = null
   }
+}
+
+/** Sign-out: the account's requests, its waiting card and their timers leave with it. */
+export function resetDeviceApprovals(): void {
+  currentUserId = null
+  pendingApprovals.value = []
+  ownPendingRequest.value = null
+  ownPendingDismissed.value = false
+  expiryTimers.forEach(clearTimeout)
+  expiryTimers.clear()
 }
 
 /**
@@ -169,9 +183,11 @@ export function useDeviceApprovals() {
     // Seed with pending requests raised while offline.
     try {
       const existing = await deviceIdentityService.listPendingApprovals(userId)
-      pendingApprovals.value = existing
-      existing.forEach(scheduleExpiry)
-      await refreshOwnPending(userId)
+      if (userId === currentUserId) {
+        pendingApprovals.value = existing
+        existing.forEach(scheduleExpiry)
+        await refreshOwnPending(userId)
+      }
     } catch { /* non-fatal */ }
 
     offFns.push(

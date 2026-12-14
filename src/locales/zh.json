@@ -8836,7 +8836,9 @@
       "backToChannel": "返回频道",
       "channelFallback": "频道",
       "renameMessage": "重命名此子区。",
-      "deleteConfirm": "确定要删除“{name}”吗？此操作无法撤销。"
+      "deleteConfirm": "确定要删除“{name}”吗？此操作无法撤销。",
+      "deleteRefused": "只有版主可以删除此子区：它已被锁定，或有其他人在其中回复过。",
+      "deleteFailed": "无法删除子区"
     },
     "header": {
       "pinnedCount": "{count} 条置顶消息",

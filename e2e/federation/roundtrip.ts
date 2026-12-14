@@ -87,10 +87,15 @@
 // What a client or anonymous caller may name, under RLS and through the routes (cases/clientAuthority.ts).
 // A thread emptied by a deletion goes with its last message here and leaves as the Group's
 // Delete; a copy's thread waits for its Group's Delete (cases/emptyThread.ts).
-// A member's forum post settles with its first message, under the ChatThread read from its
-// creator's instance where a tag is required, or waits for it; no thread takes another's parent;
-// a thread's Delete takes its messages only with harmony:withMessages (cases/forumStubs.ts). A Drive link's file leaves for an author who may attach
-// it, once, never to the public audience by a server share, with its link (cases/driveLinkAuthors.ts).
+// A member's forum post settles with its first message under its ChatThread, held or read from
+// its creator's instance, or waits for it; no thread takes another's parent;
+// a thread's Delete takes its messages only with harmony:withMessages (cases/forumStubs.ts). A
+// post another member's reply opens first settles under its own creator, keeping the messages
+// their authors could send there (cases/forumReplyFirst.ts).
+// A copy before 1.9.10 is told of each message a deleted thread took (cases/threadDeleteOlderCopies.ts).
+// A Drive link's file leaves to a host that takes it as a link, once, never to the public audience
+// by a server share, with its link (cases/driveLinkAuthors.ts); the host takes it without Attach
+// Files, and a link by file id carries no public file (cases/driveLinkHosts.ts).
 // The proxy authenticates its caller with a Supabase JWT; roundtrip.ts signs
 // those itself and gateway.conf answers /auth/v1/user (auth-user-shim.sql).
 //
@@ -183,6 +188,9 @@ import { caseClaimedFields } from './cases/claimedFields.ts'
 import { caseRoomBoundaries } from './cases/roomBoundaries.ts'
 import { caseForumStubs } from './cases/forumStubs.ts'
 import { caseDriveLinkAuthors } from './cases/driveLinkAuthors.ts'
+import { caseDriveLinkHosts } from './cases/driveLinkHosts.ts'
+import { caseForumReplyFirst } from './cases/forumReplyFirst.ts'
+import { caseThreadDeleteOlderCopies } from './cases/threadDeleteOlderCopies.ts'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const BACKEND_ROOT = process.env.HMFED_BACKEND_ROOT ?? path.resolve(__dirname, '../../federation-backend')
@@ -3037,6 +3045,14 @@ async function main() {
         hostedServer: PRIV_SERVER, hostedChannel: PRIV_GENERAL, remoteRef: REMOTE_REF, remoteChannel: REMOTE_CHANNEL,
       },
     })
+    await caseThreadDeleteOlderCopies({
+      db, peer, instanceDomain: INSTANCE_DOMAIN, backendRoot: BACKEND_ROOT, assert, eq,
+      asUser: (auth) => createClient(env.HMFED_SUPABASE_URL, env.HMFED_SUPABASE_ANON_KEY, {
+        auth: { autoRefreshToken: false, persistSession: false },
+        global: { headers: { Authorization: `Bearer ${userToken(auth, env.HMFED_JWT_SECRET)}` } },
+      }),
+      ids: { alice: ALICE, aliceAuth: ALICE_AUTH, remote: REMOTE, hostedServer: PRIV_SERVER, hostedChannel: PRIV_GENERAL },
+    })
     await caseApConformance({
       db, peer, localUrl, instanceDomain: INSTANCE_DOMAIN, backendRoot: BACKEND_ROOT, post, signedHeaders, get, assert, eq,
       ids: { alice: ALICE, carol: CAROL, remote: REMOTE, pubServer: PUB_SERVER },
@@ -3101,6 +3117,10 @@ async function main() {
         alice: ALICE, bob: BOB, remote: REMOTE, hostedServer: PRIV_SERVER, hostedChannel: PRIV_GENERAL,
         pubServer: PUB_SERVER, pubGeneral: PUB_GENERAL, remoteRef: REMOTE_REF, remoteChannel: REMOTE_CHANNEL,
       },
+    })
+    await caseDriveLinkHosts({
+      db, peer, localUrl, instanceDomain: INSTANCE_DOMAIN, backendRoot: BACKEND_ROOT, post, signedHeaders, assert, eq,
+      ids: { alice: ALICE, remote: REMOTE, hostedServer: PRIV_SERVER, hostedChannel: PRIV_GENERAL },
     })
     await caseMemberRemoval({
       db, peer, localUrl, instanceDomain: INSTANCE_DOMAIN, backendRoot: BACKEND_ROOT, post, signedHeaders, assert, eq,
@@ -3182,6 +3202,10 @@ async function main() {
         alice: ALICE, aliceAuth: ALICE_AUTH, bob: BOB, remote: REMOTE, hostedServer: PRIV_SERVER, hostedChannel: PRIV_GENERAL,
         remoteRef: REMOTE_REF, remoteChannel: REMOTE_CHANNEL,
       },
+    })
+    await caseForumReplyFirst({
+      db, peer, localUrl, instanceDomain: INSTANCE_DOMAIN, post, signedHeaders, assert, eq,
+      ids: { remote: REMOTE, hostedServer: PRIV_SERVER },
     })
     await caseDiscovery({
       db, peer, localUrl, instanceDomain: INSTANCE_DOMAIN, backendRoot: BACKEND_ROOT, env, get, signedGetHeaders, assert, eq,

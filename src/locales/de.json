@@ -8836,7 +8836,9 @@
       "backToChannel": "Zurück zum Kanal",
       "channelFallback": "Kanal",
       "renameMessage": "Benenne diesen Thread um.",
-      "deleteConfirm": "Möchtest du „{name}“ wirklich löschen? Das kann nicht rückgängig gemacht werden."
+      "deleteConfirm": "Möchtest du „{name}“ wirklich löschen? Das kann nicht rückgängig gemacht werden.",
+      "deleteRefused": "Nur Moderatoren können diesen Thread löschen: Er ist gesperrt, oder jemand anderes hat darin geantwortet.",
+      "deleteFailed": "Der Thread konnte nicht gelöscht werden"
     },
     "header": {
       "pinnedCount": "{count} angeheftete Nachricht | {count} angeheftete Nachrichten",

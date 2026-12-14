@@ -241,8 +241,11 @@ export async function getChannelBotCommands(
       })
       if (error) throw error
       const commands = Array.isArray(data) ? (data as ChannelBotCommand[]) : []
-      userDataService.primeBots(commands.map(command => command.bot))
-      if (generation === cacheGeneration) cache.set(key, { at: Date.now(), commands })
+      // Sign-out clears the cache: bots read for the signed-out account are not kept.
+      if (generation === cacheGeneration) {
+        userDataService.primeBots(commands.map(command => command.bot))
+        cache.set(key, { at: Date.now(), commands })
+      }
       return commands
     } catch (error) {
       debug.warn('get_channel_bot_commands failed:', error)

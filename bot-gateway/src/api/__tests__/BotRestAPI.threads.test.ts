@@ -46,6 +46,10 @@ let optedOut: string[]
 // those discarded without one. bot_discard_post_start and bot_reopen_post_start act on them.
 let awaiting: Set<string>
 let discarded: Set<string>
+// Discarded posts whose title AutoMod refuses on reopening: bot_reopen_post_start answers null and
+// the row stays.
+let titleBlocked: Set<string>
+let reopenFailing: Set<string>
 
 type Rpc = (fn: string, args: Record<string, unknown>) => Promise<unknown>
 
@@ -62,6 +66,8 @@ function rpcs(other: Rpc) {
       return { data: true, error: null }
     }
     if (fn === 'bot_reopen_post_start') {
+      if (reopenFailing.has(post)) return { data: null, error: { message: 'upstream timed out' } }
+      if (titleBlocked.has(post)) return { data: null, error: null }
       if (!discarded.delete(post)) return { data: null, error: null }
       db.rows('threads').push({ id: post, channel_id: args.p_channel_id, parent_message_id: STARTER, name: 'Reopened',
         archived: false, locked: false, created_at: '2026-12-03T00:00:00Z', applied_tags: [] })
@@ -104,6 +110,17 @@ function seed({ sendMessages = true } = {}) {
   mocks.from.mockImplementation((table: string) => db.from(table))
 }
 
+const AUTOMOD_BLOCKED = { error: "Blocked by the server's AutoMod", code: 'AUTOMOD_BLOCKED' }
+
+/** Message inserts answer no row, as when the server's AutoMod drops the message. */
+function dropMessageInserts() {
+  mocks.from.mockImplementation((table: string) => {
+    const query = db.from(table)
+    if (table === 'messages') query.insert = (() => ({ select: async () => ({ data: [], error: null }) })) as any
+    return query
+  })
+}
+
 function app() {
   const a = express()
   a.use(express.json())
@@ -118,6 +135,8 @@ beforeEach(() => {
   optedOut = []
   awaiting = new Set()
   discarded = new Set()
+  titleBlocked = new Set()
+  reopenFailing = new Set()
   rpcs(async (fn) => {
     throw new Error(`test called unmocked rpc: ${fn}`)
   })
@@ -211,6 +230,26 @@ describe('POST /channels/:id/messages with thread_id', () => {
     const unknown = await supertest(app()).post(`/api/v1/channels/${PAIRED}/messages`)
       .send({ content: 'x', thread_id: '00000000-0000-0000-0000-0000000000f9' })
     expect([unknown.status, unknown.body.error]).toEqual([400, 'thread_id is not a thread of this channel'])
+  })
+
+  it("answers AUTOMOD_BLOCKED when the discarded post's title is refused on reopening", async () => {
+    seed()
+    const POST = '00000000-0000-0000-0000-0000000000fa'
+    discarded.add(POST)
+    titleBlocked.add(POST)
+    db.tables.bot_post_starts = [{ thread_id: POST, bot_id: BOT_ID, channel_id: PAIRED, discarded_at: '2026-12-03T00:00:00Z' }]
+    const res = await supertest(app()).post(`/api/v1/channels/${PAIRED}/messages`).send({ content: 'a later reply', thread_id: POST })
+    expect([res.status, res.body]).toEqual([403, AUTOMOD_BLOCKED])
+    expect(db.rows('messages').some((m) => m.thread_id === POST)).toBe(false)
+  })
+
+  it('answers that the thread is gone when reopening fails, held row or not', async () => {
+    seed()
+    const POST = '00000000-0000-0000-0000-0000000000fb'
+    db.tables.bot_post_starts = [{ thread_id: POST, bot_id: BOT_ID, channel_id: PAIRED, discarded_at: '2026-12-03T00:00:00Z' }]
+    reopenFailing.add(POST)
+    const res = await supertest(app()).post(`/api/v1/channels/${PAIRED}/messages`).send({ content: 'x', thread_id: POST })
+    expect([res.status, res.body.error]).toEqual([400, 'thread_id is not a thread of this channel'])
   })
 })
 
@@ -477,6 +516,40 @@ describe('POST /channels/:id/threads', () => {
       expect([text.status, text.body.error]).toEqual([400, 'message opens a forum post: the channel is not a forum'])
       expect((await open({ message: 'x' })).body).toEqual({ error: 'message must be an object' })
       expect(mocks.rpc).not.toHaveBeenCalledWith('bot_create_thread', expect.anything())
+    })
+
+    it('answers a title AutoMod blocks as a blocked message, without the database text, and leaves no post', async () => {
+      seedForum()
+      const refusals = [
+        { data: null, error: { code: 'P0001', message: 'AUTOMOD_BLOCKED:keyword', hint: 'No slurs here.',
+          details: '{"rule_type": "keyword", "rule_name": "Slurs", "message": "No slurs here."}' } },
+        { data: null, error: { code: '42501', message: 'AUTOMOD_BLOCKED', hint: 'No slurs here.' } },
+        { data: null, error: null },
+      ]
+      for (const refusal of refusals) {
+        rpcs(async () => refusal)
+        const res = await open({ message: { content: 'It crashes' } })
+        expect([res.status, res.body]).toEqual([403, AUTOMOD_BLOCKED])
+      }
+      expect(db.rows('threads').some((t) => t.id === POST)).toBe(false)
+      expect(db.writesTo('messages', 'insert')).toEqual([])
+    })
+
+    it('answers a first message AutoMod drops as Create message does, and removes the post', async () => {
+      seedForum()
+      dropMessageInserts()
+      const res = await open({ message: { content: 'blocked words' } })
+      expect([res.status, res.body]).toEqual([403, AUTOMOD_BLOCKED])
+      expect(db.rows('threads').some((t) => t.id === POST)).toBe(false)
+      expect(discarded.has(POST)).toBe(true)
+
+      seedForum()
+      const opened = await open({})
+      expect(opened.status).toBe(201)
+      dropMessageInserts()
+      const first = await supertest(app()).post(`/api/v1/channels/${FORUM}/messages`).send({ content: 'blocked words', thread_id: POST })
+      expect([first.status, first.body]).toEqual([403, AUTOMOD_BLOCKED])
+      expect(db.rows('threads').some((t) => t.id === POST)).toBe(false)
     })
 
     it('opens the post without a message as before: the next message sent with its id is its first', async () => {

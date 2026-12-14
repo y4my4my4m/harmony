@@ -5,7 +5,7 @@
 --                                 the save does not name, as keep_unnamed_permission_bits
 --                                 (20261203100001) does for role and channel override saves: the
 --                                 named bits are the harmony-permission-bits preference of the Prefer
---                                 request header, else bits 0 to 31. In a save without the
+--                                 request header within bits 0 to 32, else bits 0 to 31. In a save without the
 --                                 preference MANAGE_THREADS (bit 32) keeps its stored value unless
 --                                 the save changes MANAGE_CHANNELS (bit 2) in that mask; then it
 --                                 follows MANAGE_CHANNELS. A mask that takes MANAGE_THREADS that way
@@ -91,7 +91,7 @@ BEGIN
 
     v_preferred := substring(NULLIF(current_setting('request.headers', true), '')::jsonb ->> 'prefer'
                              FROM '(?:^|[,;[:space:]])harmony-permission-bits=([0-9]{1,18})(?:$|[,;[:space:]])')::bigint;
-    v_named := COALESCE(v_preferred, c_threads - 1);
+    v_named := COALESCE(v_preferred, c_threads - 1) & ((c_threads << 1) - 1);
 
     FOR v_el IN SELECT e.value FROM jsonb_array_elements(p_overrides) e LOOP
         IF jsonb_typeof(v_el) IS DISTINCT FROM 'object' THEN

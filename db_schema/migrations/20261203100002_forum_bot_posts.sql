@@ -13,7 +13,7 @@
 --   A locked thread refuses the webhook. AutoMod refusing a post's first message refuses the
 --   post. The result adds thread_id. The post's notice names the webhook as actor_name.
 -- assert_webhook_channel takes forums.
--- list_forum_posts adds the starter's bot {id, display_name, avatar_url} as get_bot_profile
+-- list_forum_posts adds the starter's bot {id, display_name, avatar_url} as get_bot_authors
 --   shows it to the caller, and two columns: auto_archived and last_read_at.
 --     Open posts (p_archived false): every post no person closed, so also one the idle sweep
 --     closed (threads.auto_archived), in sort order; the pinned post first on the first page,
@@ -22,9 +22,14 @@
 --     last_read_at: the caller's thread_read_state marker, else when the caller joined the server;
 --     no earlier than the post's last message when the caller wrote it.
 --     The page is cut before the starter and reactions are read: one index range per page
---     (idx_threads_forum_*), then one starter and one reaction read per listed post. A search
---     reads the starter of every post of the forum; a tag filter walks the index until the page
---     is full.
+--     (idx_threads_forum_*), then one starter and one reaction read per listed post, and one
+--     get_bot_authors call for the page. A search reads its candidates from forum_post_search
+--     and matches them again in sort order until the page is full; a tag filter walks the index
+--     until the page is full.
+--     A stub (federation_status 'stub': a post a federated message opened before its ChatThread)
+--     is not listed: it has no creator, title or tags of its own until it settles.
+-- forum_post_search: a forum post's title and starter text as a search matches them, with
+--   trigram indexes.
 -- threads.auto_archived: the idle sweep closed the thread (20261212100003 keeps it).
 -- thread_read_state: when an account last read a thread. mark_thread_as_read(thread) writes the
 --   caller's row and sends {type: 'thread:read', thread_id, channel_id, last_read_at} to the
@@ -555,14 +560,241 @@ CREATE INDEX IF NOT EXISTS idx_threads_forum_closed_created
     ON public.threads (channel_id, created_at, id)
     WHERE (archived AND NOT auto_archived);
 
+-- One row per thread of a forum. name_key: lower(name). The starter is the post's first message
+-- that is not the server's own, by (created_at, id), as list_forum_posts reads it; starter_key is
+-- lower() of its text parts as jsonb_path_query_array(content, '$[*] ? (@.type == "text").text')
+-- renders them, NULL while the post holds no message or its starter is encrypted. Written by
+-- triggers: a thread's insert, rename or move (forum_post_search_title), a message's insert,
+-- change or delete (forum_post_search_starter), a channel that becomes a forum
+-- (forum_post_search_forum). A table of its own: a reply rewrites its thread's row
+-- (last_message_at, not heap-only), which would insert every trigram of an index on threads
+-- again.
+CREATE TABLE IF NOT EXISTS public.forum_post_search (
+    thread_id uuid PRIMARY KEY REFERENCES public.threads(id) ON DELETE CASCADE,
+    channel_id uuid NOT NULL,
+    name_key text NOT NULL,
+    starter_id uuid,
+    starter_at timestamptz,
+    starter_key text
+);
+
+CREATE INDEX IF NOT EXISTS idx_forum_post_search_channel ON public.forum_post_search(channel_id);
+CREATE INDEX IF NOT EXISTS idx_forum_post_search_name
+    ON public.forum_post_search USING gin (name_key extensions.gin_trgm_ops);
+CREATE INDEX IF NOT EXISTS idx_forum_post_search_starter
+    ON public.forum_post_search USING gin (starter_key extensions.gin_trgm_ops) WHERE starter_key IS NOT NULL;
+
+COMMENT ON TABLE public.forum_post_search IS
+    'A forum post''s title and starter text, lower-cased, as list_forum_posts searches them. Written by triggers only.';
+
+ALTER TABLE public.forum_post_search ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS forum_post_search_service_role ON public.forum_post_search;
+CREATE POLICY forum_post_search_service_role ON public.forum_post_search
+    AS PERMISSIVE FOR ALL TO service_role USING (true) WITH CHECK (true);
+REVOKE ALL ON TABLE public.forum_post_search FROM PUBLIC, anon, authenticated;
+GRANT ALL ON TABLE public.forum_post_search TO service_role;
+
+-- Rows for the threads of p_channel_id's forum that have none, every forum's when NULL.
+CREATE OR REPLACE FUNCTION harmony_private.forum_post_search_fill(p_channel_id uuid)
+RETURNS void
+LANGUAGE sql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+    INSERT INTO public.forum_post_search (thread_id, channel_id, name_key, starter_id, starter_at, starter_key)
+    SELECT t.id, t.channel_id, lower(t.name), s.id, s.created_at,
+           CASE WHEN s.encrypted IS NOT TRUE
+                THEN lower(jsonb_path_query_array(s.content, '$[*] ? (@.type == "text").text')::text) END
+      FROM public.threads t
+      JOIN public.channels c ON c.id = t.channel_id AND c.type = 15
+      LEFT JOIN LATERAL (
+          SELECT m.id, m.created_at, m.content, m.encrypted FROM public.messages m
+           WHERE m.thread_id = t.id AND m.is_system IS NOT TRUE
+           ORDER BY m.created_at, m.id
+           LIMIT 1) s ON true
+     WHERE p_channel_id IS NULL OR t.channel_id = p_channel_id
+    ON CONFLICT (thread_id) DO NOTHING
+$$;
+
+-- The starter of p_thread_id read again. A deleted thread's row is left to go with it: a
+-- delete_thread_messages delete runs before the cascade, and forum_post_search_thread_id_fkey
+-- checks an update of a row this transaction inserted.
+CREATE OR REPLACE FUNCTION harmony_private.forum_post_search_restart(p_thread_id uuid)
+RETURNS void
+LANGUAGE sql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+    UPDATE public.forum_post_search f
+       SET (starter_id, starter_at, starter_key) = (
+           SELECT m.id, m.created_at,
+                  CASE WHEN m.encrypted IS NOT TRUE
+                       THEN lower(jsonb_path_query_array(m.content, '$[*] ? (@.type == "text").text')::text) END
+             FROM public.messages m
+            WHERE m.thread_id = f.thread_id AND m.is_system IS NOT TRUE
+            ORDER BY m.created_at, m.id
+            LIMIT 1)
+     WHERE f.thread_id = p_thread_id
+       AND EXISTS (SELECT 1 FROM public.threads t WHERE t.id = p_thread_id)
+$$;
+
+REVOKE ALL ON FUNCTION harmony_private.forum_post_search_fill(uuid) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION harmony_private.forum_post_search_restart(uuid) FROM PUBLIC, anon, authenticated;
+
+CREATE OR REPLACE FUNCTION public.forum_post_search_title()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM public.channels c WHERE c.id = NEW.channel_id AND c.type = 15) THEN
+        IF TG_OP = 'UPDATE' THEN
+            DELETE FROM public.forum_post_search WHERE thread_id = NEW.id;
+        END IF;
+        RETURN NULL;
+    END IF;
+    INSERT INTO public.forum_post_search (thread_id, channel_id, name_key)
+    VALUES (NEW.id, NEW.channel_id, lower(NEW.name))
+    ON CONFLICT (thread_id) DO UPDATE SET channel_id = EXCLUDED.channel_id, name_key = EXCLUDED.name_key;
+    PERFORM harmony_private.forum_post_search_restart(NEW.id);
+    RETURN NULL;
+END;
+$$;
+
+-- A message sorting before the held starter becomes it; a change to the held starter, or its
+-- delete, reads the starter again. A reply costs one primary key read of forum_post_search.
+CREATE OR REPLACE FUNCTION public.forum_post_search_starter()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+BEGIN
+    IF TG_OP <> 'INSERT' AND OLD.thread_id IS NOT NULL
+       AND EXISTS (SELECT 1 FROM public.forum_post_search f
+                    WHERE f.thread_id = OLD.thread_id AND f.starter_id = OLD.id) THEN
+        PERFORM harmony_private.forum_post_search_restart(OLD.thread_id);
+    END IF;
+    IF TG_OP <> 'DELETE' AND NEW.thread_id IS NOT NULL AND NEW.is_system IS NOT TRUE THEN
+        UPDATE public.forum_post_search f
+           SET starter_id = NEW.id,
+               starter_at = NEW.created_at,
+               starter_key = CASE WHEN NEW.encrypted IS NOT TRUE
+                                  THEN lower(jsonb_path_query_array(NEW.content, '$[*] ? (@.type == "text").text')::text) END
+         WHERE f.thread_id = NEW.thread_id
+           AND (f.starter_id IS NULL OR (NEW.created_at, NEW.id) < (f.starter_at, f.starter_id));
+    END IF;
+    RETURN NULL;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.forum_post_search_forum()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+BEGIN
+    PERFORM harmony_private.forum_post_search_fill(NEW.id);
+    RETURN NULL;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.forum_post_search_title() FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.forum_post_search_starter() FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.forum_post_search_forum() FROM PUBLIC, anon, authenticated;
+
+DROP TRIGGER IF EXISTS z_threads_forum_post_search_insert ON public.threads;
+CREATE TRIGGER z_threads_forum_post_search_insert
+    AFTER INSERT ON public.threads
+    FOR EACH ROW EXECUTE FUNCTION public.forum_post_search_title();
+DROP TRIGGER IF EXISTS z_threads_forum_post_search_update ON public.threads;
+CREATE TRIGGER z_threads_forum_post_search_update
+    AFTER UPDATE OF name, channel_id ON public.threads
+    FOR EACH ROW WHEN (OLD.name IS DISTINCT FROM NEW.name OR OLD.channel_id IS DISTINCT FROM NEW.channel_id)
+    EXECUTE FUNCTION public.forum_post_search_title();
+
+DROP TRIGGER IF EXISTS z_messages_forum_post_search_insert ON public.messages;
+CREATE TRIGGER z_messages_forum_post_search_insert
+    AFTER INSERT ON public.messages
+    FOR EACH ROW WHEN (NEW.thread_id IS NOT NULL AND NEW.is_system IS NOT TRUE)
+    EXECUTE FUNCTION public.forum_post_search_starter();
+DROP TRIGGER IF EXISTS z_messages_forum_post_search_update ON public.messages;
+CREATE TRIGGER z_messages_forum_post_search_update
+    AFTER UPDATE OF content, encrypted, is_system, thread_id, created_at ON public.messages
+    FOR EACH ROW WHEN (OLD.thread_id IS NOT NULL OR NEW.thread_id IS NOT NULL)
+    EXECUTE FUNCTION public.forum_post_search_starter();
+DROP TRIGGER IF EXISTS z_messages_forum_post_search_delete ON public.messages;
+CREATE TRIGGER z_messages_forum_post_search_delete
+    AFTER DELETE ON public.messages
+    FOR EACH ROW WHEN (OLD.thread_id IS NOT NULL AND OLD.is_system IS NOT TRUE)
+    EXECUTE FUNCTION public.forum_post_search_starter();
+
+DROP TRIGGER IF EXISTS z_channels_forum_post_search ON public.channels;
+CREATE TRIGGER z_channels_forum_post_search
+    AFTER UPDATE OF type ON public.channels
+    FOR EACH ROW WHEN (NEW.type = 15 AND OLD.type IS DISTINCT FROM 15)
+    EXECUTE FUNCTION public.forum_post_search_forum();
+
+SELECT harmony_private.forum_post_search_fill(NULL);
+
+-- Ids of p_channel_id's posts whose title or starter contains lower(btrim(p_query)), from
+-- forum_post_search, past the policies of threads and messages: list_forum_posts keeps the posts
+-- its caller reads and matches each again. A query of 3 characters or more reads the trigram
+-- indexes; a shorter one, from which pg_trgm extracts no trigram, the forum's rows.
+CREATE OR REPLACE FUNCTION harmony_private.forum_post_matches(p_channel_id uuid, p_query text)
+RETURNS SETOF uuid
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+    v_needle text := lower(btrim(p_query));
+    v_pattern text;
+BEGIN
+    IF COALESCE(v_needle, '') = '' THEN
+        RETURN;
+    END IF;
+    IF char_length(v_needle) < 3 THEN
+        RETURN QUERY
+            SELECT f.thread_id FROM public.forum_post_search f
+             WHERE f.channel_id = p_channel_id
+               AND (strpos(f.name_key, v_needle) > 0 OR strpos(f.starter_key, v_needle) > 0);
+        RETURN;
+    END IF;
+    -- LIKE's escape character is the backslash.
+    v_pattern := '%' || replace(replace(replace(v_needle, '\', '\\'), '%', '\%'), '_', '\_') || '%';
+    RETURN QUERY
+        SELECT f.thread_id FROM public.forum_post_search f
+         WHERE (f.name_key LIKE v_pattern OR f.starter_key LIKE v_pattern)
+           AND f.channel_id = p_channel_id;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION harmony_private.forum_post_matches(uuid, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION harmony_private.forum_post_matches(uuid, text) TO authenticated, service_role;
+
 -- The return type changes; CREATE OR REPLACE cannot add an output column.
 DROP FUNCTION IF EXISTS public.list_forum_posts(uuid, text, uuid[], text, boolean, integer, timestamptz, uuid);
 
 -- As 20261203100001_forum_channels.sql, with the starter's bot, auto_archived and last_read_at.
 -- The page is one of five arms, chosen by the arguments alone (a one-time filter each): open or
--- closed posts by activity or creation, each an ordered range of its index, or the search, which
--- reads every post of the set. The pinned post is a sixth, on the first page of open posts.
--- Without p_sort the forum's default sort applies (forum_settings.default_sort, else activity).
+-- closed posts by activity or creation, each an ordered range of its index, or the search. The
+-- pinned post is a sixth, on the first page of open posts. Without p_sort the forum's default
+-- sort applies (forum_settings.default_sort, else activity).
+-- The search's candidates are forum_post_matches'; each is matched against the title and the
+-- starter as the caller reads them, in sort order, until the page is full (OFFSET 0 keeps the
+-- match above the sort). Where the caller's history cutoff hides a post's first message, the
+-- first message it reads matches only if the hidden one matches too.
+-- 30,000 posts, one starter each, as a member, supabase/postgres 15.8.1.060: a search of 3 or
+-- more characters 10 to 40 ms; a search reading every post, as the arm did without
+-- forum_post_search, 85 to 90 ms unless the page filled early (26 to 35 ms). A one-letter query
+-- holds every post as a candidate: 40 to 85 ms.
+-- The body calls get_bot_authors, which 20261204100001_bot_authors.sql creates: with
+-- check_function_bodies off it is checked at the first call, not here.
+SET LOCAL check_function_bodies = off;
 CREATE FUNCTION public.list_forum_posts(
     p_channel_id uuid,
     p_sort text DEFAULT NULL,
@@ -614,6 +846,7 @@ AS $$
             AND (t.archived IS NOT TRUE OR t.auto_archived)
             AND NOT t.pinned
             AND (p_tag_ids IS NULL OR cardinality(p_tag_ids) = 0 OR t.applied_tags && p_tag_ids)
+            AND t.federation_status IS DISTINCT FROM 'stub'
             AND (GREATEST(t.last_message_at, t.created_at), t.id)
                 < (CASE WHEN p_before_at IS NULL THEN 'infinity'::timestamptz ELSE p_before_at END,
                    CASE WHEN p_before_id IS NULL THEN 'ffffffff-ffff-ffff-ffff-ffffffffffff'::uuid ELSE p_before_id END)
@@ -628,6 +861,7 @@ AS $$
             AND (t.archived IS NOT TRUE OR t.auto_archived)
             AND NOT t.pinned
             AND (p_tag_ids IS NULL OR cardinality(p_tag_ids) = 0 OR t.applied_tags && p_tag_ids)
+            AND t.federation_status IS DISTINCT FROM 'stub'
             AND (t.created_at, t.id)
                 < (CASE WHEN p_before_at IS NULL THEN 'infinity'::timestamptz ELSE p_before_at END,
                    CASE WHEN p_before_id IS NULL THEN 'ffffffff-ffff-ffff-ffff-ffffffffffff'::uuid ELSE p_before_id END)
@@ -642,6 +876,7 @@ AS $$
             AND (t.archived AND NOT t.auto_archived)
             AND NOT t.pinned
             AND (p_tag_ids IS NULL OR cardinality(p_tag_ids) = 0 OR t.applied_tags && p_tag_ids)
+            AND t.federation_status IS DISTINCT FROM 'stub'
             AND (GREATEST(t.last_message_at, t.created_at), t.id)
                 < (CASE WHEN p_before_at IS NULL THEN 'infinity'::timestamptz ELSE p_before_at END,
                    CASE WHEN p_before_id IS NULL THEN 'ffffffff-ffff-ffff-ffff-ffffffffffff'::uuid ELSE p_before_id END)
@@ -656,6 +891,7 @@ AS $$
             AND (t.archived AND NOT t.auto_archived)
             AND NOT t.pinned
             AND (p_tag_ids IS NULL OR cardinality(p_tag_ids) = 0 OR t.applied_tags && p_tag_ids)
+            AND t.federation_status IS DISTINCT FROM 'stub'
             AND (t.created_at, t.id)
                 < (CASE WHEN p_before_at IS NULL THEN 'infinity'::timestamptz ELSE p_before_at END,
                    CASE WHEN p_before_id IS NULL THEN 'ffffffff-ffff-ffff-ffff-ffffffffffff'::uuid ELSE p_before_id END)
@@ -669,11 +905,15 @@ AS $$
                              ELSE GREATEST(t.last_message_at, t.created_at) END AS sort_key
                    FROM public.threads t
                   WHERE NULLIF(btrim(COALESCE(p_query, '')), '') IS NOT NULL
+                    AND t.id IN (SELECT harmony_private.forum_post_matches(p_channel_id, p_query))
                     AND t.channel_id = p_channel_id
                     AND CASE WHEN p_archived IS TRUE THEN t.archived AND NOT t.auto_archived
                              ELSE t.archived IS NOT TRUE OR t.auto_archived END
                     AND NOT t.pinned
-                    AND (p_tag_ids IS NULL OR cardinality(p_tag_ids) = 0 OR t.applied_tags && p_tag_ids)) x
+                    AND (p_tag_ids IS NULL OR cardinality(p_tag_ids) = 0 OR t.applied_tags && p_tag_ids)
+                    AND t.federation_status IS DISTINCT FROM 'stub'
+                  ORDER BY sort_key DESC, t.id DESC
+                 OFFSET 0) x
           WHERE (x.sort_key, x.id)
                 < (CASE WHEN p_before_at IS NULL THEN 'infinity'::timestamptz ELSE p_before_at END,
                    CASE WHEN p_before_id IS NULL THEN 'ffffffff-ffff-ffff-ffff-ffffffffffff'::uuid ELSE p_before_id END)
@@ -685,7 +925,6 @@ AS $$
                               ORDER BY m.created_at, m.id
                               LIMIT 1) s
                       WHERE s.encrypted IS NOT TRUE))
-          ORDER BY x.sort_key DESC, x.id DESC
           LIMIT LEAST(GREATEST(COALESCE(p_limit, 30), 1), 100))
         UNION ALL
         (SELECT t.*,
@@ -696,6 +935,7 @@ AS $$
             AND t.channel_id = p_channel_id
             AND t.pinned
             AND (p_tag_ids IS NULL OR cardinality(p_tag_ids) = 0 OR t.applied_tags && p_tag_ids)
+            AND t.federation_status IS DISTINCT FROM 'stub'
             AND (NULLIF(btrim(COALESCE(p_query, '')), '') IS NULL
                  OR strpos(lower(t.name), lower(btrim(p_query))) > 0
                  OR (SELECT strpos(lower(jsonb_path_query_array(s.content, '$[*] ? (@.type == "text").text')::text),
@@ -705,36 +945,44 @@ AS $$
                               ORDER BY m.created_at, m.id
                               LIMIT 1) s
                       WHERE s.encrypted IS NOT TRUE)))
-    )
+    ),
+    listed AS MATERIALIZED (
+        SELECT p.*, s.id AS s_id, s.user_id AS s_user_id, s.bot_id AS s_bot_id, s.content AS s_content,
+               s.encrypted AS s_encrypted, s.encryption_metadata AS s_encryption_metadata,
+               s.megolm_session_id AS s_megolm_session_id, s.megolm_message_index AS s_megolm_message_index,
+               s.metadata AS s_metadata, s.is_deleted AS s_is_deleted, s.created_at AS s_created_at
+          FROM page p
+          LEFT JOIN LATERAL (
+              SELECT m.* FROM public.messages m
+               WHERE m.thread_id = p.id AND m.is_system IS NOT TRUE
+               ORDER BY m.created_at, m.id
+               LIMIT 1) s ON true),
+    bots AS (
+        SELECT b.id, b.display_name, b.avatar_url
+          FROM public.get_bot_authors(ARRAY(SELECT DISTINCT l.s_bot_id FROM listed l WHERE l.s_bot_id IS NOT NULL)) b)
     SELECT p.id, p.channel_id, p.name, p.created_by, p.created_at, COALESCE(p.archived, false),
            COALESCE(p.locked, false), p.pinned, p.applied_tags, COALESCE(p.message_count, 0),
            COALESCE(p.member_count, 0), p.last_message_at, p.sort_key,
            EXISTS (SELECT 1 FROM public.thread_members tm, me
                     WHERE tm.thread_id = p.id AND tm.user_id = me.id),
-           CASE WHEN s.id IS NULL THEN NULL ELSE jsonb_build_object(
-               'id', s.id, 'user_id', s.user_id, 'bot_id', s.bot_id, 'content', s.content,
-               'encrypted', s.encrypted, 'encryption_metadata', s.encryption_metadata,
-               'megolm_session_id', s.megolm_session_id, 'megolm_message_index', s.megolm_message_index,
-               'metadata', s.metadata, 'is_deleted', s.is_deleted, 'created_at', s.created_at,
-               'bot', CASE WHEN s.bot_id IS NOT NULL THEN (
-                          SELECT jsonb_build_object('id', g ->> 'id', 'display_name', g ->> 'display_name',
-                                                    'avatar_url', g ->> 'avatar_url')
-                            FROM public.get_bot_profile(s.bot_id) g) END) END,
+           CASE WHEN p.s_id IS NULL THEN NULL ELSE jsonb_build_object(
+               'id', p.s_id, 'user_id', p.s_user_id, 'bot_id', p.s_bot_id, 'content', p.s_content,
+               'encrypted', p.s_encrypted, 'encryption_metadata', p.s_encryption_metadata,
+               'megolm_session_id', p.s_megolm_session_id, 'megolm_message_index', p.s_megolm_message_index,
+               'metadata', p.s_metadata, 'is_deleted', p.s_is_deleted, 'created_at', p.s_created_at,
+               'bot', CASE WHEN p.s_bot_id IS NOT NULL THEN jsonb_build_object(
+                          'id', b.id, 'display_name', b.display_name, 'avatar_url', b.avatar_url) END) END,
            COALESCE(r.n, 0)::integer,
            COALESCE(r.mine, false),
            p.auto_archived,
            GREATEST(COALESCE(rs.last_read_at, (SELECT joined.at FROM joined)),
                     CASE WHEN lm.user_id = (SELECT me.id FROM me) THEN p.last_message_at END)
-      FROM page p
-      LEFT JOIN LATERAL (
-          SELECT m.* FROM public.messages m
-           WHERE m.thread_id = p.id AND m.is_system IS NOT TRUE
-           ORDER BY m.created_at, m.id
-           LIMIT 1) s ON true
+      FROM listed p
+      LEFT JOIN bots b ON b.id = p.s_bot_id
       LEFT JOIN LATERAL (
           SELECT count(*) AS n, bool_or(x.user_id = (SELECT me.id FROM me)) AS mine
             FROM public.reactions x, fs
-           WHERE s.id IS NOT NULL AND x.message_id = s.id
+           WHERE p.s_id IS NOT NULL AND x.message_id = p.s_id
              AND ((fs.default_reaction_emoji_id IS NOT NULL AND x.emoji_id = fs.default_reaction_emoji_id)
                   OR (fs.default_reaction_emoji IS NOT NULL AND x.emoji_id IS NULL
                       AND x.custom_emoji_content = fs.default_reaction_emoji))) r ON true
@@ -744,6 +992,8 @@ AS $$
      ORDER BY (p.pinned AND p_archived IS NOT TRUE) DESC, p.sort_key DESC, p.id DESC
      LIMIT LEAST(GREATEST(COALESCE(p_limit, 30), 1), 100)
 $$;
+
+SET LOCAL check_function_bodies = on;
 
 REVOKE ALL ON FUNCTION public.list_forum_posts(uuid, text, uuid[], text, boolean, integer, timestamptz, uuid) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.list_forum_posts(uuid, text, uuid[], text, boolean, integer, timestamptz, uuid) TO authenticated, service_role;

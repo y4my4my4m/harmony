@@ -224,6 +224,8 @@ SELECT tests.clear_authentication();
 -- ---------------------------------------------------------------------------
 -- The idle sweep
 -- ---------------------------------------------------------------------------
+-- auto_archive_threads sweeps at most once a minute (thread_idle_sweep): each sweep here clears
+-- the stamp of the one before.
 
 SELECT pg_temp.keep('new', pg_temp.post('aaaaaaaa-0000-0000-0000-000000000001', 'New question'));
 SELECT tests.authenticate_as('aaaaaaaa-0000-0000-0000-000000000001');
@@ -236,6 +238,7 @@ VALUES ('66666666-0000-0000-0000-000000000006', pg_temp.v('text'), '22222222-000
 SELECT pg_temp.age(pg_temp.v('old'), interval '2 days');
 SELECT pg_temp.age(pg_temp.v('pin'), interval '2 days');
 SELECT pg_temp.age(pg_temp.v('text'), interval '2 days');
+DELETE FROM public.thread_idle_sweep;
 SELECT public.auto_archive_threads();
 
 SELECT is(pg_temp.state(pg_temp.v('old')), 'closed/idle', 'the sweep closes a post idle past its duration and marks it');
@@ -260,6 +263,7 @@ SELECT is(pg_temp.names('bbbbbbbb-0000-0000-0000-000000000002'),
 
 -- A person's close.
 SELECT pg_temp.age(pg_temp.v('old'), interval '2 days');
+DELETE FROM public.thread_idle_sweep;
 SELECT public.auto_archive_threads();
 SELECT tests.authenticate_as('aaaaaaaa-0000-0000-0000-000000000001');
 SELECT throws_ok(
@@ -280,6 +284,7 @@ SELECT is(pg_temp.names('bbbbbbbb-0000-0000-0000-000000000002'),
 SELECT tests.authenticate_as('aaaaaaaa-0000-0000-0000-000000000001');
 UPDATE public.threads SET archived = false, archived_at = NULL WHERE id = current_setting('t432.old')::uuid;
 SELECT tests.clear_authentication();
+DELETE FROM public.thread_idle_sweep;
 SELECT public.auto_archive_threads();
 SELECT is(pg_temp.state(pg_temp.v('old')), 'open', 'a post a person reopened stays open though its last message is old');
 
@@ -289,9 +294,11 @@ INSERT INTO public.messages (channel_id, thread_id, bot_id, content)
 VALUES ('f4320000-0000-0000-0000-000000000001', pg_temp.v('bridged'), 'f432b000-0000-0000-0000-000000000001',
         '[{"type": "text", "text": "from Discord"}]');
 SELECT pg_temp.age(pg_temp.v('bridged'), interval '2 days');
+DELETE FROM public.thread_idle_sweep;
 SELECT public.auto_archive_threads();
 SELECT is(pg_temp.state(pg_temp.v('bridged')), 'closed/idle', 'a bridged post idles out');
 SELECT public.bot_update_thread('f432b000-0000-0000-0000-000000000001', pg_temp.v('bridged'), '{"archived": false}');
+DELETE FROM public.thread_idle_sweep;
 SELECT public.auto_archive_threads();
 SELECT is(pg_temp.state(pg_temp.v('bridged')), 'open', 'and stays open once its bridge reopens it');
 
@@ -310,6 +317,7 @@ SELECT is(pg_temp.state(pg_temp.v('new')), 'open', 'an open post carries no mark
 
 -- A lock.
 SELECT pg_temp.age(pg_temp.v('new'), interval '2 days');
+DELETE FROM public.thread_idle_sweep;
 SELECT public.auto_archive_threads();
 SELECT is(pg_temp.state(pg_temp.v('new')), 'closed/idle', 'the post idles out');
 SELECT tests.authenticate_as('aaaaaaaa-0000-0000-0000-000000000001');
@@ -319,6 +327,7 @@ SELECT tests.clear_authentication();
 SELECT is(pg_temp.state(pg_temp.v('new')), 'closed/locked', 'locking an idle post makes it a person''s close');
 UPDATE public.threads SET archived = false, archived_at = NULL WHERE id = pg_temp.v('new');
 SELECT pg_temp.age(pg_temp.v('new'), interval '9 days');
+DELETE FROM public.thread_idle_sweep;
 SELECT public.auto_archive_threads();
 SELECT is(pg_temp.state(pg_temp.v('new')), 'open/locked', 'the sweep leaves a locked thread alone');
 

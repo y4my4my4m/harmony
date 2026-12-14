@@ -116,7 +116,8 @@ SELECT is((SELECT count(*)::int FROM public.messages
 SELECT is((SELECT count(*)::int FROM public.messages WHERE id = 'd4380000-0000-0000-0000-0000000000b2'), 0,
           'its own message goes with it');
 
-SELECT tests.authenticate_as('bbbbbbbb-0000-0000-0000-000000000002');
+-- The server's owner: a post holding alice's reply is not its author's to delete.
+SELECT tests.authenticate_as('aaaaaaaa-0000-0000-0000-000000000001');
 DELETE FROM public.threads WHERE id = (current_setting('t.p1')::jsonb ->> 'thread_id')::uuid;
 SELECT tests.clear_authentication();
 SELECT is((SELECT count(*)::int FROM public.messages

@@ -266,18 +266,23 @@ describe('open conversation channel join', () => {
     }] as any
     const cfg = h.subs.find(s => s.channelName === 'dm-conversation-c1')
     h.setResult({ data: [], error: null })
-    const before = h.queries.filter(x => x.table === 'messages').length
+    // Reconcile reads; a rejoin also re-reads held rows by id.
+    const reconciles = () => h.queries.filter(x => x.table === 'messages' && x.calls.some(([m]) => m === 'order')).length
+    const before = reconciles()
 
     cfg.onStatusChange('connected', 'dm-conversation-c1')
     h.setResult({
-      data: [{ id: 'm2', user_id: 'them', conversation_id: 'c1', content: [], created_at: '2026-10-08T09:00:05Z' }],
+      data: [
+        { id: 'm1', user_id: 'them', conversation_id: 'c1', content: [], created_at: '2026-10-08T09:00:00Z' },
+        { id: 'm2', user_id: 'them', conversation_id: 'c1', content: [], created_at: '2026-10-08T09:00:05Z' },
+      ],
       error: null,
     })
     cfg.onStatusChange('connected', 'dm-conversation-c1')
     await flush()
     await flush()
 
-    expect(h.queries.filter(x => x.table === 'messages').length - before).toBe(2)
+    expect(reconciles() - before).toBe(2)
     expect(dm.currentDMMessages.map((m: any) => m.id)).toEqual(['m1', 'm2'])
   })
 

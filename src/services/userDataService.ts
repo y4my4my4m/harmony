@@ -713,7 +713,15 @@ class UserDataService extends EventTarget {
   }
 
   async fetchPresence(userIds: string[]): Promise<void> {
-    this.applyPresenceRows(userIds, await this.fetchPresenceRows(userIds))
+    const session = this.session
+    const rows = await this.fetchPresenceRows(userIds)
+    if (session !== this.session) return
+    this.applyPresenceRows(userIds, rows)
+  }
+
+  /** The signed-in session's mark; a read begun under another mark is the signed-out account's. */
+  currentSession(): number {
+    return this.session
   }
 
   /**
@@ -1416,8 +1424,12 @@ class UserDataService extends EventTarget {
     await this.loadUsersData(ids)
   }
 
-  /** Caches bots another read answered with these columns; no request follows. */
-  primeBots(rows: BotAuthorRow[]): void {
+  /**
+   * Caches bots another read answered with these columns; no request follows. `session`: the
+   * currentSession() the read began under; rows read under an ended session are dropped.
+   */
+  primeBots(rows: BotAuthorRow[], session = this.session): void {
+    if (session !== this.session) return
     const ids: string[] = []
     for (const row of rows) {
       if (!row?.id || !row.username) continue
@@ -1485,8 +1497,10 @@ class UserDataService extends EventTarget {
   /**
    * Caches members the directory answered: the profile columns of a bulk read with presence
    * as the caller sees it. No request follows unless a display name carries custom emoji.
+   * `session` as primeBots.
    */
-  async primeMembers(members: DirectoryMember[]): Promise<void> {
+  async primeMembers(members: DirectoryMember[], session = this.session): Promise<void> {
+    if (session !== this.session) return
     const ids: string[] = []
     for (const member of members) {
       if (!member?.id) continue
@@ -1514,6 +1528,7 @@ class UserDataService extends EventTarget {
     }
     if (ids.length === 0) return
     await this.enrichDisplayNameEmojis(ids)
+    if (session !== this.session) return
     this.pruneUserCache()
     this.emitEvent('data-refreshed', { userIds: ids })
   }

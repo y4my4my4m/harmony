@@ -527,6 +527,7 @@ async function submit() {
     return
   }
   const command = props.command
+  const session = userDataService.currentSession()
   busy.value = true
   try {
     const result = await invokeBotCommand({
@@ -542,6 +543,7 @@ async function submit() {
       channelId: command.channelId,
       threadId: command.threadId,
       commandName: command.fullName,
+      session,
     })
     emit('invoked', result.id)
   } catch (error) {
@@ -553,6 +555,7 @@ async function submit() {
         threadId: command.threadId,
         commandName: command.fullName,
         error: 'offline',
+        session,
       })
       emit('close')
       return

@@ -144,9 +144,9 @@ SELECT tests.authenticate_as('aaaaaaaa-0000-0000-0000-000000000001');
 SELECT throws_ok($q$SELECT * FROM public.federation_drive_link_files('66666666-0000-0000-0000-000000000006', NULL, NULL, NULL)$q$,
                  '42501', NULL, 'a signed-in caller is refused');
 SELECT tests.clear_authentication();
-SELECT ok(NOT has_function_privilege('authenticated', 'public.federation_drive_link_files(uuid, uuid, text[], uuid[], uuid)', 'EXECUTE')
-          AND NOT has_function_privilege('anon', 'public.federation_drive_link_files(uuid, uuid, text[], uuid[], uuid)', 'EXECUTE')
-          AND has_function_privilege('service_role', 'public.federation_drive_link_files(uuid, uuid, text[], uuid[], uuid)', 'EXECUTE'),
+SELECT ok(NOT has_function_privilege('authenticated', 'public.federation_drive_link_files(uuid, uuid, text[], uuid[])', 'EXECUTE')
+          AND NOT has_function_privilege('anon', 'public.federation_drive_link_files(uuid, uuid, text[], uuid[])', 'EXECUTE')
+          AND has_function_privilege('service_role', 'public.federation_drive_link_files(uuid, uuid, text[], uuid[])', 'EXECUTE'),
           'only the service role executes federation_drive_link_files');
 SELECT ok(NOT has_function_privilege('authenticated', 'public.federation_media_access(text, text)', 'EXECUTE'),
           'and federation_media_access stays the service role''s');

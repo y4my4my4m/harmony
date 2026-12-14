@@ -26,6 +26,16 @@ const XID8 = /^\d{1,20}$/
 // A transaction open longer than this behind the clock stops holding the window: rows it commits
 // stamped before then are not handed over. Bounds each pass's re-read to this much of the feed.
 const HOLD_MAX_MS = 10 * 60 * 1000
+// bot_gateway_feeds (20261214100003): where each feed of each gateway stopped.
+const POSITIONS = 'bot_gateway_feeds'
+// A feed that resumes holds its first pass this long, so bots reconnecting after the restart receive
+// what changed meanwhile. A Discord bridge retries 2, 4, 8, 16 and 32 s apart, +-20% (bridge
+// HarmonyClient reconnectBackoff).
+const RESUME_GRACE_MS = 30_000
+// A feed that hands nothing over saves its cursor at most this often.
+const SAVE_IDLE_MS = 60_000
+// Keys saved as handed over, the newest. A restart hands the others over again.
+const SEEN_SAVED_MAX = 10_000
 
 /** The database clock, the oldest transaction id running at it, and an id taken after it. */
 interface Snapshot {
@@ -52,6 +62,15 @@ export interface StampFeedOptions {
   overlapMs?: number
   /** Handovers of a row before it is dropped. */
   attempts?: number
+  /** The gateway whose position the feed saves: a feed resumes where that gateway's stopped. */
+  gateway?: string
+}
+
+/** A bot_gateway_feeds row's state: microseconds since the epoch. */
+interface SavedState {
+  floor?: number
+  seen?: Array<[string, number]>
+  held?: Array<[string, number, number]>
 }
 
 /** A row its handler did not deliver, and why. */
@@ -75,15 +94,25 @@ function reason(error: unknown): string {
  * taken after it (next), becomes a checkpoint when the pass finishes. A pass whose snapshot's xmin
  * is at or past a checkpoint's next has read every row stamped up to that checkpoint's clock, and
  * the cursor moves there when it finishes. A long transaction holds the cursor, HOLD_MAX_MS at most.
+ *
+ * The cursor, the floor, the keys handed over in the window and the rows held are saved in
+ * bot_gateway_feeds after a poll that handed rows over, SAVE_IDLE_MS apart otherwise, and on close.
+ * A feed resumed from them hands over what changed after them; a crash between a handover and its
+ * save hands those rows over again.
  */
 export class StampFeed<T extends Record<string, unknown>> {
   private readonly page: number
   private readonly pagesPerTick: number
   private readonly overlapMicros: number
   private readonly attempts: number
+  private readonly gateway: string
   /** Null until started. Stamps at or before the floor predate start. */
   private cursorMicros: number | null = null
   private floorMicros = 0
+  /** The database clock a first start takes; null until resume(). */
+  private firstStart: string | null = null
+  /** Date.now() before which a resumed feed reads nothing. */
+  private holdUntil = 0
   /** The unfinished pass: the position its next read follows, and the snapshot it started under. */
   private pass: { at: string; id: string; snapshot: Snapshot } | null = null
   /** Clocks of finished passes whose transactions may still be running, oldest first. */
@@ -93,12 +122,20 @@ export class StampFeed<T extends Record<string, unknown>> {
   private readonly seen = new Map<string, number>()
   /** key -> failed handovers of that stamp, for the page the pass is held at. */
   private readonly failures = new Map<string, { micros: number; tries: number }>()
+  /** Rows handed over or held since the last save. */
+  private unsaved = false
+  private savedCursor: number | null = null
+  private savedAt = 0
+  private saveFailed = false
+  private closed = false
+  private running: Promise<void> | null = null
 
   constructor(private readonly opts: StampFeedOptions) {
     this.page = opts.page ?? 200
     this.pagesPerTick = opts.pagesPerTick ?? 10
     this.overlapMicros = (opts.overlapMs ?? 30_000) * 1000
     this.attempts = opts.attempts ?? 10
+    this.gateway = opts.gateway || 'default'
   }
 
   /** Starts at the database clock `now`: nothing stamped earlier is handed over. */
@@ -111,6 +148,53 @@ export class StampFeed<T extends Record<string, unknown>> {
     return this.cursorMicros !== null
   }
 
+  /**
+   * Starts where the gateway's feed stopped, RESUME_GRACE_MS from now, or at the database clock
+   * `now` when it has no saved position. Polls read the position again until it is read.
+   */
+  async resume(now: string): Promise<void> {
+    if (this.started()) return
+    this.firstStart = now
+    await this.restore()
+  }
+
+  /** The saved position, read; false, logged, when it cannot be read. */
+  private async restore(): Promise<boolean> {
+    const { name, rpc } = this.opts
+    const { data, error } = await Promise.resolve(supabase
+      .from(POSITIONS)
+      .select('position, state')
+      .eq('gateway', this.gateway)
+      .eq('feed', rpc)
+      .maybeSingle())
+      .then((answer) => answer, (thrown) => ({ data: null, error: { message: reason(thrown) } }))
+    if (error) {
+      console.error(`${name} feed: saved position unreadable:`, error.message)
+      return false
+    }
+    const position = typeof data?.position === 'string' ? timestampMicros(data.position) : NaN
+    if (!Number.isFinite(position)) {
+      this.start(this.firstStart!)
+      return true
+    }
+    const state = (data!.state ?? {}) as SavedState
+    this.cursorMicros = position
+    this.floorMicros = Number.isFinite(state.floor) ? Math.min(state.floor!, position) : position
+    for (const entry of Array.isArray(state.seen) ? state.seen : []) {
+      if (typeof entry?.[0] === 'string' && Number.isFinite(entry[1])) this.seen.set(entry[0], entry[1])
+    }
+    for (const entry of Array.isArray(state.held) ? state.held : []) {
+      if (typeof entry?.[0] === 'string' && Number.isFinite(entry[1]) && Number.isFinite(entry[2])) {
+        this.failures.set(entry[0], { micros: entry[1], tries: entry[2] })
+      }
+    }
+    this.savedCursor = position
+    this.savedAt = Date.now()
+    this.holdUntil = Date.now() + RESUME_GRACE_MS
+    console.log(`${name} feed resumes after ${microsTimestamp(position)}`)
+    return true
+  }
+
   private windowStart(): number {
     return Math.max((this.cursorMicros ?? 0) - this.overlapMicros, this.floorMicros)
   }
@@ -119,8 +203,32 @@ export class StampFeed<T extends Record<string, unknown>> {
    * Reads what moved and hands each page's undelivered rows to `handle`, in stamp order. `handle`
    * answers the rows it did not deliver; a throw fails the page.
    */
-  async poll(handle: (rows: T[]) => Promise<ReadonlyArray<FeedFailure<T>> | void>): Promise<void> {
-    if (this.cursorMicros === null) return
+  poll(handle: (rows: T[]) => Promise<ReadonlyArray<FeedFailure<T>> | void>): Promise<void> {
+    if (this.closed) return Promise.resolve()
+    const run = this.pollOnce(handle).finally(() => {
+      if (this.running === run) this.running = null
+    })
+    this.running = run
+    return run
+  }
+
+  /** Stops at the page in hand and saves where the feed stopped. */
+  async close(): Promise<void> {
+    this.closed = true
+    await this.running?.catch(() => {})
+    if (this.cursorMicros !== null && (this.unsaved || this.cursorMicros !== this.savedCursor)) await this.save()
+  }
+
+  private async pollOnce(handle: (rows: T[]) => Promise<ReadonlyArray<FeedFailure<T>> | void>): Promise<void> {
+    if (this.cursorMicros === null && (this.firstStart === null || !(await this.restore()))) return
+    if (Date.now() < this.holdUntil) return
+    await this.read(handle)
+    if (this.unsaved || (this.cursorMicros !== this.savedCursor && Date.now() - this.savedAt >= SAVE_IDLE_MS)) {
+      await this.save()
+    }
+  }
+
+  private async read(handle: (rows: T[]) => Promise<ReadonlyArray<FeedFailure<T>> | void>): Promise<void> {
     const { name, rpc, column, key } = this.opts
     if (!this.pass) {
       const snapshot = await this.snapshot()
@@ -129,6 +237,7 @@ export class StampFeed<T extends Record<string, unknown>> {
     }
     const pass = this.pass
     for (let page = 0; page < this.pagesPerTick; page++) {
+      if (this.closed) return
       const { data, error } = await supabase
         .rpc(rpc, { p_after_at: pass.at, p_after_id: pass.id, p_limit: this.page })
         .then((answer) => answer, (thrown) => ({ data: null, error: { message: reason(thrown) } }))
@@ -154,6 +263,33 @@ export class StampFeed<T extends Record<string, unknown>> {
         return
       }
     }
+  }
+
+  /** Upserts the cursor, the floor, the keys handed over and the rows held; logged once while it fails. */
+  private async save(): Promise<void> {
+    const { name, rpc } = this.opts
+    const cursor = this.cursorMicros!
+    const seen = [...this.seen].slice(-SEEN_SAVED_MAX)
+    const held = [...this.failures].map(([id, failure]) => [id, failure.micros, failure.tries])
+    const { error } = await Promise.resolve(supabase
+      .from(POSITIONS)
+      .upsert({
+        gateway: this.gateway,
+        feed: rpc,
+        position: microsTimestamp(cursor),
+        state: { floor: this.floorMicros, seen, held },
+        saved_at: new Date().toISOString(),
+      }, { onConflict: 'gateway,feed' }))
+      .then((answer) => answer, (thrown) => ({ error: { message: reason(thrown) } }))
+    if (error) {
+      if (!this.saveFailed) console.error(`${name} feed: position not saved; saved again on the next poll:`, error.message)
+      this.saveFailed = true
+      return
+    }
+    this.saveFailed = false
+    this.unsaved = false
+    this.savedCursor = cursor
+    this.savedAt = Date.now()
   }
 
   /** feed_snapshot; null, logged, when it fails. */
@@ -200,6 +336,7 @@ export class StampFeed<T extends Record<string, unknown>> {
     } catch (error) {
       failed = fresh.map((row) => ({ row, error }))
     }
+    this.unsaved = true
     const errors = new Map(failed.map((failure) => [failure.row, failure.error]))
     let held = 0
     for (const row of fresh) {

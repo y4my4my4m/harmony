@@ -5,9 +5,10 @@
 //   - fx_alice deletes her thread of two messages through PostgREST: the thread and both
 //     messages are gone. The thread's Delete is read off federation_jobs (JobTap) and handed to
 //     its handler, as the worker would after BullMQ; no Delete of a message is queued. The
-//     peer's shared inbox receives the Group's Delete of the ChatThread alone, with
-//     harmony:withMessages true: a copy on 1.9.10 deletes the thread's messages with it, one on an
-//     older version keeps them in the channel.
+//     peer's shared inbox receives the Group's Delete of the ChatThread, with harmony:withMessages
+//     true: a copy on 1.9.10 deletes the thread's messages with it. The peer names no version, as
+//     an instance before 1.9.10, which keeps them in the channel: the job also sends it the
+//     Group's Delete of each message (cases/threadDeleteOlderCopies.ts).
 //
 // Hosted by the peer (its Group, fx_bob a member of the copy):
 //   - the Group's Delete of a copy's thread with harmony:withMessages removes it with the peer
@@ -75,12 +76,12 @@ export async function caseThreadDeleteMessages(ctx: EmptyThreadContext): Promise
       const { handleThreadJob } = await backend('queue/handlers/threadHandler.ts')
       await handleThreadJob(threadJob.data)
     }
-    const expected = [`https://${ctx.instanceDomain}/threads/${hostedThread}`]
     const told = [
       `https://${ctx.instanceDomain}/messages/${first}`,
       `https://${ctx.instanceDomain}/messages/${second}`,
-      ...expected,
+      `https://${ctx.instanceDomain}/threads/${hostedThread}`,
     ]
+    const expected = told
     const deletes = () => peer.captured.slice(n)
       .filter((c) => c.url === '/inbox')
       .map((c) => JSON.parse(c.raw.toString('utf-8')))
@@ -89,8 +90,8 @@ export async function caseThreadDeleteMessages(ctx: EmptyThreadContext): Promise
       typeof body.object === 'string' ? body.object : body.object?.id
     for (let i = 0; i < 50 && !expected.every((url) => deletes().some((body) => objectOf(body) === url)); i++) await sleep(100)
     const received = deletes().filter((body) => told.includes(objectOf(body) ?? ''))
-    eq(received.map(objectOf).join(' '), expected.join(' '),
-      'the peer\'s shared inbox receives one Delete, of the ChatThread')
+    eq(received.map(objectOf).sort().join(' '), [...expected].sort().join(' '),
+      'the peer\'s shared inbox receives the Delete of each message and of the ChatThread')
     eq([...new Set(received.map((body) => body.actor))].join(' '), group, 'each is the Group\'s')
     const threadDelete = received.find((body) => objectOf(body) === `https://${ctx.instanceDomain}/threads/${hostedThread}`)
     eq(threadDelete?.object?.['harmony:withMessages'], true, 'the ChatThread\'s Delete names its messages as going with it')

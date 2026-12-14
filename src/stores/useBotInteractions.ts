@@ -292,14 +292,24 @@ export const useBotInteractionsStore = defineStore('botInteractions', () => {
     ]
   }
 
-  /** Adds the row of an accepted invoke. */
+  /**
+   * An invoke answered under a later session (userDataService.currentSession()) than the one it
+   * was sent under is the signed-out account's.
+   */
+  function answeredAfterSignOut(session: number | undefined): boolean {
+    return session !== undefined && session !== userDataService.currentSession()
+  }
+
+  /** Adds the row of an accepted invoke. `session`: currentSession() when the invoke was sent. */
   function addInvoked(params: {
     result: BotInvokeResult
     bot: BotCommandBot
     channelId: string
     threadId: string | null
     commandName: string
+    session?: number
   }) {
+    if (answeredAfterSignOut(params.session)) return
     listen()
     readClock()
     const { result, bot } = params
@@ -339,7 +349,9 @@ export const useBotInteractionsStore = defineStore('botInteractions', () => {
     threadId: string | null
     commandName: string
     error: string
+    session?: number
   }) {
+    if (answeredAfterSignOut(params.session)) return
     const id = `local:${++seq}`
     readClock()
     userDataService.primeBots([params.bot])

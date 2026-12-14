@@ -739,6 +739,7 @@ The gateway stops at start without `SUPABASE_URL` and
 | `WS_MAX_CONNECTIONS_PER_BOT` | `5` | Gateway connections one bot may hold; the identify past it closes with `4029` |
 | `WS_IDENTIFY_TIMEOUT_MS` | `30000` | Time a new gateway connection has to identify, clamped to 1000-60000 ms; past it the connection closes with `4003` |
 | `WS_REVALIDATE_INTERVAL_MS` | `30000` | Interval at which open connections are checked against their bot and token, clamped to 1000-60000 ms |
+| `BOT_GATEWAY_ID` | `default` | Name under which the gateway saves where its thread and forum feeds stopped. Gateways that share a database each need their own |
 | `BRIDGE_HOST_SECRET` | unset | Shared secret of the Discord bridge host; under 32 characters, hosting stays off. Must equal the one in `discord-bridge.env` |
 | `MATRIX_BRIDGE_HOST_SECRET` | unset | Shared secret of the Matrix bridge host; under 32 characters, hosting stays off. Must equal `BRIDGE_HOST_SECRET` in `matrix-bridge.env` |
 | `BRIDGE_CONFIG_POLL_MS` | `5000` | Interval of the bridge configuration poll, clamped to 1000-60000 ms |

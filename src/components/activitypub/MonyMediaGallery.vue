@@ -40,10 +40,35 @@
       :inert="concealed || undefined"
       :aria-hidden="concealed ? 'true' : undefined"
     >
+      <!-- A video this browser cannot play (an HLS playlist alone, outside WebKit): its
+           poster, linked to the post. -->
+      <a
+        v-if="unplayable(media) && postUrl"
+        class="media-open media-open--link"
+        :href="safeHref(postUrl)"
+        target="_blank"
+        rel="noopener noreferrer"
+        :aria-label="t('embeds.playOnSite', { site: postHost })"
+        data-testid="post-video-link"
+      >
+        <img v-if="media.preview_url" :src="media.preview_url" alt="" class="media-image" :style="coverStyle(media)" loading="lazy" />
+        <span class="media-play" aria-hidden="true"><Icon name="play" :size="22" /></span>
+      </a>
+      <div
+        v-else-if="unplayable(media)"
+        class="media-open media-open--link"
+        role="img"
+        :aria-label="mediaName(media)"
+        data-testid="post-video-link"
+      >
+        <img v-if="media.preview_url" :src="media.preview_url" alt="" class="media-image" :style="coverStyle(media)" loading="lazy" />
+        <span class="media-play" aria-hidden="true"><Icon name="play" :size="22" /></span>
+      </div>
+
       <!-- Opens the lightbox: one button per tile, named by the image's description;
            Enter and Space both work. Tile controls sit beside it, not inside. -->
       <button
-        v-if="shouldOpenLightbox(media)"
+        v-else-if="shouldOpenLightbox(media)"
         type="button"
         class="media-open"
         :aria-label="media.type === 'image' ? undefined : mediaName(media)"
@@ -182,14 +207,18 @@ import { storageDownloadUrl } from '@/utils/storageDownloadUrl';
 import { attachmentObjectPosition } from '@/utils/focalPoint';
 import { getAttachmentThumbnailUrl } from '@/utils/storageImageUtils';
 import { uid } from '@/utils/a11y/focus';
+import { isHlsFile, nativeHls } from '@/utils/nativeHls';
 
 interface Props {
   mediaAttachments: MediaAttachment[];
   isSensitive?: boolean;
+  /** The post's page on its own server: where a video that cannot play here links. */
+  postUrl?: string | null;
 }
 
 const props = withDefaults(defineProps<Props>(), {
-  isSensitive: false
+  isSensitive: false,
+  postUrl: null,
 });
 
 const { t } = useI18n();
@@ -260,7 +289,7 @@ const viewableMedia = computed(() => props.mediaAttachments.filter(isViewableMed
 const viewableCount = computed(() => viewableMedia.value.length);
 
 function canDownloadMedia(media: MediaAttachment): boolean {
-  return Boolean(media.url);
+  return Boolean(media.url) && !unplayable(media);
 }
 
 async function downloadMedia(media: MediaAttachment) {
@@ -295,7 +324,27 @@ const handleVideoError = (event: Event) => {
   debug.warn('Failed to load video:', video.src);
 };
 
+const hlsNative = nativeHls();
+
+/** Every file of the video is an HLS playlist and HLS is not native here (EmbedMediaGallery's rule). */
+function unplayable(media: MediaAttachment): boolean {
+  if (hlsNative || !isVideoMedia(media)) return false;
+  const files = media.sources?.length
+    ? media.sources
+    : [{ url: media.url, mediaType: media.mime_type ?? (media as { mediaType?: string }).mediaType ?? '' }];
+  return files.every((file) => isHlsFile(file.url, file.mediaType));
+}
+
+const postHost = computed(() => {
+  try {
+    return props.postUrl ? new URL(props.postUrl).hostname.replace(/^www\./, '') : '';
+  } catch {
+    return '';
+  }
+});
+
 function isViewableMedia(media: MediaAttachment): boolean {
+  if (unplayable(media)) return false;
   return media.type === 'image' || media.type === 'video' || media.type === 'gifv' || (media.type === 'unknown' && isVideoUrl(media.url));
 }
 
@@ -411,6 +460,23 @@ const openMedia = (index: number, origin?: HTMLVideoElement) => {
 .media-open:focus-visible {
   outline: 2px solid var(--border-focus);
   outline-offset: -2px;
+}
+
+.media-open--link {
+  position: relative;
+  min-height: 120px;
+  background: var(--background-tertiary);
+}
+
+.media-play {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #fff;
+  background: rgba(0, 0, 0, 0.25);
+  pointer-events: none;
 }
 
 .media-download-overlay {

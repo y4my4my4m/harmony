@@ -5,6 +5,7 @@ import { SignatureService } from './SignatureService.js';
 import { sameOrigin, sameUrl } from '../utils/apOrigin.js';
 import {
   authorizeChannelWrite,
+  postMessagesRefused,
   resolveMessageInChannel,
   THREAD_STUB_STATUS,
   type ChannelWriteKind,
@@ -209,15 +210,21 @@ function noticeOpener(author: GroupAuthor | null): Record<string, unknown> {
  * the post (threadStubs.ts heldThreadCreate). The message passes AutoMod as any other; a
  * refused one opens no post.
  *
- * An unsettled post (threadStubs.ts settleStub) whose creator's ChatThread is refused goes with
- * its messages (dropUnsettledPost), unless `keepRefusedPost`: the caller removes it.
+ * An unsettled post (threadStubs.ts settleStub) has no creator. A ChatThread from the instance of
+ * its id settles it; one refused for its tags removes it with its messages (dropUnsettledPost),
+ * unless `keepRefusedPost`: the caller removes it. Settled, the post keeps only the messages its
+ * creator and the other authors could send there (postMessagesRefused): the others are deleted,
+ * which their Delete tells the instances they reached; `openingMessage`, not relayed yet, is left
+ * to the caller (`openingMessageRefused`).
+ *
+ * `temporary` marks a failure that refuses nothing: a lookup or write that failed.
  *
  * A thread's parent is a message that may parent it (threadStubs.ts parentFor). A claimed stub
  * keeps its parent in place of any other; a new thread naming another opens only standalone.
  *
  * A Delete of a thread on a copy takes its messages when its ChatThread carries
  * harmony:withMessages true; with false, or without it (Harmony before 1.9.10), the messages stay
- * in the channel, as on the host.
+ * in the channel, as on the host, and the thread stays while they cannot be moved there.
  */
 export async function handleThreadActivity(
   activity: ThreadActivity,
@@ -225,8 +232,9 @@ export async function handleThreadActivity(
     serverId?: string;
     ensureRemoteUser?: (actorUrl: string) => Promise<{ id: string } | null>;
     keepRefusedPost?: boolean;
+    openingMessage?: string;
   } = {},
-): Promise<{ success: boolean; error?: string; pending?: boolean }> {
+): Promise<{ success: boolean; error?: string; pending?: boolean; temporary?: boolean; openingMessageRefused?: boolean }> {
   const supabase = getSupabaseClient();
   const signerUrl: string | undefined =
     typeof activity.actor === 'string' ? activity.actor : (activity.actor as any)?.id;
@@ -256,17 +264,19 @@ export async function handleThreadActivity(
   const actorUrl: string = relayedCreator ?? signerUrl;
 
   type Authorized = { ok: true; serverId: string; userId: string | null; hosted: boolean };
+  type Refused = { ok: false; error: string; temporary?: true };
   // The thread's channel, confined to opts.serverId, authorized for `kind`. The Group speaks for
   // its own server with no member to authorize: userId is null.
   const authorizeThreadChannel = async (
     channelId: string,
     kind: ChannelWriteKind,
-  ): Promise<Authorized | { ok: false; error: string }> => {
-    const { data: channel } = await supabase
+  ): Promise<Authorized | Refused> => {
+    const { data: channel, error: channelError } = await supabase
       .from('channels')
       .select('id, server_id')
       .eq('id', channelId)
       .maybeSingle();
+    if (channelError) return { ok: false, error: `channel lookup failed: ${channelError.message}`, temporary: true };
     if (!channel) return { ok: false, error: 'Channel not found' };
     if (opts.serverId && channel.server_id !== opts.serverId) {
       return { ok: false, error: 'Channel is not in this server' };
@@ -284,7 +294,7 @@ export async function handleThreadActivity(
       actorUrl, serverId: channel.server_id, channelId: channel.id, kind,
       ...(relay ? { relayedBy: relay.group } : {}),
     });
-    if (!authz.ok) return { ok: false, error: authz.reason };
+    if (!authz.ok) return { ok: false, error: authz.reason, ...(authz.temporary ? { temporary: true as const } : {}) };
     return { ok: true, serverId: channel.server_id, userId: authz.userId, hosted: authz.server.is_local_server !== false };
   };
 
@@ -331,6 +341,8 @@ export async function handleThreadActivity(
     });
     return data === true;
   };
+
+  const refusedBy = (authz: Refused) => ({ success: false, error: authz.error, ...(authz.temporary ? { temporary: true } : {}) });
 
   // The state this Create or Update stores for a thread of `channelId`, by the rules above.
   // `asSent`: the host decided. `fresh`: the thread opens here (insert or stub claim).
@@ -523,20 +535,22 @@ export async function handleThreadActivity(
         // a local thread or another instance's thread is not the signer's to rewrite.
         const threadApId = threadObject.id;
         let existingThread: ExistingThread | null = null;
-        const { data: byApId } = await supabase
+        const { data: byApId, error: byApIdError } = await supabase
           .from('threads')
           .select(THREAD_COLUMNS)
           .eq('ap_id', threadApId)
           .maybeSingle();
+        if (byApIdError) return { success: false, error: byApIdError.message, temporary: true };
         existingThread = byApId as unknown as ExistingThread | null;
         if (!existingThread) {
           const threadUuid = threadApId.match(/\/threads\/([a-f0-9-]{36})/i)?.[1];
           if (threadUuid) {
-            const { data: byId } = await supabase
+            const { data: byId, error: byIdError } = await supabase
               .from('threads')
               .select(THREAD_COLUMNS)
               .eq('id', threadUuid)
               .maybeSingle();
+            if (byIdError) return { success: false, error: byIdError.message, temporary: true };
             // A stub's id is the one its first message gave the thread; its Group names the thread.
             const namedByMessage = !!relay && byId?.federation_status === THREAD_STUB_STATUS;
             if (byId && byId.ap_id !== threadApId && !namedByMessage) {
@@ -553,7 +567,9 @@ export async function handleThreadActivity(
 
         // An existing thread changes owner only while it is a stub; otherwise its creator, or
         // its Group, re-sends the Create.
-        const writeExisting = async (existing: ExistingThread): Promise<{ success: boolean; error?: string }> => {
+        const writeExisting = async (
+          existing: ExistingThread,
+        ): Promise<{ success: boolean; error?: string; temporary?: boolean; openingMessageRefused?: boolean }> => {
           const isStub = existing.federation_status === THREAD_STUB_STATUS;
           const creatorUrl = existing.creator?.federated_id;
           if (!isStub && !relay && (!creatorUrl || !SignatureService.verifyActorMatch(actorUrl, creatorUrl))) {
@@ -564,7 +580,7 @@ export async function handleThreadActivity(
           const authz = await authorizeThreadChannel(channelId, isStub ? 'thread_create' : 'edit');
           if (!authz.ok) {
             logger.warn(`Rejecting thread Create from ${actorUrl}: ${authz.error}`);
-            return { success: false, error: authz.error };
+            return refusedBy(authz);
           }
 
           const asSent = !!relay || !authz.hosted;
@@ -572,8 +588,10 @@ export async function handleThreadActivity(
           const state = await threadState(channelId, asSent, moderator, existing, isStub);
           if (!state.ok) {
             logger.warn(`Rejecting thread Create from ${actorUrl}: ${state.error}`);
-            // A stub's state is refused for a forum's tags alone.
-            if (isStub && !asSent && !opts.keepRefusedPost && creatorUrl && SignatureService.verifyActorMatch(actorUrl, creatorUrl)) {
+            // A stub's state is refused for a forum's tags alone. The signer is on the host of the
+            // thread's id; an unsettled post names no creator.
+            if (isStub && !asSent && !opts.keepRefusedPost
+                && (!creatorUrl || SignatureService.verifyActorMatch(actorUrl, creatorUrl))) {
               await dropUnsettledPost(supabase, existing.id);
             }
             return { success: false, error: state.error };
@@ -593,6 +611,10 @@ export async function handleThreadActivity(
             updateData.ap_id = threadApId;
             updateData.federation_status = 'synced';
           }
+          // Read before the claim: a failed read leaves the post unsettled.
+          const refused = isStub && state.forum && !asSent
+            ? await postMessagesRefused(supabase, { id: existing.id, serverId: authz.serverId, channelId, creatorId: authz.userId })
+            : [];
           if (updateData.pinned === true) await unpinOthers(channelId, existing.id);
 
           let update = actorWrite(supabase.from('threads').update(updateData).eq('id', existing.id), asSent ? null : authz.userId);
@@ -602,7 +624,7 @@ export async function handleThreadActivity(
 
           if (updateError) {
             logger.error('Failed to update existing federated thread:', updateError);
-            return { success: false, error: updateError.message };
+            return { success: false, error: updateError.message, temporary: true };
           }
           logger.info(`${isStub ? 'Claimed stub' : 'Updated'} federated thread: ${threadObject.name} (id: ${existing.id})`);
 
@@ -613,9 +635,18 @@ export async function handleThreadActivity(
               ...(authz.userId ? { actor_id: authz.userId } : noticeOpener(opener)),
             });
           }
+          const relayed = refused.filter((id) => id !== opts.openingMessage);
+          if (relayed.length > 0) {
+            const { error: removeError } = await supabase.from('messages').update({ is_deleted: true }).in('id', relayed);
+            if (removeError) logger.warn(`Messages ${relayed.join(', ')} of post ${existing.id} not removed: ${removeError.message}`);
+            else logger.info(`Post ${existing.id} settled without ${relayed.length} message(s) their authors could not send there`);
+          }
           await adoptOrphanMessages(supabase, channelId, threadApId, existing.id);
           if (state.forum) await recountPost(supabase, existing.id);
-          return { success: true };
+          return {
+            success: true,
+            ...(opts.openingMessage && refused.includes(opts.openingMessage) ? { openingMessageRefused: true } : {}),
+          };
         };
 
         if (existingThread) {
@@ -637,7 +668,7 @@ export async function handleThreadActivity(
         const authz = await authorizeThreadChannel(channelId, 'thread_create');
         if (!authz.ok) {
           logger.warn(`Rejecting thread Create from ${actorUrl}: ${authz.error}`);
-          return { success: false, error: authz.error };
+          return refusedBy(authz);
         }
         const creatorId = authz.userId;
         const asSent = !!relay || !authz.hosted;
@@ -673,7 +704,7 @@ export async function handleThreadActivity(
             .single();
           if (noticeError || !notice) {
             logger.error('Failed to post standalone thread notice:', noticeError);
-            return { success: false, error: 'Failed to post thread notice' };
+            return { success: false, error: 'Failed to post thread notice', temporary: true };
           }
           noticeId = notice.id;
         }
@@ -713,7 +744,7 @@ export async function handleThreadActivity(
             return writeExisting(raced as unknown as ExistingThread);
           }
           logger.error(`Failed to create federated thread: code=${error.code}, message=${error.message}, details=${error.details}`);
-          return { success: false, error: error.message };
+          return { success: false, error: error.message, temporary: true };
         }
 
         logger.info(`Created federated thread: "${threadObject.name}" (id: ${threadData.id}, ap_id: ${threadApId}, channel: ${channelId})`);
@@ -802,9 +833,35 @@ export async function handleThreadActivity(
           return { success: false, error: authz.error };
         }
 
+        // As threads_delete_authorized and harmony_private.thread_holds_only (20261203100001): on a
+        // server hosted here the creator deletes a thread only while it is unlocked and holds no
+        // one else's message, a notice aside; a holder of MANAGE_THREADS any.
+        if (!relay && authz.hosted && authz.userId
+            && !(await holdsManageThreads(authz.userId, authz.serverId, thread.channel_id))) {
+          if (thread.locked === true) {
+            logger.warn(`Rejecting thread Delete from ${actorUrl}: the thread is locked`);
+            return { success: false, error: 'the thread is locked' };
+          }
+          const { data: others, error: othersError } = await supabase
+            .from('messages')
+            .select('id')
+            .eq('thread_id', thread.id)
+            .not('is_system', 'is', true)
+            .or(`user_id.is.null,user_id.neq.${authz.userId}`)
+            .limit(1);
+          if (othersError) return { success: false, error: othersError.message, temporary: true };
+          if ((others ?? []).length > 0) {
+            logger.warn(`Rejecting thread Delete from ${actorUrl}: the thread holds another member's message`);
+            return { success: false, error: 'the thread holds another member\'s message' };
+          }
+        }
+
         if (!authz.hosted && object?.[HARMONY_WITH_MESSAGES] !== true) {
           const { error: detachError } = await supabase.from('messages').update({ thread_id: null }).eq('thread_id', thread.id);
-          if (detachError) logger.warn(`Messages of thread ${thread.id} not kept: ${detachError.message}`);
+          if (detachError) {
+            logger.warn(`Thread ${thread.id} kept: its messages could not be moved to the channel: ${detachError.message}`);
+            return { success: false, error: detachError.message, temporary: true };
+          }
         }
 
         const { error } = await supabase
@@ -886,7 +943,7 @@ export async function handleThreadActivity(
     }
   } catch (error: any) {
     logger.error('Error handling thread activity:', error);
-    return { success: false, error: error.message };
+    return { success: false, error: error?.message ?? String(error), temporary: true };
   }
 }
 

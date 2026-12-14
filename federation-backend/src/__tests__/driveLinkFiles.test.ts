@@ -18,7 +18,7 @@ vi.mock('../utils/logger.js', () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }))
 
-const { driveLinkRef, withDriveLinkFiles, contentWithDriveFiles } = await import('../activitypub/driveLinkFiles.js')
+const { driveLinkRef, withDriveLinkFiles, contentWithDriveFiles, hostTakesDriveFiles } = await import('../activitypub/driveLinkFiles.js')
 const { channelMessageActivity } = await import('../activitypub/channelMessageActivity.js')
 const { inboundRawContent } = await import('../utils/inboundContent.js')
 
@@ -61,7 +61,7 @@ describe('withDriveLinkFiles', () => {
     await withDriveLinkFiles(supabase, [row])
     expect(supabase.rpc).toHaveBeenCalledTimes(1)
     expect(supabase.rpc).toHaveBeenCalledWith('federation_drive_link_files', {
-      p_channel_id: CHANNEL, p_conversation_id: null, p_tokens: [TOKEN], p_file_ids: [], p_author: null,
+      p_channel_id: CHANNEL, p_conversation_id: null, p_tokens: [TOKEN], p_file_ids: [],
     })
     expect(row.drive_link_files).toEqual([{
       url: link,
@@ -153,10 +153,17 @@ describe('channelMessageActivity with drive_link_files', () => {
 describe('the author, spellings, audiences and driveUrl of a linked file', () => {
   const hosted = { id: S, name: 'S', ap_id: null, is_local_server: true }
 
-  it('asks for the files the message\'s author may attach', async () => {
+  it('asks for the room\'s files whoever wrote the message: a Drive link needs no Attach Files', async () => {
     const supabase = fakeSupabase([])
     await withDriveLinkFiles(supabase, [{ id: 'm1', channel_id: CHANNEL, user_id: 'ann', content: [{ type: 'url', url: link }] }])
-    expect(supabase.rpc.mock.calls[0][1]).toMatchObject({ p_author: 'ann' })
+    expect(supabase.rpc.mock.calls[0][1]).not.toHaveProperty('p_author')
+  })
+
+  it('a server hosted elsewhere takes the files only when its Group says it counts them as links', () => {
+    expect(hostTakesDriveFiles({ is_local_server: true })).toBe(true)
+    expect(hostTakesDriveFiles({ is_local_server: false, federation_metadata: { drive_links: true } })).toBe(true)
+    expect(hostTakesDriveFiles({ is_local_server: false, federation_metadata: { message_polls: true } })).toBe(false)
+    expect(hostTakesDriveFiles({ is_local_server: false, federation_metadata: null })).toBe(false)
   })
 
   it('a file linked under several spellings leaves once', async () => {

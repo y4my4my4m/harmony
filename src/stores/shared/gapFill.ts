@@ -1,0 +1,107 @@
+// Reads of a message list after a Realtime gap: the cursor they start from and the held rows
+// they read again.
+
+import type { Message } from '@/types'
+import { supabase } from '@/supabase'
+import { isPendingRow, rowTime } from '@/utils/messageWindow'
+
+type Row = Pick<Message, 'id' | 'created_at'> & { sending?: boolean }
+
+/**
+ * Ids of rows shown from this client's own insert answer that neither realtime nor a read has
+ * delivered. A send answered while the transport is down is newer than the messages others sent
+ * during the drop; as a cursor it skips them.
+ */
+const answeredOnly = new Set<string>()
+
+export function noteAnswered(id: string): void {
+  answeredOnly.add(id)
+}
+
+export function noteDelivered(rows: Iterable<{ id: string }>): void {
+  for (const row of rows) answeredOnly.delete(row.id)
+}
+
+export function forgetAnswered(): void {
+  answeredOnly.clear()
+}
+
+/**
+ * The newest row realtime or a read delivered: the cursor of a gap-fill read. Pending and failed
+ * rows carry the client clock; answered-only rows may postdate rows never delivered.
+ */
+export function gapCursor<T extends Row>(rows: readonly T[]): T | undefined {
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const row = rows[i]
+    if (!isPendingRow(row) && !answeredOnly.has(row.id)) return row
+  }
+  return undefined
+}
+
+/**
+ * A read of the rows after `cursor` that came back full without reaching back to it: rows between
+ * the read and the list may be missing.
+ */
+export function leavesHole(page: readonly Row[], cursor: Row, limit: number): boolean {
+  const at = rowTime(cursor)
+  return page.length >= limit && !page.some((m) => rowTime(m) <= at)
+}
+
+/** Held rows a gap re-reads, newest first. */
+export const HELD_REREAD = 50
+
+type HeldRow = Row & {
+  updated_at?: unknown
+  is_pinned?: boolean | null
+  is_deleted?: boolean | null
+  thread_id?: string | null
+}
+
+/**
+ * Changes a gap may have hidden on held rows: edits and soft deletes (updated_at), pins and
+ * thread moves (no updated_at move, migration 20261009000001). One primary-key read of the
+ * newest HELD_REREAD server rows. `changed` holds the server rows that differ; `gone` the ids
+ * the read no longer returns (deleted, or no longer visible).
+ */
+export async function rereadHeldRows(
+  rows: readonly HeldRow[],
+): Promise<{ changed: Record<string, any>[]; gone: string[] }> {
+  const held: HeldRow[] = []
+  for (let i = rows.length - 1; i >= 0 && held.length < HELD_REREAD; i--) {
+    if (!isPendingRow(rows[i])) held.push(rows[i])
+  }
+  if (!held.length) return { changed: [], gone: [] }
+  const { data, error } = await supabase.from('messages').select('*').in('id', held.map((m) => m.id))
+  if (error) throw error
+  const read = new Map((data ?? []).map((row: any) => [row.id as string, row]))
+  const changed: Record<string, any>[] = []
+  const gone: string[] = []
+  for (const mine of held) {
+    const theirs = read.get(mine.id)
+    if (!theirs) {
+      gone.push(mine.id)
+      continue
+    }
+    const edited = rowTime({ created_at: theirs.updated_at ?? theirs.created_at })
+      !== rowTime({ created_at: mine.updated_at ?? mine.created_at })
+    if (
+      edited
+      || !!theirs.is_pinned !== !!mine.is_pinned
+      || !!theirs.is_deleted !== !!mine.is_deleted
+      || (theirs.thread_id ?? null) !== (mine.thread_id ?? null)
+    ) changed.push(theirs)
+  }
+  return { changed, gone }
+}
+
+/** Ids of the polls held rows show. */
+export function pollIdsOf(rows: readonly Pick<Message, 'content'>[]): string[] {
+  const ids = new Set<string>()
+  for (const row of rows) {
+    if (!Array.isArray(row.content)) continue
+    for (const part of row.content as any[]) {
+      if (part?.type === 'poll' && typeof part.pollId === 'string') ids.add(part.pollId)
+    }
+  }
+  return [...ids]
+}

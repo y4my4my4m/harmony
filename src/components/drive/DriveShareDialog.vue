@@ -104,7 +104,7 @@
             <option value="">{{ t('drive.share.wholeServer') }}</option>
             <option v-for="channel in channels" :key="channel.id" :value="channel.id">#{{ channel.name }}</option>
           </select>
-          <button type="button" class="drive-btn drive-btn--secondary" :disabled="!serverId || busy" data-testid="drive-share-add" @click="channelId ? addShare('channel', channelId) : addShare('server', serverId)">
+          <button type="button" class="drive-btn drive-btn--secondary" :disabled="!serverId || busy" data-testid="drive-share-add" @click="addTarget">
             {{ t('drive.share.add') }}
           </button>
         </div>
@@ -272,11 +272,22 @@ const addShare = (scope: 'user' | 'server' | 'channel', target: string) => run(a
 
 const removeShare = (id: string) => run(() => unshareDriveFile(id))
 
+// A channel is shared only while it is one of the selected server's.
+function addTarget(): void {
+  if (!serverId.value) return
+  if (!channelId.value) {
+    void addShare('server', serverId.value)
+    return
+  }
+  if (channels.value.some((c) => c.id === channelId.value)) void addShare('channel', channelId.value)
+}
+
 watch(serverId, async (id) => {
   channelId.value = ''
   channels.value = []
   if (!id) return
   const { data } = await supabase.from('channels').select('id, name, type').eq('server_id', id).order('order')
+  if (serverId.value !== id) return
   channels.value = (data ?? []).filter((c: { type: number | string }) => Number(c.type) === 0)
 })
 

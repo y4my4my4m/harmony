@@ -275,10 +275,10 @@ describe('authorizeChannelWrite', () => {
     expect((await authorizeChannelWrite(sb, { actorUrl: EVE, serverId: S1, channelId: C1, kind: 'message' })).ok).toBe(true)
   })
 
-  it('refuses a member whose ban lookup fails', async () => {
+  it('refuses a member whose ban lookup fails, as undecided', async () => {
     tables.server_bans = undefined
     const r = await authorizeChannelWrite(sb, { actorUrl: EVE, serverId: S1, channelId: C1, kind: 'message' })
-    expect(r).toEqual({ ok: false, reason: 'ban lookup failed' })
+    expect(r).toEqual({ ok: false, reason: 'ban lookup failed', temporary: true })
   })
 
   it('refuses a channel of another server', async () => {
@@ -676,6 +676,21 @@ describe('ATTACH_FILES on inbound uploads', () => {
   it('takes a linked GIF without ATTACH_FILES', async () => {
     await create(raw(gif))
     expect(newMessages()).toHaveLength(1)
+  })
+
+  it('takes the file of the sender\'s Drive link without ATTACH_FILES, as a link; not an upload calling itself one', async () => {
+    const drive = (driveUrl: string, path = 'u/00000000-0000-4000-8000-0000000000d1') => ({
+      type: 'file', fileType: 'image', fileName: 'notes.png', driveUrl,
+      url: `https://peer.test/api/federation/media/${path}/notes.png?to=harmony.test&sig=d`,
+    })
+    await create(raw(drive('https://peer.test/d/AbCdEfGhIjKlMnOpQrSt')))
+    await create(raw(drive(`https://peer.test/drive/file/00000000-0000-4000-8000-0000000000d2`)))
+    expect(newMessages()).toHaveLength(2)
+
+    await create(raw(drive('https://elsewhere.test/d/AbCdEfGhIjKlMnOpQrSt')))
+    await create(raw(drive('https://peer.test/d/AbCdEfGhIjKlMnOpQrSt', `c/${C1}/00000000-0000-4000-8000-0000000000d3`)))
+    await create(raw(drive('https://peer.test/files/AbCdEfGhIjKlMnOpQrSt')))
+    expect(newMessages()).toHaveLength(2)
   })
 
   it('counts every attachment of a Note without Harmony content', async () => {
@@ -1137,6 +1152,8 @@ describe('forum posts', () => {
     const sb = fakeSupabase() as any
     const reply = () => authorizeChannelWrite(sb, { actorUrl: EVE, serverId: S1, channelId: F, kind: 'thread_message', threadId: POST })
     expect((await reply()).ok).toBe(true)
+    // The creator's first message is in the post: the next one is a reply.
+    tables.messages!.push({ id: 'starter', channel_id: F, thread_id: POST, user_id: 'eve', content: [], metadata: {} })
     thread(POST).message_count = 1
     expect(await reply()).toEqual({ ok: false, reason: 'missing permission for thread_message' })
     thread(POST).locked = true

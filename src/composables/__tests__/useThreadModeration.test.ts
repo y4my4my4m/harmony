@@ -1,8 +1,8 @@
 /**
  * Who may manage a thread: MANAGE_THREADS in its channel does everything; the author renames,
- * closes and reopens it while unlocked and deletes it; locking and pinning are MANAGE_THREADS
- * only, pinning in a forum alone (guard_thread_client_write, threads policies,
- * set_forum_post_pinned).
+ * closes and reopens it while unlocked, and deletes it while unlocked and holding no one else's
+ * message; locking and pinning are MANAGE_THREADS only, pinning in a forum alone
+ * (guard_thread_client_write, threads policies, set_forum_post_pinned).
  */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -40,11 +40,15 @@ const flush = async () => {
   await nextTick()
 }
 
-function run(thread: { channel_id: string; created_by: string; locked: boolean }) {
+function run(
+  thread: { channel_id: string; created_by: string; locked: boolean },
+  held: Array<{ user_id: string | null; is_system?: boolean }> = [],
+) {
   const scope = effectScope()
   const shown = ref(thread)
-  const flags = scope.run(() => useThreadModeration(() => shown.value))!
-  return { flags, shown, stop: () => scope.stop() }
+  const messages = ref(held)
+  const flags = scope.run(() => useThreadModeration(() => shown.value, messages))!
+  return { flags, shown, messages, stop: () => scope.stop() }
 }
 
 beforeEach(() => {
@@ -65,13 +69,39 @@ describe('useThreadModeration', () => {
     stop()
   })
 
-  it('a locked thread is the author\'s to delete only', async () => {
+  it('a locked thread is out of the author\'s reach', async () => {
     getUserPermissions.mockResolvedValue({ MANAGE_THREADS: false })
     const { flags, stop } = run({ channel_id: 'forum', created_by: 'me', locked: true })
     await flush()
     expect(flags.canRename.value).toBe(false)
     expect(flags.canClose.value).toBe(false)
     expect(flags.canEditTags.value).toBe(false)
+    expect(flags.canDelete.value).toBe(false)
+    stop()
+  })
+
+  it('the author deletes a thread of their own messages only', async () => {
+    getUserPermissions.mockResolvedValue({ MANAGE_THREADS: false })
+    const { flags, messages, stop } = run({ channel_id: 'text', created_by: 'me', locked: false }, [
+      { user_id: 'me' },
+      { user_id: null, is_system: true },
+    ])
+    await flush()
+    expect(flags.canDelete.value).toBe(true)
+    messages.value = [...messages.value, { user_id: 'other' }]
+    await flush()
+    expect(flags.canDelete.value).toBe(false)
+    expect(flags.canRename.value).toBe(true)
+    messages.value = [{ user_id: 'me' }, { user_id: null }]
+    await flush()
+    expect(flags.canDelete.value).toBe(false)
+    stop()
+  })
+
+  it('MANAGE_THREADS deletes a thread with others\' replies', async () => {
+    getUserPermissions.mockResolvedValue({ MANAGE_THREADS: true })
+    const { flags, stop } = run({ channel_id: 'text', created_by: 'other', locked: false }, [{ user_id: 'third' }])
+    await flush()
     expect(flags.canDelete.value).toBe(true)
     stop()
   })

@@ -41,6 +41,9 @@ import { runtimeConfig } from '@/services/runtimeConfig';
 // realtime setup.
 let _apInitPromise: Promise<void> | null = null
 let _apInitializedProfileId: string | null = null
+// Advances at resetUserRelationshipState (sign-out, another account). A feed read begun under an
+// earlier value writes nothing, its loading flag included: its posts are the previous account's.
+let feedGeneration = 0
 
 export interface UserList {
   id: string;
@@ -632,6 +635,9 @@ export const useActivityPubStore = defineStore('activitypub', {
     resetUserRelationshipState() {
       _apInitPromise = null;
       _apInitializedProfileId = null;
+      feedGeneration++;
+      this.loadingFeeds = { home: false, public: false, local: false, mentions: false };
+      this.headRefreshing = { home: false, public: false, local: false };
       this.followedUsers.clear();
       this.blockedUsers.clear();
       this.mutedUsers.clear();
@@ -1097,10 +1103,11 @@ export const useActivityPubStore = defineStore('activitypub', {
     async refreshTimelineHead(feed: TimelineKind) {
       if (this.loadingFeeds[feed] || this.headRefreshing[feed]) return;
       this.headRefreshing[feed] = true;
+      const began = feedGeneration;
       try {
         const { posts, fullPage } = await this._fetchTimelinePage(feed);
         // A first-page load started meanwhile replaces the list itself.
-        if (this.loadingFeeds[feed]) return;
+        if (began !== feedGeneration || this.loadingFeeds[feed]) return;
         this.feedFetchedAt[feed] = Date.now();
         const target = this._timelineFeed(feed);
         const listed = new Set([...target.posts, ...this.pendingPosts[feed]].map((p) => p.id));
@@ -1124,7 +1131,7 @@ export const useActivityPubStore = defineStore('activitypub', {
       } catch (error) {
         debug.warn(`Head refresh of the ${feed} timeline failed:`, error);
       } finally {
-        this.headRefreshing[feed] = false;
+        if (began === feedGeneration) this.headRefreshing[feed] = false;
       }
     },
 
@@ -1817,6 +1824,7 @@ export const useActivityPubStore = defineStore('activitypub', {
 
       this.loadingFeeds.home = true;
       if (!before) this.feedErrors.home = null;
+      const began = feedGeneration;
       try {
         // getUserTimeline matches follows.follower_id / post_interactions.user_id,
         // both of which FK to profiles(id) - the auth UUID matches nothing there.
@@ -1827,6 +1835,7 @@ export const useActivityPubStore = defineStore('activitypub', {
           'home',
           { limit: 20, before }
         );
+        if (began !== feedGeneration) return;
 
         // Paint immediately; reaction/author/remote-reaction/reblog
         // enrichment fills in reactively from their stores. Awaiting those
@@ -1850,10 +1859,11 @@ export const useActivityPubStore = defineStore('activitypub', {
         this.homeFeed.cursor = posts[posts.length - 1]?.created_at;
         this.hasEverLoadedTimeline = true;
       } catch (error) {
+        if (began !== feedGeneration) return;
         debug.error('Failed to load home feed:', error);
         if (!before) this.feedErrors.home = loadErrorMessage(error);
       } finally {
-        this.loadingFeeds.home = false;
+        if (began === feedGeneration) this.loadingFeeds.home = false;
       }
     },
 
@@ -1861,6 +1871,7 @@ export const useActivityPubStore = defineStore('activitypub', {
     async refreshHomeFeedInBackground() {
       if (this.loadingFeeds.home) return;
       this.loadingFeeds.home = true;
+      const began = feedGeneration;
       try {
         const context = await authContextService.getCurrentContext();
         if (!context.isAuthenticated) return;
@@ -1870,6 +1881,7 @@ export const useActivityPubStore = defineStore('activitypub', {
           'home',
           { limit: 20 }
         );
+        if (began !== feedGeneration) return;
 
         if (posts.length > 0) {
           const postReactionsStore = usePostReactionsStore();
@@ -1885,6 +1897,7 @@ export const useActivityPubStore = defineStore('activitypub', {
           this.ensureAuthorProfilesCached(processedPosts),
           this.batchFetchRemoteReactions(processedPosts),
         ]);
+        if (began !== feedGeneration) return;
 
         // The fetch covers the newest `limit` posts. Entries older than that
         // window are beyond it, not gone: the cache holds 30 and this page
@@ -1905,7 +1918,7 @@ export const useActivityPubStore = defineStore('activitypub', {
       } catch (error) {
         debug.warn('Background refresh failed (cached data still shown):', error);
       } finally {
-        this.loadingFeeds.home = false;
+        if (began === feedGeneration) this.loadingFeeds.home = false;
       }
     },
 
@@ -1913,11 +1926,13 @@ export const useActivityPubStore = defineStore('activitypub', {
       if (this.loadingFeeds.public) return
       this.loadingFeeds.public = true;
       if (!before) this.feedErrors.public = null;
+      const began = feedGeneration;
       try {
         const { posts, fullPage } = await activityPubService.getEnhancedPublicTimeline({
           limit: 20,
           before,
         });
+        if (began !== feedGeneration) return;
 
         // Paint first, enrich in background (see loadHomeFeed).
         if (before) {
@@ -1941,10 +1956,11 @@ export const useActivityPubStore = defineStore('activitypub', {
           `🌐 Public feed updated: ${localCount} local + ${federatedCount} federated = ${posts.length} total posts`
         );
       } catch (error) {
+        if (began !== feedGeneration) return;
         debug.error('Failed to load public feed:', error);
         if (!before) this.feedErrors.public = loadErrorMessage(error);
       } finally {
-        this.loadingFeeds.public = false;
+        if (began === feedGeneration) this.loadingFeeds.public = false;
       }
     },
 
@@ -1952,6 +1968,7 @@ export const useActivityPubStore = defineStore('activitypub', {
       if (this.loadingFeeds.local) return
       this.loadingFeeds.local = true;
       if (!before) this.feedErrors.local = null;
+      const began = feedGeneration;
       try {
         const profileId = await authContextService.getCurrentProfileId();
         const { posts, fullPage } = await activityPubService.getUserTimeline(
@@ -1959,6 +1976,7 @@ export const useActivityPubStore = defineStore('activitypub', {
           'local',
           { limit: 20, before }
         );
+        if (began !== feedGeneration) return;
 
         // Paint first, enrich in background (see loadHomeFeed).
         if (before) {
@@ -1977,10 +1995,11 @@ export const useActivityPubStore = defineStore('activitypub', {
         this.localFeed.cursor = posts[posts.length - 1]?.created_at;
         debug.log(`Local feed loaded: ${posts.length} posts`);
       } catch (error) {
+        if (began !== feedGeneration) return;
         debug.error('Failed to load local feed:', error);
         if (!before) this.feedErrors.local = loadErrorMessage(error);
       } finally {
-        this.loadingFeeds.local = false;
+        if (began === feedGeneration) this.loadingFeeds.local = false;
       }
     },
 
@@ -3422,6 +3441,7 @@ export const useActivityPubStore = defineStore('activitypub', {
        if (this.loadingFeeds.mentions) return;
        this.loadingFeeds.mentions = true;
        if (!before) this.feedErrors.mentions = null;
+       const began = feedGeneration;
 
        try {
          const profileId = await authContextService.getCurrentProfileId();
@@ -3440,6 +3460,7 @@ export const useActivityPubStore = defineStore('activitypub', {
          }
 
          const { data: notifs, error: notifError } = await notifQuery;
+         if (began !== feedGeneration) return;
          if (notifError) throw notifError;
 
          const rows = (notifs || []) as MentionNotificationRow[];
@@ -3497,6 +3518,7 @@ export const useActivityPubStore = defineStore('activitypub', {
            const postReactionsStore = usePostReactionsStore();
            await postReactionsStore.fetchMultiplePostReactions(processedPosts.map(p => p.id), true);
          }
+         if (began !== feedGeneration) return;
 
          this.ensureAuthorProfilesCached(processedPosts);
          markStranded(new Set(processedPosts.map(p => p.id)));
@@ -3510,10 +3532,11 @@ export const useActivityPubStore = defineStore('activitypub', {
          this.mentionsFeed.has_more = (notifs || []).length >= limit;
          this.mentionsFeed.cursor = notifs?.[notifs.length - 1]?.created_at;
        } catch (error) {
+         if (began !== feedGeneration) return;
          debug.error('Failed to load mentioned posts:', error);
          if (!before) this.feedErrors.mentions = loadErrorMessage(error);
        } finally {
-         this.loadingFeeds.mentions = false;
+         if (began === feedGeneration) this.loadingFeeds.mentions = false;
        }
      },
 

@@ -65,6 +65,7 @@ import {
   logDenied,
 } from './channelWriteAuthz.js';
 import { dropEmptyStub, dropRefusedPost, openStubThread, settleStub } from './threadStubs.js';
+import { HARMONY_DRIVE_LINKS } from './driveLinkFiles.js';
 import {
   messageInServer,
   relayedActivity,
@@ -1795,12 +1796,14 @@ export class ActivityProcessor {
       }
       const { ServerDiscoveryService } = await import('../services/ServerDiscoveryService.js');
       Object.assign(updateData, ServerDiscoveryService.groupSuspension(object) ?? {});
-      // Whether its channels' polls federate (activitypub/messagePolls.ts), as a sync records it.
-      if (typeof object['harmony:polls'] === 'boolean') {
+      // Whether its channels' polls federate (activitypub/messagePolls.ts) and it takes Drive
+      // links' files (driveLinkFiles.ts), as a sync records them.
+      if (typeof object['harmony:polls'] === 'boolean' || typeof object[HARMONY_DRIVE_LINKS] === 'boolean') {
         const metadata = (existingServer as any).federation_metadata;
         updateData.federation_metadata = {
           ...(metadata && typeof metadata === 'object' ? metadata : {}),
-          message_polls: object['harmony:polls'],
+          ...(typeof object['harmony:polls'] === 'boolean' ? { message_polls: object['harmony:polls'] } : {}),
+          drive_links: object[HARMONY_DRIVE_LINKS] === true,
         };
       }
       
@@ -4223,7 +4226,7 @@ export class ActivityProcessor {
       const server = await this.groupServerOfChannel(actorUrl, channelId);
       if (server) {
         await settleStub(supabase, stub, {
-          serverId: server.id, channelId, hosted: false, forum: false, actorUrl, threadApId: threadRef, content,
+          serverId: server.id, channelId, hosted: false, forum: false, threadApId: threadRef, messageId, content,
         });
       }
     }
@@ -4309,7 +4312,7 @@ export class ActivityProcessor {
       serverId,
       channelId,
       kind: !threadApIdValue ? 'message' : opensThread ? 'thread_starter' : 'thread_message',
-      newUploads: federatedUploadUrls(object).length,
+      newUploads: federatedUploadUrls(object, actorUrl).length,
       threadId: resolvedThreadId,
       ...relayedBy,
     });
@@ -4361,7 +4364,7 @@ export class ActivityProcessor {
     const stub = opensThread
       ? await openStubThread(supabase, {
           threadApId: threadApIdValue!, channelId, authorId: author.id,
-          parentRef: object['harmony:parentMessageId'],
+          parentRef: object['harmony:parentMessageId'], post: hosted && authz.forum,
         })
       : null;
     if (stub) {
@@ -4411,7 +4414,8 @@ export class ActivityProcessor {
 
     if (stub && threadApIdValue) {
       const kept = await settleStub(supabase, stub, {
-        serverId: authz.server.id, channelId, hosted, forum: authz.forum, actorUrl, threadApId: threadApIdValue, content,
+        serverId: authz.server.id, channelId, hosted, forum: authz.forum, threadApId: threadApIdValue,
+        messageId: insertedMsg.id, content,
       });
       if (!kept) {
         await dropRefusedPost(supabase, stub, insertedMsg.id);
@@ -4647,7 +4651,7 @@ export class ActivityProcessor {
       serverId,
       channelId: message.channel_id,
       kind: 'edit',
-      newUploads: federatedUploadUrls(object).filter((url) => !held.has(url)).length,
+      newUploads: federatedUploadUrls(object, actorUrl).filter((url) => !held.has(url)).length,
       ...(relay ? { relayedBy: relay.groupUrl } : {}),
     });
     if (!authz.ok) {

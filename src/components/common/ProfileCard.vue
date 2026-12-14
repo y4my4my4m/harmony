@@ -36,7 +36,7 @@
       <div class="name-section">
         <!-- The name button opens the profile for keyboard and screen readers; the
              card around it is a larger pointer target for the same action. -->
-        <h3 class="display-name" :style="{ color: user.color || undefined }">
+        <h3 class="display-name" :style="{ color: profileColor(user.color) ?? undefined }">
           <button
             v-if="isInteractive"
             type="button"
@@ -220,6 +220,7 @@ import { getBannerUrl } from '@/utils/bannerUtils'
 import { formatHandle } from '@/utils/handles'
 import { profileHandleParam } from '@/utils/permalinks'
 import CopyHandleButton from './CopyHandleButton.vue'
+import { profileColor } from '@/utils/profileColor'
 
 const { t, locale } = useI18n()
 
@@ -256,7 +257,10 @@ const props = withDefaults(defineProps<Props>(), {
 const bannerFailed = ref(false)
 const hasBanner = computed(() => props.showBanner && !props.isCompact)
 const bannerSrc = computed(() => bannerFailed.value ? null : getBannerUrl(props.user.banner_url, { width: 480, height: 120 }))
-const bannerStyle = computed(() => (props.user.color ? { backgroundColor: props.user.color } : {}))
+const bannerStyle = computed(() => {
+  const colour = profileColor(props.user.color)
+  return colour ? { backgroundColor: colour } : {}
+})
 
 const emit = defineEmits<{
   click: [user: User | FederatedUser]

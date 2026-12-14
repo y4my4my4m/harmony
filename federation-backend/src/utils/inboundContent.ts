@@ -49,7 +49,8 @@ export function urlFormEmojis(content: any, domain: string): any {
 // /d/<token> (base64url, 16 to 64 characters) or /drive/file/<uuid>: activitypub/driveLinkFiles.ts.
 const DRIVE_LINK_PATH = /^\/(?:d\/[A-Za-z0-9_-]{16,64}|drive\/file\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
 
-function senderDriveUrl(value: unknown, senderHost: string | null): boolean {
+/** `value` is a Drive link of the instance at `senderHost` (URL hostname, lowercased), over https. */
+export function senderDriveUrl(value: unknown, senderHost: string | null): boolean {
   if (typeof value !== 'string' || !senderHost) return false;
   try {
     const url = new URL(value);

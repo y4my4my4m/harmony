@@ -7,7 +7,8 @@
  * and thread_message_handler counts the message and enrols its author.
  *
  * A stub (threads.federation_status 'stub') has the thread's id and the message's author as
- * creator (none for a message its Group speaks for). Its parent is the message
+ * creator (none for a message its Group speaks for, nor for a post of a forum hosted here: any
+ * member's reply can arrive before the post's own first message). Its parent is the message
  * harmony:parentMessageId names when this channel holds it and it may parent the thread
  * (parentFor), else a "started a thread" notice posted here, as for a standalone thread. It
  * opens as "Thread" and takes the message's text as name once the message is stored: text
@@ -18,16 +19,19 @@
  * stored (fetchStubThread); in a forum hosted here, the Create that arrived before the message
  * and waited for it (heldThreadCreate).
  *
- * A post of a forum hosted here settles with its first message (settleStub): under the Create
- * that waited for it; in a forum that requires a tag, else under the ChatThread read from its
- * creator's instance (readPostFromCreator); else under the message's text, judged by AutoMod as
- * its author's rename. The settled post leaves 'stub', so the host's later changes federate, and
- * counts toward the forum's unread state. A post the creator's ChatThread settles is refused
- * only for that ChatThread's tags: before its message is relayed, it goes with it
- * (dropRefusedPost). In a forum that requires a tag, a post whose ChatThread is not had stays a
- * stub, its message relayed: its ChatThread's Create settles it or removes it with the Group's
- * Delete (dropUnsettledPost); sweepUnsettledPosts reads it again and removes it after
- * UNSETTLED_POST_TTL_MS.
+ * A post of a forum hosted here settles under its ChatThread only: the Create that waited for
+ * it (heldThreadCreate), by any actor of the instance of the thread's id, else the document read
+ * from that id (readPost); its creator is that ChatThread's. The message that opens it settles
+ * it when one can be had then (settleStub). The settled post leaves 'stub', so the host's later
+ * changes federate, and counts toward the forum's unread state. A post its ChatThread settles is
+ * refused only for that ChatThread's tags: before its message is relayed, it goes with it
+ * (dropRefusedPost). Settled, it keeps the messages their authors could send there as its
+ * creator or as repliers (channelWriteAuthz.ts postMessagesRefused); an opening message it does
+ * not keep goes unrelayed. A post whose ChatThread is not had stays a stub with no creator,
+ * named by the message's text, its messages relayed: its ChatThread's Create settles it or
+ * removes it with the Group's Delete (dropUnsettledPost); sweepUnsettledPosts settles it the
+ * same way, and removes it after UNSETTLED_POST_TTL_MS. A failed read or write refuses nothing:
+ * the post waits.
  */
 
 import { randomUUID } from 'crypto';
@@ -40,7 +44,7 @@ import {
   resolveThreadInChannel,
   THREAD_STUB_STATUS,
 } from './channelWriteAuthz.js';
-import { creatorPostTags, FORUM_CHANNEL_TYPE, forumTagRules } from './forumFederation.js';
+import { FORUM_CHANNEL_TYPE } from './forumFederation.js';
 
 type Supabase = ReturnType<typeof getSupabaseClient>;
 
@@ -53,8 +57,13 @@ const MAX_THREAD_NAME = 100;
 const STUB_NAME = 'Thread';
 /** How long a post of a forum hosted here waits unsettled for its ChatThread. */
 export const UNSETTLED_POST_TTL_MS = 24 * 3600_000;
-/** Read of a post from its creator's instance while an inbox delivery waits. */
+/** Read of a post from the instance of its id, response body included. */
 const POST_READ_TIMEOUT_MS = 5_000;
+/** Unsettled posts each sweepUnsettledPosts pass reads. */
+const SWEEP_BATCH = 20;
+/** Reads of a post: each pass for its first SWEEP_EAGER_MS, then once per SWEEP_LATER_MS. */
+const SWEEP_EAGER_MS = 10 * 60_000;
+const SWEEP_LATER_MS = 30 * 60_000;
 
 export interface StubThread {
   id: string;
@@ -64,6 +73,8 @@ export interface StubThread {
   noticeId: string | null;
   /** threads.created_by of the row this call made. */
   creatorId?: string | null;
+  /** The opening message's author, as whose rename AutoMod judges the stub's name. */
+  authorId?: string | null;
 }
 
 /**
@@ -110,8 +121,9 @@ export function stubName(content: unknown): string {
 
 /**
  * The stub of thread `threadApId` in `channelId`, for a message about to be stored in it.
- * `authorId` is the message's author, null for one its Group speaks for (`authorName`). Null
- * when no row could be made; a thread made concurrently is returned as found.
+ * `authorId` is the message's author, null for one its Group speaks for (`authorName`). `post`:
+ * a post of a forum hosted here, which has no creator until it settles. Null when no row could
+ * be made; a thread made concurrently is returned as found.
  */
 export async function openStubThread(
   supabase: Supabase,
@@ -122,10 +134,12 @@ export async function openStubThread(
     authorName?: string | null;
     /** harmony:parentMessageId of the message. */
     parentRef?: unknown;
+    post?: boolean;
   },
 ): Promise<StubThread | null> {
   const id = stub.threadApId.match(THREAD_UUID)?.[1]?.toLowerCase() ?? randomUUID();
   const name = STUB_NAME;
+  const creatorId = stub.post ? null : stub.authorId;
 
   let parentId = typeof stub.parentRef === 'string'
     ? await resolveMessageInChannel(supabase, stub.parentRef, stub.channelId)
@@ -144,7 +158,7 @@ export async function openStubThread(
           thread_id: id,
           thread_name: name,
           standalone: true,
-          ...(stub.authorId ? { actor_id: stub.authorId } : stub.authorName ? { actor_name: stub.authorName } : {}),
+          ...(creatorId ? { actor_id: creatorId } : stub.authorName ? { actor_name: stub.authorName } : {}),
         },
       })
       .select('id')
@@ -162,7 +176,7 @@ export async function openStubThread(
     channel_id: stub.channelId,
     parent_message_id: parentId,
     name,
-    created_by: stub.authorId,
+    created_by: creatorId,
     ap_id: stub.threadApId,
     federation_status: THREAD_STUB_STATUS,
     message_count: 0,
@@ -179,7 +193,7 @@ export async function openStubThread(
     return null;
   }
   logger.info(`Created stub thread ${id} for ${stub.threadApId}`);
-  return { id, made: true, noticeId, creatorId: stub.authorId };
+  return { id, made: true, noticeId, creatorId, authorId: stub.authorId };
 }
 
 /**
@@ -200,9 +214,10 @@ export async function dropEmptyStub(supabase: Supabase, stub: StubThread, claime
 }
 
 /**
- * Removes a post settleStub refused, with its stored first message; neither reached another
- * instance. A DELETE of the message queues no Delete (trigger_queue_channel_message_delete_federation
- * reads is_deleted), nor does the stub then holding none (trigger_queue_thread_delete_federation).
+ * Removes the stored message settleStub refused, and its post while that is still the stub it
+ * opened; neither reached another instance. A DELETE of the message queues no Delete
+ * (trigger_queue_channel_message_delete_federation reads is_deleted), nor does the stub then
+ * holding none (trigger_queue_thread_delete_federation).
  */
 export async function dropRefusedPost(supabase: Supabase, stub: StubThread, messageId: string): Promise<void> {
   const { error } = await supabase.from('messages').delete().eq('id', messageId);
@@ -226,47 +241,35 @@ export async function dropUnsettledPost(supabase: Supabase, threadId: string): P
   if (error) logger.warn(`Unsettled post ${threadId} not removed: ${error.message}`);
 }
 
-/** The name of a stub that stays one, judged as its author's rename. */
+/** The name of a stub that stays one, judged as its opening message's author's rename. */
 async function nameUnsettled(supabase: Supabase, stub: StubThread, name: string): Promise<void> {
   if (name === STUB_NAME) return;
   let named = supabase.from('threads').update({ name }).eq('id', stub.id).eq('federation_status', THREAD_STUB_STATUS);
-  if (stub.creatorId) named = named.setHeader('x-harmony-actor', stub.creatorId);
+  const judgedAs = stub.creatorId ?? stub.authorId;
+  if (judgedAs) named = named.setHeader('x-harmony-actor', judgedAs);
   const { error } = await named;
   if (error) logger.warn(`Unsettled post ${stub.id} not named: ${error.message}`);
 }
 
-/** thread_name of a stub's "started a thread" notice. */
-async function nameNotice(supabase: Supabase, noticeId: string, name: string): Promise<void> {
-  const { data: notice } = await supabase.from('messages').select('metadata').eq('id', noticeId).maybeSingle();
-  const metadata = notice?.metadata;
-  if (!metadata || typeof metadata !== 'object') return;
-  const { error } = await supabase.from('messages').update({ metadata: { ...metadata, thread_name: name } }).eq('id', noticeId);
-  if (error) logger.warn(`Notice ${noticeId} not named: ${error.message}`);
-}
-
 /**
- * The Create of ChatThread `threadApId` by `actorUrl` that arrived before the thread's first
- * message. A forum hosted here opens a post with its first message; until then the Create rests
- * in ap_activities, where both inboxes store what they verified. The newest of the few rows that
- * match is picked here: ORDER BY created_at LIMIT 1 walks idx_ap_activities_created through
- * the whole table when none does, and idx_ap_activities_actor bounds this read to one actor.
+ * The Create of ChatThread `threadApId` that arrived before the post opened. A forum hosted here
+ * opens a post with a message; until then the Create rests in ap_activities, where both inboxes
+ * store what they verified, under its signer (actor_ap_id). held_chat_thread_creates reads the
+ * rows naming the thread (idx_ap_activities_chat_thread_create, 20261214200002); the newest by
+ * an actor of the instance of the thread's id is picked: only that instance opens the thread.
+ * Throws when the read fails.
  */
-export async function heldThreadCreate(supabase: Supabase, actorUrl: string, threadApId: string): Promise<any | null> {
-  const { data, error } = await supabase
-    .from('ap_activities')
-    .select('activity_data, created_at')
-    .eq('actor_ap_id', actorUrl)
-    .eq('ap_type', 'Create')
-    .eq('activity_data->object->>type', 'ChatThread')
-    .eq('activity_data->object->>id', threadApId);
-  if (error) {
-    logger.warn(`Create of ${threadApId} not read from ap_activities: ${error.message}`);
-    return null;
-  }
-  const newest = (data ?? []).reduce<any>(
-    (latest, row: any) => (!latest || String(row.created_at) > String(latest.created_at) ? row : latest), null);
-  const held = newest?.activity_data;
-  return held && typeof held === 'object' ? held : null;
+export async function heldThreadCreate(
+  supabase: Supabase,
+  threadApId: string,
+): Promise<{ actorUrl: string; activity: any } | null> {
+  const { data, error } = await supabase.rpc('held_chat_thread_creates', { p_thread_ap_id: threadApId });
+  if (error) throw new Error(`Create of ${threadApId} not read from ap_activities: ${error.message}`);
+  const newest = ((data ?? []) as any[])
+    .filter((row) => typeof row?.actor_ap_id === 'string' && sameOrigin(row.actor_ap_id, threadApId)
+      && row.activity_data && typeof row.activity_data === 'object')
+    .reduce<any>((latest, row) => (!latest || String(row.created_at) > String(latest.created_at) ? row : latest), null);
+  return newest ? { actorUrl: newest.actor_ap_id, activity: newest.activity_data } : null;
 }
 
 function isThreadUrl(value: string): boolean {
@@ -328,139 +331,194 @@ export async function fetchStubThread(supabase: Supabase, serverId: string, thre
 }
 
 /**
- * Post `threadApId` of server `serverId` hosted here, read from its id on its creator's instance
- * (signed as this instance's actor; threadRoutes.ts serves a thread a member opened in a copy to
- * a signer on the server's host) and applied as `creatorUrl`'s Create. 'unread': no ChatThread
- * of that creator was had. A refused one stays; the caller removes it.
+ * 'unread': no ChatThread of the post was had. 'undecided': one was, and a failed read or write
+ * left it unapplied. 'applied-without-opening': applied, and the post does not keep the message
+ * that opened it.
  */
-export async function readPostFromCreator(
-  serverId: string,
-  threadApId: string,
-  creatorUrl: string,
-): Promise<'applied' | 'refused' | 'unread'> {
-  if (!sameOrigin(threadApId, creatorUrl) || !isThreadUrl(threadApId)) return 'unread';
+type PostOutcome = 'applied' | 'applied-without-opening' | 'refused' | 'unread' | 'undecided';
+
+/** A post's ChatThread applied as its creator's Create; `openingMessage` is not relayed yet. */
+async function applyPost(activity: any, serverId: string, openingMessage?: string): Promise<PostOutcome> {
+  const { handleThreadActivity } = await import('./ThreadActivityHandler.js');
+  const result = await handleThreadActivity(activity, { serverId, keepRefusedPost: true, openingMessage });
+  if (result.success) return result.pending ? 'undecided' : result.openingMessageRefused ? 'applied-without-opening' : 'applied';
+  if (result.temporary) {
+    logger.warn(`Post ${activity?.object?.id} not settled: ${result.error}`);
+    return 'undecided';
+  }
+  logger.info(`Post ${activity?.object?.id} refused with its ChatThread: ${result.error}`);
+  return 'refused';
+}
+
+/**
+ * Post `threadApId` of server `serverId` hosted here, read from its id on the instance that
+ * named it (signed as this instance's actor; threadRoutes.ts serves a thread a member opened in
+ * a copy to a signer on the server's host) and applied as the Create of its attributedTo, an
+ * account of that instance. The read, body included, takes at most POST_READ_TIMEOUT_MS. A
+ * refused one stays; the caller removes it.
+ */
+export async function readPost(serverId: string, threadApId: string, openingMessage?: string): Promise<PostOutcome> {
+  if (!isThreadUrl(threadApId)) return 'unread';
+  const budget = new AbortController();
+  const timer = setTimeout(() => budget.abort(new Error(`read of ${threadApId} took over ${POST_READ_TIMEOUT_MS} ms`)), POST_READ_TIMEOUT_MS);
   let document: any;
   try {
     const response = await SignatureService.signedApFetch(threadApId, {
       headers: { Accept: 'application/activity+json' },
       timeoutMs: POST_READ_TIMEOUT_MS,
+      signal: budget.signal,
     });
     if (!response.ok) {
-      logger.info(`Post ${threadApId} not read from its creator's instance: ${response.status}`);
+      logger.info(`Post ${threadApId} not read from its instance: ${response.status}`);
+      await response.body?.cancel().catch(() => undefined);
       return 'unread';
     }
     document = await response.json();
   } catch (err) {
-    logger.info(`Post ${threadApId} not read from its creator's instance: ${(err as Error)?.message ?? err}`);
+    logger.info(`Post ${threadApId} not read from its instance: ${(err as Error)?.message ?? err}`);
     return 'unread';
+  } finally {
+    clearTimeout(timer);
   }
+  const creatorUrl = typeof document?.attributedTo === 'string' ? document.attributedTo : null;
   if (document?.type !== 'ChatThread' || !sameUrl(document.id, threadApId)
-      || typeof document.attributedTo !== 'string' || !sameUrl(document.attributedTo, creatorUrl)) {
+      || !creatorUrl || !sameOrigin(creatorUrl, threadApId)) {
     return 'unread';
   }
-  const { handleThreadActivity } = await import('./ThreadActivityHandler.js');
-  const result = await handleThreadActivity({
+  return applyPost({
     '@context': 'https://www.w3.org/ns/activitystreams',
     id: `${threadApId}#read`,
     type: 'Create',
     actor: creatorUrl,
     published: new Date().toISOString(),
     object: document,
-  }, { serverId, keepRefusedPost: true });
-  if (result.success) return result.pending ? 'unread' : 'applied';
-  logger.info(`Post ${threadApId} as its creator's instance serves it refused: ${result.error}`);
-  return 'refused';
+  }, serverId, openingMessage);
 }
 
 /**
- * Unsettled posts of forums hosted here (settleStub), oldest first, 20 a pass: each is read from
- * its creator's instance once a pass for its first 10 minutes and each half hour after, and goes
- * with its messages when that ChatThread is refused or UNSETTLED_POST_TTL_MS has passed. A pass
- * reads idx_threads_stub.
+ * Post `threadApId` settled under its ChatThread: the held Create, else the document at its id.
+ * Throws when the held Create could not be read.
+ */
+async function settleUnderChatThread(
+  supabase: Supabase,
+  serverId: string,
+  threadApId: string,
+  openingMessage?: string,
+): Promise<PostOutcome> {
+  const held = await heldThreadCreate(supabase, threadApId);
+  const outcome = held
+    // The row's actor is the signer both inboxes verified; the stored body is not read for it.
+    ? await applyPost({ ...held.activity, actor: held.actorUrl }, serverId, openingMessage)
+    : 'unread';
+  if (outcome !== 'unread' && outcome !== 'undecided') return outcome;
+  const read = await readPost(serverId, threadApId, openingMessage);
+  return read === 'unread' ? outcome : read;
+}
+
+/** Where the next sweepUnsettledPosts pass resumes: the created_at and id of the last post read. */
+let sweepCursor: { createdAt: string; id: string } | null = null;
+/** When each unsettled post was last read by a pass. */
+const sweepReadAt = new Map<string, number>();
+
+/** Forgets the sweep's position and read times. */
+export function resetUnsettledPostSweep(): void {
+  sweepCursor = null;
+  sweepReadAt.clear();
+}
+
+/** The settle of unsettled post `stub` (settleStub) once more. 'waits' when no ChatThread was had or a read failed. */
+async function settleWaitingPost(supabase: Supabase, stub: { ap_id: string }, serverId: string): Promise<'settled' | 'refused' | 'waits'> {
+  const outcome = await settleUnderChatThread(supabase, serverId, stub.ap_id);
+  if (outcome === 'applied' || outcome === 'applied-without-opening') return 'settled';
+  return outcome === 'refused' ? 'refused' : 'waits';
+}
+
+/**
+ * Unsettled posts of forums hosted here (settleStub), SWEEP_BATCH a pass in created_at order,
+ * each pass resuming after the last post the previous one read and starting over past the
+ * newest. A post is settled again (settleWaitingPost) each pass for its first SWEEP_EAGER_MS and
+ * once per SWEEP_LATER_MS after; it goes with its messages when its ChatThread is refused or
+ * UNSETTLED_POST_TTL_MS has passed. A failed read refuses nothing. A pass reads idx_threads_stub.
  */
 export async function sweepUnsettledPosts(supabase: Supabase, now = Date.now()): Promise<void> {
-  const { data: stubs, error } = await supabase
+  let query = supabase
     .from('threads')
     .select(`id, ap_id, created_at,
-      creator:profiles!threads_created_by_fkey(federated_id),
       channel:channels!threads_channel_id_fkey!inner(type, server:servers!channels_server_id_fkey!inner(id, is_local_server))`)
     .eq('federation_status', THREAD_STUB_STATUS)
     .eq('channel.type', FORUM_CHANNEL_TYPE)
     .eq('channel.server.is_local_server', true)
-    .lt('created_at', new Date(now - 60_000).toISOString())
+    .lt('created_at', new Date(now - 60_000).toISOString());
+  if (sweepCursor) {
+    const at = `"${sweepCursor.createdAt}"`;
+    query = query.or(`created_at.gt.${at},and(created_at.eq.${at},id.gt.${sweepCursor.id})`);
+  }
+  const { data: stubs, error } = await query
     .order('created_at', { ascending: true })
-    .limit(20);
+    .order('id', { ascending: true })
+    .limit(SWEEP_BATCH);
   if (error) {
     logger.warn(`Unsettled posts not read: ${error.message}`);
     return;
   }
-  for (const stub of (stubs ?? []) as any[]) {
+  const batch = (stubs ?? []) as any[];
+  const last = batch[batch.length - 1];
+  sweepCursor = batch.length === SWEEP_BATCH && last ? { createdAt: last.created_at, id: last.id } : null;
+
+  for (const stub of batch) {
     const serverId = stub.channel?.server?.id;
     const age = now - Date.parse(stub.created_at);
-    if (!serverId || !(age >= 0)) continue;
+    if (!serverId || !(age >= 0) || typeof stub.ap_id !== 'string') continue;
     if (age >= UNSETTLED_POST_TTL_MS) {
       logger.info(`Post ${stub.id} removed: no ChatThread settled it in ${UNSETTLED_POST_TTL_MS / 3600_000} h`);
       await dropUnsettledPost(supabase, stub.id);
+      sweepReadAt.delete(stub.id);
       continue;
     }
-    const minutes = Math.floor(age / 60_000);
-    const creatorUrl = stub.creator?.federated_id;
-    if ((minutes >= 10 && minutes % 30 !== 0) || typeof creatorUrl !== 'string' || typeof stub.ap_id !== 'string') continue;
-    if (await readPostFromCreator(serverId, stub.ap_id, creatorUrl) === 'refused') {
-      await dropUnsettledPost(supabase, stub.id);
+    const readAt = sweepReadAt.get(stub.id);
+    if (age >= SWEEP_EAGER_MS && readAt !== undefined && now - readAt < SWEEP_LATER_MS) continue;
+    sweepReadAt.set(stub.id, now);
+    try {
+      const outcome = await settleWaitingPost(supabase, stub, serverId);
+      if (outcome === 'refused') await dropUnsettledPost(supabase, stub.id);
+      if (outcome !== 'waits') sweepReadAt.delete(stub.id);
+    } catch (err) {
+      logger.warn(`Post ${stub.id} not settled: ${(err as Error)?.message ?? err}`);
     }
+  }
+  for (const [id, at] of sweepReadAt) {
+    if (now - at > UNSETTLED_POST_TTL_MS) sweepReadAt.delete(id);
   }
 }
 
 /**
- * After the first message of stub `stub` is stored (`content`): the thread's ChatThread, where
- * one can be had now, else the message's text as the stub's name. `forum`: the channel is a
- * forum. False for a post of a forum hosted here refused by its creator's ChatThread: the caller
- * removes it with its message, which it relays to no instance (dropRefusedPost).
+ * After message `messageId` that opened stub `stub` is stored (`content`): the thread's
+ * ChatThread, where one can be had now, else the message's text as the stub's name. `forum`: the
+ * channel is a forum. False when the caller removes the message, which it relays to no instance
+ * (dropRefusedPost): with its post, a post of a forum hosted here its ChatThread refused; alone,
+ * from a post that settled and does not keep it. A post whose settle fails on a read or write
+ * waits unsettled for the sweep.
  */
 export async function settleStub(
   supabase: Supabase,
   stub: StubThread,
   ctx: {
-    serverId: string; channelId: string; hosted: boolean; forum: boolean; actorUrl: string; threadApId: string;
-    content: unknown;
+    serverId: string; channelId: string; hosted: boolean; forum: boolean; threadApId: string;
+    messageId: string; content: unknown;
   },
 ): Promise<boolean> {
   if (!stub.made) return true;
-  const post = ctx.hosted && ctx.forum;
-  if (post) {
-    const held = await heldThreadCreate(supabase, ctx.actorUrl, ctx.threadApId);
-    if (held) {
-      const { handleThreadActivity } = await import('./ThreadActivityHandler.js');
-      // The row's actor is the signer both inboxes verified; the stored body is not read for it.
-      const result = await handleThreadActivity({ ...held, actor: ctx.actorUrl }, { serverId: ctx.serverId, keepRefusedPost: true });
-      if (result.success) return true;
-      logger.info(`Post ${ctx.threadApId} refused with its Create: ${result.error}`);
-      return false;
-    }
-    const rules = await forumTagRules(supabase, ctx.channelId);
-    if (rules && creatorPostTags(rules, [], [], false).refusal) {
-      const read = await readPostFromCreator(ctx.serverId, ctx.threadApId, ctx.actorUrl);
-      if (read !== 'unread') return read === 'applied';
-      // Unsettled until its ChatThread is had (sweepUnsettledPosts); named by its text meanwhile.
-      await nameUnsettled(supabase, stub, stubName(ctx.content));
-      return true;
-    }
-  }
-
   const name = stubName(ctx.content);
-  if (post) {
-    let settle = supabase
-      .from('threads')
-      .update({ ...(name !== STUB_NAME ? { name } : {}), federation_status: 'synced' })
-      .eq('id', stub.id)
-      .eq('federation_status', THREAD_STUB_STATUS);
-    // automod_thread_name_guard judges the title as a rename by the post's author.
-    if (stub.creatorId) settle = settle.setHeader('x-harmony-actor', stub.creatorId);
-    const { data: settled, error } = await settle.select('name');
-    if (error) logger.warn(`Post ${stub.id} not settled: ${error.message}`);
-    const title = (settled as Array<{ name?: string }> | null)?.[0]?.name;
-    if (stub.noticeId && title && title !== STUB_NAME) await nameNotice(supabase, stub.noticeId, title);
+  if (ctx.hosted && ctx.forum) {
+    try {
+      const outcome = await settleUnderChatThread(supabase, ctx.serverId, ctx.threadApId, ctx.messageId);
+      if (outcome === 'applied') return true;
+      if (outcome === 'refused' || outcome === 'applied-without-opening') return false;
+    } catch (err) {
+      logger.warn(`Post ${ctx.threadApId} not settled: ${(err as Error)?.message ?? err}`);
+    }
+    // Unsettled until its ChatThread is had (sweepUnsettledPosts); named by its text meanwhile.
+    await nameUnsettled(supabase, stub, name);
     return true;
   }
   if (name !== STUB_NAME) {

@@ -424,6 +424,7 @@ import type { ThreadWithDetails } from '@/services/ThreadService'
 import type { FilePreviewData } from '@/components/FilePreview.vue'
 import { attachmentParts, mediaRoom } from '@/services/privateMedia'
 import { insertMessageSorted, placeStoredRow } from '@/stores/shared/messageCacheUtils'
+import { noteAnswered } from '@/stores/shared/gapFill'
 import { sendKeyForThread, takeSendTurn } from '@/stores/shared/sendOrder'
 import { keepPendingEdit } from '@/stores/shared/optimisticEdit'
 import { useConfirmDialog } from '@/composables/useConfirmDialog'
@@ -543,7 +544,7 @@ const composerElement = computed(() => messageInputRef.value?.composerRef || nul
 // State
 const thread = ref<ThreadWithDetails | null>(null)
 const { canManageThreads, isForumPost, canRename, canClose, canLock, canDelete, canPin, canEditTags } =
-  useThreadModeration(() => thread.value)
+  useThreadModeration(() => thread.value, () => messages.value)
 
 const postTagsRef = ref<InstanceType<typeof ForumPostTags> | null>(null)
 const pinPost = useForumPostPin()
@@ -665,6 +666,9 @@ let loadSeq = 0
 let refreshInFlight = false
 let refreshingThreadId: string | null = null
 const arrivedDuringFetch = new Set<string>()
+// The topic joined while a refresh ran: replies committed between the refresh's read and the join
+// reach neither, and are read once it answers.
+let gapAfterRefresh = false
 
 /**
  * Stale-while-revalidate. The store entry (or the opener's copy) and any
@@ -690,6 +694,8 @@ const loadThread = async () => {
   // the refresh the first started.
   if (refreshInFlight && refreshingThreadId === threadId) return
   const seq = ++loadSeq
+  loadingMore.value = false
+  gapAfterRefresh = false
 
   const seeded = threadsStore.byId[threadId] ?? props.initialThread ?? null
   thread.value = seeded
@@ -744,6 +750,10 @@ const loadThread = async () => {
       refreshInFlight = false
       refreshingThreadId = null
       loading.value = false
+      if (gapAfterRefresh) {
+        gapAfterRefresh = false
+        void fillReplyGap()
+      }
     }
   }
 }
@@ -849,17 +859,21 @@ const loadMore = async () => {
   const oldest = messages.value[0]
   if (!oldest) return
   
+  // The page belongs to the list it was read for: another thread, or a reload, drops it.
+  const seq = loadSeq
+  const threadId = thread.value.id
   loadingMore.value = true
   try {
-    const result = await threadService.getThreadMessages(thread.value.id, {
+    const result = await threadService.getThreadMessages(threadId, {
       before: oldest.created_at.toString(),
     })
+    if (seq !== loadSeq || thread.value?.id !== threadId) return
     messages.value = [...result.messages, ...messages.value]
     hasMore.value = result.has_more
   } catch (error) {
     console.error('Failed to load more messages:', error)
   } finally {
-    loadingMore.value = false
+    if (seq === loadSeq) loadingMore.value = false
   }
 }
 
@@ -1060,13 +1074,14 @@ const handleSendMessage = async (content: string, files: FilePreviewData[] = [],
     }
 
     const messageParts: MessagePart[] = []
+    const room = threadMediaRoom.value
     
     if (savedContent.trim()) {
       const parsedMessage = await parseMessageInput(savedContent)
       messageParts.push(...parsedMessage)
     }
     
-    messageParts.push(...await attachmentParts(files, threadMediaRoom.value))
+    messageParts.push(...await attachmentParts(files, room))
     
     if (messageParts.length === 0) {
       if (draft) await draft.created
@@ -1120,6 +1135,7 @@ const handleSendMessage = async (content: string, files: FilePreviewData[] = [],
 
     if (sendResult.status === 'ok' && sendResult.result) {
       const newMessage = sendResult.result
+      noteAnswered(newMessage.id)
       // The optimistic row gives way to the stored one, placed by the server's created_at.
       placeStoredRow(messages.value, tempId, newMessage)
       threadService.addMessageToCache(targetThreadId, newMessage)
@@ -1128,7 +1144,8 @@ const handleSendMessage = async (content: string, files: FilePreviewData[] = [],
       removeMessageById(tempId)
       settleReply(false)
       if (!messageText.value) messageText.value = savedContent
-      if (sendResult.status === 'error') {
+      // No row: the thread is gone or the send failed.
+      if (sendResult.status !== 'declined') {
         debug.error('Failed to send thread message:', sendResult.error)
         notifySendFailure(sendResult.error)
       }
@@ -1367,6 +1384,7 @@ const handleSendVoiceMessage = async (data: { url: string, path: string, duratio
 
     if (sendResult.status === 'ok' && sendResult.result) {
       const newMessage = sendResult.result
+      noteAnswered(newMessage.id)
       placeStoredRow(messages.value, tempId, newMessage)
       threadService.addMessageToCache(targetThreadId, newMessage)
       settleReply(true)
@@ -1427,6 +1445,7 @@ const sendPickedMedia = async (messageParts: MessagePart[]) => {
 
     if (sendResult.status === 'ok' && sendResult.result) {
       const newMessage = sendResult.result
+      noteAnswered(newMessage.id)
       if (!messages.value.some(m => m.id === newMessage.id)) insertMessageSorted(messages.value, newMessage)
       threadService.addMessageToCache(targetThreadId, newMessage)
       replyingToMessageId.value = ''
@@ -1594,6 +1613,8 @@ const setupRealtimeSubscription = () => {
   threadSubscription.value = realtimeConnectionManager.subscribeBroadcast({
     channelName,
     broadcasts: [{ event: 'message_event', handler: (payload) => routeMessageEvent(payload, handlers) }],
+    // Replies committed between the page read and the first join reach no transport.
+    gapFillOnJoin: true,
     // Replies sent while the topic was down reach no transport.
     onReconnected: () => fillReplyGap(),
   })
@@ -1601,10 +1622,14 @@ const setupRealtimeSubscription = () => {
   debug.log(`Subscribed to thread messages: ${channelName}`)
 }
 
-/** Lands the replies a Realtime gap kept from the list. A refresh in flight reads them itself. */
+/** Lands the replies a Realtime gap kept from the list, once a refresh in flight answers. */
 const fillReplyGap = async () => {
   const threadId = thread.value?.id
-  if (!threadId || isOptimisticThreadId(threadId) || refreshInFlight) return
+  if (!threadId || isOptimisticThreadId(threadId)) return
+  if (refreshInFlight) {
+    gapAfterRefresh = true
+    return
+  }
   try {
     const gap = await fillThreadGap(
       () => (thread.value?.id === threadId ? messages.value : null),

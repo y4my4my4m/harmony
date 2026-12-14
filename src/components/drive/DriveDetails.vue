@@ -188,16 +188,22 @@ const shareSummary = computed(() => {
   return t('drive.share.private')
 })
 
+// A read lands only while it is the newest: the details may show another file by then.
+let usageSeq = 0
+
 async function loadUsage(): Promise<void> {
+  const seq = ++usageSeq
   usage.value = null
+  usageLoading.value = false
   if (!owned.value || props.file.state === 'gone') return
   usageLoading.value = true
   try {
-    usage.value = await getDriveFileUsage(props.file.id)
+    const answer = await getDriveFileUsage(props.file.id)
+    if (seq === usageSeq) usage.value = answer
   } catch {
-    usage.value = null
+    if (seq === usageSeq) usage.value = null
   } finally {
-    usageLoading.value = false
+    if (seq === usageSeq) usageLoading.value = false
   }
 }
 

@@ -121,6 +121,7 @@
               v-if="quoteOwnMedia.length > 0"
               :media-attachments="quoteOwnMedia"
               :is-sensitive="!!props.post.is_sensitive"
+              :post-url="links.original?.url"
             />
           </div>
           
@@ -195,6 +196,7 @@
               v-if="displayMediaAttachments?.length > 0"
               :media-attachments="displayMediaAttachments"
               :is-sensitive="displayIsSensitive"
+              :post-url="props.post.reblog?.url || props.post.reblog?.ap_id || quotedPostUrl"
             />
           </div>
         </div>
@@ -245,6 +247,7 @@
             v-if="displayMediaAttachments?.length > 0"
             :media-attachments="displayMediaAttachments"
             :is-sensitive="displayIsSensitive"
+            :post-url="links.original?.url"
           />
 
           <!-- Music services' own players. -->

@@ -946,7 +946,7 @@ async function processCreateActivity(
   const authz = await authorizeChannelWrite(supabase, {
     actorUrl, serverId, channelId: channel.id,
     kind: !threadApIdValue ? 'message' : opensThread ? 'thread_starter' : 'thread_message',
-    newUploads: federatedUploadUrls(object).length,
+    newUploads: federatedUploadUrls(object, actorUrl).length,
     threadId: resolvedThreadId,
   });
   if (!authz.ok) {
@@ -1017,10 +1017,11 @@ async function processCreateActivity(
     }
   }
 
+  const hosted = authz.server.is_local_server !== false;
   const stub = opensThread
     ? await openStubThread(supabase, {
         threadApId: threadApIdValue!, channelId: channel.id, authorId: author.id,
-        parentRef: object['harmony:parentMessageId'],
+        parentRef: object['harmony:parentMessageId'], post: hosted && authz.forum,
       })
     : null;
   if (stub) {
@@ -1066,8 +1067,8 @@ async function processCreateActivity(
 
   if (stub && threadApIdValue) {
     const kept = await settleStub(supabase, stub, {
-      serverId, channelId: channel.id, hosted: authz.server.is_local_server !== false, forum: authz.forum, actorUrl,
-      threadApId: threadApIdValue, content: messageContent,
+      serverId, channelId: channel.id, hosted, forum: authz.forum,
+      threadApId: threadApIdValue, messageId: insertedMessage.id, content: messageContent,
     });
     if (!kept) {
       await dropRefusedPost(supabase, stub, insertedMessage.id);
@@ -1322,7 +1323,7 @@ async function processUpdateActivity(
   const held = storedFileUrls(stored?.content);
   const editAuthz = await authorizeChannelWrite(supabase, {
     actorUrl: editorUrl, serverId, channelId: message.channel_id, kind: 'edit',
-    newUploads: federatedUploadUrls(object).filter((url) => !held.has(url)).length,
+    newUploads: federatedUploadUrls(object, editorUrl).filter((url) => !held.has(url)).length,
   });
   if (!editAuthz.ok) {
     logDenied('Update(Note)', editorUrl, editAuthz.reason);

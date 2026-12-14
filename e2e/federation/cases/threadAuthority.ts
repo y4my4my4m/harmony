@@ -5,8 +5,8 @@
 // Hosted here (the private server; the peer's user B and a moderator M on a third instance C
 // are accepted members; B holds Send Messages in the forum, M Manage Threads):
 //   - B's first message of a post arrives before the post's ChatThread: it is stored in a post,
-//     never as a top-level row; the post settles under the message's text and its relay to C is
-//     queued then; the ChatThread names the post, which leaves as the Group's Update;
+//     never as a top-level row; the post waits unsettled with no creator until the ChatThread
+//     settles it under B, and its relay to C is queued then;
 //   - B's ChatThread arrives first: no post opens until the first message does; a first message
 //     AutoMod blocks opens none, in either order;
 //   - in a text channel B opens a thread locked and dated in the future: it is stored unlocked
@@ -249,22 +249,22 @@ async function hostedHere(
     'B\'s first message of a post the host lacks is acknowledged (202)')
   let held = await thread(NOTE_FIRST)
   eq(same(held && [held.federation_status, held.name, held.created_by, held.message_count],
-    ['synced', 'Where is the export button?', ids.remote, 1]), true,
-    'a post opens for it, by B, counting the message, and settles under its text')
+    ['stub', 'Where is the export button?', null, 1]), true,
+    'a post opens for it, counting the message, and waits for its ChatThread with no creator')
   eq(same(await texts(NOTE_FIRST), ['Where is the export button?']), true, 'the message is stored in the post')
   eq(await outsidePosts(F), 0, 'and the forum holds no message outside a post')
-  const relayJob = await tap.take((j) => j.name === 'federate-thread' && j.data?.type === 'create' && j.data?.thread_id === NOTE_FIRST)
-  eq(relayJob?.data?.relay, true, 'the settled post queues its relay to the other instances')
+  eq(await tap.take((j) => j.name === 'federate-thread' && j.data?.thread_id === NOTE_FIRST, 1500), null,
+    'the unsettled post is relayed as no post')
 
   eq(await asB(post(NOTE_FIRST, 'How do I export?')), 202, 'the post\'s ChatThread, arriving second, is acknowledged (202)')
   held = await thread(NOTE_FIRST)
   eq(same(held && [held.federation_status, held.name, held.created_by, held.applied_tags, held.message_count, held.locked, held.pinned],
     ['synced', 'How do I export?', ids.remote, [TAG_Q], 1, false, false]), true,
-    'and names the post: title, tag and creator, its one message kept')
-  eq(same((await noticesOf(F, NOTE_FIRST)).map((m) => [m.thread_name, m.actor_id]), [['Where is the export button?', ids.remote]]), true,
-    'its one notice names B and the title it settled under')
-  assert(await tap.take((j) => j.name === 'federate-thread' && j.data?.type === 'update' && j.data?.thread_id === NOTE_FIRST),
-    'the ChatThread\'s title and tag queue the post\'s update')
+    'and settles the post: title, tag and creator, its one message kept')
+  eq(same((await noticesOf(F, NOTE_FIRST)).map((m) => [m.thread_name, m.actor_id]), [['How do I export?', ids.remote]]), true,
+    'its one notice names B and the post\'s title')
+  const relayJob = await tap.take((j) => j.name === 'federate-thread' && j.data?.type === 'create' && j.data?.thread_id === NOTE_FIRST)
+  eq(relayJob?.data?.relay, true, 'the settled post queues its relay to the other instances')
   let cFrom = c.captured.length
   if (relayJob) await handleThreadJob(relayJob.data)
   const relayed = await poll(() => c.captured.slice(cFrom).find((x) => json(x).type === 'Create' && json(x).object?.id === `${peer.base}/threads/${NOTE_FIRST}`))

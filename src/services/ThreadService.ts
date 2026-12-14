@@ -1,4 +1,6 @@
+import { useToast } from 'vue-toastification'
 import { supabase } from '@/supabase'
+import { i18n } from '@/i18n'
 import { debug } from '@/utils/debug'
 import type { Thread, ThreadMember, Message } from '@/types'
 import { authContextService } from '@/services/AuthContextService'
@@ -18,6 +20,12 @@ import { hasCapability } from '@/services/instanceCapabilities'
 import { processMessageDecryption } from '@/utils/messageDecryption'
 import { botAuthorId } from '@/utils/messageAuthor'
 import { userDataService } from '@/services/userDataService'
+
+/**
+ * PostgREST filter of the threads a list shows. A stub (federation_status 'stub',
+ * federation-backend threadStubs.ts) is a federated thread whose own activity has not arrived.
+ */
+const NOT_STUB_THREAD = 'federation_status.is.null,federation_status.neq.stub'
 
 // Thread Types
 
@@ -262,6 +270,7 @@ class ThreadService {
         .from('threads')
         .select(columns)
         .eq('channel_id', channelId)
+        .or(NOT_STUB_THREAD)
         .order('last_message_at', { ascending: false, nullsFirst: false })
         .range(offset, offset + limit - 1)
 
@@ -330,6 +339,7 @@ class ThreadService {
         .from('threads')
         .select(columns)
         .in('channel_id', channelIds)
+        .or(NOT_STUB_THREAD)
         .order('last_message_at', { ascending: false, nullsFirst: false })
         .limit(limit)
 
@@ -443,7 +453,6 @@ class ThreadService {
    */
   async updateThread(threadId: string, params: UpdateThreadParams): Promise<Thread | null> {
     try {
-      const previousName = typeof params.name === 'string' ? await this.heldName(threadId) : undefined
       const updateData: any = { ...params }
       
       // If archiving, set archived_at
@@ -467,9 +476,8 @@ class ThreadService {
         return null
       }
       // AutoMod keeps the old name in place of a blocked one (automod_thread_name_guard). Any
-      // other stored name is the asked one as sanitize_entity_name normalises it.
-      const stored = (data as Thread).name
-      if (typeof params.name === 'string' && stored === previousName && stored !== params.name.trim()) {
+      // other stored name is the asked one as sanitize_entity_name stores it.
+      if (typeof params.name === 'string' && (data as Thread).name !== storedThreadName(params.name)) {
         await notifyBlockedRename((data as Thread).channel_id)
       }
 
@@ -484,44 +492,35 @@ class ThreadService {
   }
 
   /**
-   * The thread's name before a rename: the threads store's entry, else the cached thread, else
-   * the row. Undefined when none can be read. The store is imported late: it imports this service.
-   */
-  private async heldName(threadId: string): Promise<string | undefined> {
-    try {
-      const { useThreadsStore } = await import('@/stores/useThreads')
-      const held = useThreadsStore().byId[threadId]?.name
-      if (typeof held === 'string') return held
-    } catch (error) {
-      debug.warn('Threads store unavailable for a rename:', error)
-    }
-    const cached = this.threadCache.get(threadId)?.name
-    if (typeof cached === 'string') return cached
-    const { data, error } = await supabase.from('threads').select('name').eq('id', threadId).maybeSingle()
-    if (error) debug.warn('Failed to read the thread name before a rename:', error)
-    return (data as { name?: string } | null)?.name
-  }
-
-  /**
-   * Delete a thread (requires MANAGE_CHANNELS permission)
+   * Deletes a thread: MANAGE_THREADS or the server's owner, or its author while it is unlocked
+   * and holds no one else's message (threads_delete_authorized). Resolves true once the row is gone, also when it was
+   * gone already. A refusal, which deletes no row, or a failure shows a toast and rejects: the
+   * caller keeps the thread.
    */
   async deleteThread(threadId: string): Promise<boolean> {
-    try {
-      const { error } = await supabase
-        .from('threads')
-        .delete()
-        .eq('id', threadId)
+    const { data, error } = await supabase
+      .from('threads')
+      .delete()
+      .eq('id', threadId)
+      .select('id')
 
-      if (error) throw error
-
-      this.threadCache.delete(threadId)
-      this.memberCache.delete(threadId)
-
-      return true
-    } catch (error) {
+    if (error) {
       debug.error('Failed to delete thread:', error)
-      return false
+      useToast().error(i18n.global.t('chatNav.thread.deleteFailed'))
+      throw error
     }
+    if (!data?.length) {
+      const { data: held } = await supabase.from('threads').select('id').eq('id', threadId).maybeSingle()
+      if (held) {
+        const refusal = new Error(i18n.global.t('chatNav.thread.deleteRefused'))
+        useToast().error(refusal.message)
+        throw refusal
+      }
+    }
+
+    this.threadCache.delete(threadId)
+    this.memberCache.delete(threadId)
+    return true
   }
 
   /**
@@ -1179,6 +1178,21 @@ class ThreadService {
 /** A standalone thread's parent: its own 'started a thread' notice, not a message to show. */
 export function isThreadNoticeParent(message?: Pick<Message, 'is_system' | 'metadata'> | null): boolean {
   return !!message?.is_system && (message.metadata as { type?: string } | null | undefined)?.type === 'thread_created'
+}
+
+/** sanitize_entity_name('100', 'required') on threads.name. */
+const THREAD_NAME_MAX = 100
+// sanitize_profile_string's removal set without newlines kept.
+// eslint-disable-next-line no-control-regex -- the set is control and format characters.
+const NAME_STRIPPED = new RegExp('[\\u0001-\\u001f\\u007f-\\u009f\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u206f\\ufeff]', 'g')
+
+/**
+ * A thread name as the database stores it (sanitize_profile_string): NFC, the removal set gone,
+ * U+0020 trimmed at both ends (btrim), then cut to 100 code points (left).
+ */
+export function storedThreadName(name: string): string {
+  const cleaned = name.normalize('NFC').replace(NAME_STRIPPED, '').replace(/^ +| +$/g, '')
+  return [...cleaned].slice(0, THREAD_NAME_MAX).join('')
 }
 
 export const threadService = new ThreadService()

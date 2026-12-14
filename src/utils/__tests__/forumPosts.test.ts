@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest'
 import {
   comparePosts,
   freshPostFields,
+  goneFromFirstPage,
   isPostClosed,
   isPostUnread,
   laterOf,
@@ -167,6 +168,35 @@ describe('pageCursor', () => {
       row('b', '2026-12-08T09:00:00+09:00'),
       row('a', '2026-12-08T00:00:00Z'),
     ])?.id).toBe('a')
+  })
+})
+
+describe('goneFromFirstPage', () => {
+  const row = (id: string, sortAt: string, pinned = false) => ({ id, sort_at: sortAt, pinned })
+  const ids = (gone: Set<string>) => [...gone].sort()
+
+  it('a page with more: the held rows at or above its cursor it lacks, by microsecond and id', () => {
+    const fresh = [row('n', '2026-12-09T00:00:00Z'), row('m', '2026-12-08T00:00:00.000002+00:00')]
+    const held = [
+      row('above', '2026-12-08T00:00:00.000003+00:00'),
+      row('tie-above', '2026-12-08T00:00:00.000002+00:00'),
+      row('m', '2026-12-08T00:00:00.000002+00:00'),
+      row('a', '2026-12-08T00:00:00.000002+00:00'),
+      row('below', '2026-12-08T00:00:00.000001+00:00'),
+    ]
+    expect(ids(goneFromFirstPage(held, fresh, true))).toEqual(['above', 'tie-above'])
+  })
+
+  it('a last page: every held row it lacks', () => {
+    expect(ids(goneFromFirstPage([row('a', '2026-12-01T00:00:00Z'), row('b', '2026-12-02T00:00:00Z')], [row('b', '2026-12-02T00:00:00Z')], false)))
+      .toEqual(['a'])
+  })
+
+  it('the pinned post sorts by its sort_at; a page of the pinned post alone says nothing', () => {
+    const fresh = [row('n', '2026-12-09T00:00:00Z'), row('m', '2026-12-08T00:00:00Z')]
+    expect(ids(goneFromFirstPage([row('pin-new', '2026-12-10T00:00:00Z', true), row('pin-old', '2026-12-01T00:00:00Z', true)], fresh, true)))
+      .toEqual(['pin-new'])
+    expect(ids(goneFromFirstPage([row('a', '2026-12-10T00:00:00Z')], [row('pin', '2026-12-01T00:00:00Z', true)], true))).toEqual([])
   })
 })
 

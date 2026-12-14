@@ -82,9 +82,9 @@ SELECT is(pg_temp.beat('tab-a') || ':' || pg_temp.shown(), '4:0', 'invisible, ch
 SELECT pg_temp.choose(2);
 SELECT is(pg_temp.beat('tab-b') || ':' || pg_temp.shown(), '2:2', 'away by choice holds with an active tab beside it');
 
--- A three-argument client shows the status it sends and reads none back: a status from a
--- device that holds none is a choice.
-SELECT is(pg_temp.old_beat(1) || ':' || pg_temp.shown(), '1:1', 'away chosen on a tab: an old client opening online chooses online');
+-- A three-argument client shows the status it sends and reads none back: a status that differs
+-- from the one its device sent before is a choice; a device's first status is not.
+SELECT is(pg_temp.old_beat(1) || ':' || pg_temp.shown(), '2:2', 'away chosen on a tab: an old client opening online chooses nothing');
 SELECT pg_temp.choose(3);
 SELECT is(pg_temp.old_beat(1), 3, 'do not disturb chosen on a tab after it: the old client''s online answers it');
 SELECT is(pg_temp.chosen(), 3, 'its repeated online chooses nothing');
@@ -94,7 +94,7 @@ SELECT pg_temp.old_beat(1);
 SELECT is(pg_temp.chosen() || ' ' || pg_temp.device('old'), '3 1:false', 'back from idle: active, and the choice stands');
 SELECT pg_temp.old_beat(4);
 SELECT is(pg_temp.chosen() || ':' || pg_temp.shown(), '4:0', 'a status changed on the old client is a choice');
-SELECT is(pg_temp.told(), '1,2,3,3,4,4', 'told to bob''s devices like any other: six changes so far');
+SELECT is(pg_temp.told(), '2,3,3,4,4', 'told to bob''s devices like any other: five changes so far');
 SELECT pg_temp.old_beat(2);
 SELECT is(pg_temp.chosen() || ' ' || pg_temp.device('old'), '2 2:false', 'away after invisible is a choice, not idle');
 SELECT pg_temp.old_beat(1);
@@ -119,7 +119,8 @@ SELECT is(pg_temp.chosen() || ' ' || pg_temp.device('app'), '2 2:false', 'its aw
 SELECT pg_temp.app_beat(1);
 SELECT is(pg_temp.chosen(), 1, 'and online after it');
 
--- A device row gone (presence_offline, the sweep): the next beat is a first beat.
+-- A device row gone (presence_offline, the sweep): the next beat is compared with the status
+-- the device sent before it went.
 SELECT pg_temp.choose(3);
 SELECT pg_temp.as_bob($q$SELECT 0 FROM public.presence_offline('old')$q$);
 SELECT is(pg_temp.old_beat(4) || ':' || pg_temp.shown(), '4:0',
@@ -127,7 +128,7 @@ SELECT is(pg_temp.old_beat(4) || ':' || pg_temp.shown(), '4:0',
 SELECT pg_temp.choose(1);
 SELECT pg_temp.as_bob($q$SELECT 0 FROM public.presence_offline('old')$q$);
 SELECT pg_temp.old_beat(2);
-SELECT is(pg_temp.chosen() || ' ' || pg_temp.device('old'), '1 none:true', 'its away on a first beat marks it idle and chooses nothing');
+SELECT is(pg_temp.chosen() || ' ' || pg_temp.device('old'), '2 2:false', 'its away after the invisible it sent before is a choice');
 SELECT pg_temp.old_beat(3);
 SELECT is(pg_temp.chosen() || ':' || pg_temp.shown() || ' ' || pg_temp.device('old'), '3:3 3:false',
           'do not disturb picked there next is a choice');
@@ -140,14 +141,17 @@ SELECT is(pg_temp.chosen() || ':' || pg_temp.shown(), '4:0', 'and invisible');
 SELECT pg_temp.choose(3);
 UPDATE public.presence_devices SET status = NULL, idle = false
  WHERE profile_id = '22222222-0000-0000-0000-000000000002' AND device_id IN ('old', 'app');
-SELECT is(pg_temp.old_beat(1) || ':' || pg_temp.shown(), '1:1', 'an old client''s next beat on such a row is a choice');
-SELECT is(pg_temp.app_beat(3), 1, 'a five-argument client''s is not');
+DELETE FROM public.presence_device_statuses WHERE profile_id = '22222222-0000-0000-0000-000000000002';
+SELECT is(pg_temp.old_beat(1) || ':' || pg_temp.shown(), '3:3', 'an old client''s next beat on such a row chooses nothing');
+SELECT is(pg_temp.app_beat(1), 3, 'nor does a five-argument client''s');
 
 -- An account's first heartbeat ever takes the status it carries.
 DELETE FROM public.presence_devices WHERE profile_id = '22222222-0000-0000-0000-000000000002';
+DELETE FROM public.presence_device_statuses WHERE profile_id = '22222222-0000-0000-0000-000000000002';
 DELETE FROM public.user_presence WHERE profile_id = '22222222-0000-0000-0000-000000000002';
 SELECT is(pg_temp.old_beat(3), 3, 'no presence row yet: an old client''s status starts it');
 DELETE FROM public.presence_devices WHERE profile_id = '22222222-0000-0000-0000-000000000002';
+DELETE FROM public.presence_device_statuses WHERE profile_id = '22222222-0000-0000-0000-000000000002';
 DELETE FROM public.user_presence WHERE profile_id = '22222222-0000-0000-0000-000000000002';
 SELECT is(pg_temp.old_beat(2) || ' ' || pg_temp.device('old'), '1 none:true', 'its away starts it online, the device idle');
 

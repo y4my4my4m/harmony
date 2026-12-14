@@ -318,24 +318,29 @@ const messagesMore = ref(false)
 let messagesSeq = 0
 
 async function loadChannels() {
+  const serverId = props.server.id
   try {
-    channels.value = await listServerChannels(props.server.id)
+    const rows = await listServerChannels(serverId)
+    if (props.server.id !== serverId) return
+    channels.value = rows
     if (!channelId.value && !author.value) {
       channelId.value = (channels.value.find(c => c.type === 0) ?? channels.value[0])?.id ?? null
     }
   } catch (error) {
+    if (props.server.id !== serverId) return
     debug.error('Failed to load channels:', error)
     messagesError.value = t('hostStaff.loadError')
   }
 }
 
 async function loadMessages(reset: boolean) {
+  const seq = ++messagesSeq
   if (!channelId.value && !author.value) {
     messages.value = []
     messagesMore.value = false
+    messagesLoading.value = false
     return
   }
-  const seq = ++messagesSeq
   messagesLoading.value = true
   messagesError.value = ''
   try {
@@ -404,6 +409,8 @@ watch(() => props.refreshKey, () => {
 })
 
 watch(() => props.server.id, () => {
+  messagesSeq++
+  messagesLoading.value = false
   author.value = null
   channelId.value = null
   channels.value = []

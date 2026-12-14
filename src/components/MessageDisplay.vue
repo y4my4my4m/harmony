@@ -4398,15 +4398,21 @@ const handleAuthorClick = (message: Message, event?: MouseEvent) => {
   }
 };
 
+// Each profile open and each close supersedes the open before it: a lookup that lands late
+// neither reopens a closed card nor replaces the account it shows.
+let profileOpenSeq = 0;
+
 const showUserProfile = async (userId: string | null | undefined, event?: MouseEvent) => {
   event?.stopPropagation();
   if (!userId) return;
+  const seq = ++profileOpenSeq;
 
   const bridgedTarget = bridgedProfileTarget(userId);
   if (bridgedTarget) {
     let member = findBridgedUserInCache(props.channelId, bridgedTarget.id, bridgedTarget.platform);
     if (!member && props.channelId) {
       const result = await fetchBridgedChannelUsers(props.channelId, { force: true });
+      if (seq !== profileOpenSeq) return;
       member = result.users.find(u => u.source === bridgedTarget.platform && u.id === bridgedTarget.id) ?? null;
     }
     openBridgedProfile(member ?? bridgedAuthorToChannelUser(bridgedTarget));
@@ -4419,6 +4425,7 @@ const showUserProfile = async (userId: string | null | undefined, event?: MouseE
   } else {
     user = await resolveNonUuidProfile(userId);
   }
+  if (seq !== profileOpenSeq) return;
   
   if (user) {
     selectedUser.value = user;
@@ -4429,16 +4436,19 @@ const showUserProfile = async (userId: string | null | undefined, event?: MouseE
 };
 
 const openBridgedProfile = (member: BridgedChannelUser) => {
+  profileOpenSeq++;
   selectedUser.value = bridgedUserToProfileUser(member) as User;
   showProfileModal.value = true;
 };
 
 const closeProfile = () => {
+  profileOpenSeq++;
   showProfileModal.value = false;
   selectedUser.value = null;
 };
 
 const openInviteModal = () => {
+  profileOpenSeq++;
   showProfileModal.value = false;
   showInviteModal.value = true;
 };

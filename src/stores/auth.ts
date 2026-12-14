@@ -1153,10 +1153,23 @@ export const useAuthStore = defineStore('auth', {
 
       try {
         const { useEmojiCacheStore } = await import('@/stores/useEmojiCache')
-        const emojiCacheStore = useEmojiCacheStore()
-        emojiCacheStore.cleanupRealtimeSubscriptions()
+        useEmojiCacheStore().reset()
       } catch (error) {
-        debug.error('Error cleaning up emoji cache:', error)
+        debug.error('Error resetting emoji cache:', error)
+      }
+
+      try {
+        const { useDraftsStore } = await import('@/stores/drafts')
+        useDraftsStore().reset()
+      } catch (error) {
+        debug.error('Error resetting drafts:', error)
+      }
+
+      try {
+        const { useDriveStore } = await import('@/stores/drive')
+        useDriveStore().reset()
+      } catch (error) {
+        debug.error('Error resetting Drive:', error)
       }
       
       try {
@@ -1260,8 +1273,11 @@ export const useAuthStore = defineStore('auth', {
           import('@/stores/useNotification').then(({ useNotificationStore }) => {
             useNotificationStore().resetForLogout();
           }),
-          import('@/services/UserEventChannel').then(({ userEventChannel }) => {
+          // disconnect() drops every handler; the settings store listens again on its next read.
+          import('@/services/UserEventChannel').then(async ({ userEventChannel }) => {
             userEventChannel.disconnect();
+            const { useServerNotificationSettingsStore } = await import('@/stores/useServerNotificationSettings');
+            useServerNotificationSettingsStore().reset();
           }),
           // disconnect() drops the DM store's global handlers; cleanup() clears
           // its registration so the next sign-in registers them again.
@@ -1282,6 +1298,11 @@ export const useAuthStore = defineStore('auth', {
           import('@/services/transfers').then(({ resetTransfers }) => resetTransfers()),
           import('@/utils/remoteServerSync').then(({ resetRemoteServerSync }) => resetRemoteServerSync()),
           import('@/services/botCommandService').then(({ clearBotCommandCache }) => clearBotCommandCache()),
+          import('@/composables/useEncryptionFallbackPrompt').then(({ forgetPlaintextFallbackConsents }) => forgetPlaintextFallbackConsents()),
+          import('@/composables/useDeviceApprovals').then(({ resetDeviceApprovals }) => resetDeviceApprovals()),
+          import('@/composables/useDriveUsage').then(({ resetDriveUsage }) => resetDriveUsage()),
+          import('@/composables/useFrequentEmojis').then(({ resetFrequentEmojis }) => resetFrequentEmojis()),
+          import('@/services/emojiIndexedDBCache').then(({ clearCachedServerEmojis }) => clearCachedServerEmojis()),
           import('@/stores/useBotInteractions').then(({ useBotInteractionsStore }) => useBotInteractionsStore().reset()),
           import('@/stores/playTogether').then(({ usePlayTogetherStore }) => usePlayTogetherStore().reset()),
           import('@/stores/activities').then(({ useActivitiesStore }) => useActivitiesStore().reset()),

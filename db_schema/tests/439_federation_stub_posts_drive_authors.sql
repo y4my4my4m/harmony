@@ -6,21 +6,20 @@
 --                                          that went with its parent outside a forum;
 --                                          idx_threads_stub serves the worker's sweep of unsettled
 --                                          forum posts
---   20261213100001_federation_drive_links.sql  federation_drive_link_files answers no file for an
---                                          author without ATTACH_FILES in the channel, and names
---                                          a file a server share alone admits
+--   20261213100001_federation_drive_links.sql  federation_drive_link_files names a file a server
+--                                          share alone admits
 --
 -- Fixture server_1: alice owns it, bob is a member. Added here:
---   carol439  a member of server_1 on remote439.example, denied ATTACH_FILES in #general
+--   carol439  a member of server_1 on remote439.example
 --   forum     f4390000…f1
---   Copy439   a server held as a copy, hosted by host439.example; bob a member, denied
---             ATTACH_FILES in its channel f4390000…c1
+--   Copy439   a server held as a copy, hosted by host439.example; bob a member, with a channel
+--             f4390000…c1
 --
 -- queue_federation_job is replaced for the transaction with a recorder into tests.fed_jobs:
 -- pg_notify delivers only at commit and every file rolls back.
 BEGIN;
 SET LOCAL search_path = tests, public;
-SELECT plan(22);
+SELECT plan(20);
 
 CREATE TABLE tests.fed_jobs (seq bigserial, name text, data jsonb);
 CREATE OR REPLACE FUNCTION public.queue_federation_job(
@@ -156,7 +155,7 @@ SELECT is((SELECT indexdef FROM pg_indexes WHERE schemaname = 'public' AND index
           'the stubs are indexed by age for the sweep of unsettled posts');
 
 -- ---------------------------------------------------------------------------
--- federation_drive_link_files: the author's ATTACH_FILES, and server shares.
+-- federation_drive_link_files: server shares.
 -- ---------------------------------------------------------------------------
 INSERT INTO storage.buckets (id, name, public)
 VALUES ('message_media', 'message_media', false)
@@ -171,12 +170,12 @@ UPDATE public.drive_files f
 CREATE FUNCTION pg_temp.file(p_name text) RETURNS uuid LANGUAGE sql STABLE AS $fn$
   SELECT id FROM public.drive_files WHERE path = 'u/aaaaaaaa-0000-0000-0000-000000000001/' || p_name
 $fn$;
-CREATE FUNCTION pg_temp.files(p_channel uuid, p_conversation uuid, p_author uuid) RETURNS text LANGUAGE sql STABLE AS $fn$
+CREATE FUNCTION pg_temp.files(p_channel uuid, p_conversation uuid) RETURNS text LANGUAGE sql STABLE AS $fn$
   SELECT COALESCE(string_agg(split_part(r.path, '/', 3) || CASE WHEN r.server_share THEN '*' ELSE '' END, ','
                              ORDER BY split_part(r.path, '/', 3)), '')
     FROM public.federation_drive_link_files(
            p_channel, p_conversation,
-           (SELECT array_agg(link_token) FROM public.drive_files WHERE link_token LIKE 'tok439-%'), NULL, p_author) r
+           (SELECT array_agg(link_token) FROM public.drive_files WHERE link_token LIKE 'tok439-%'), NULL) r
 $fn$;
 
 INSERT INTO public.servers (id, name, owner, is_local_server, federation_inbox_url, ap_id)
@@ -197,25 +196,13 @@ INSERT INTO public.drive_shares (file_id, scope, target_id) VALUES
 INSERT INTO public.drive_shares (file_id, scope, token)
 SELECT pg_temp.file('p439.png'), 'link', link_token FROM public.drive_files WHERE id = pg_temp.file('p439.png');
 
--- ATTACH_FILES is bit 17 of permission_bit_names().
-INSERT INTO public.channel_permission_overrides (channel_id, target_type, role_id, user_id, allow_permissions, deny_permissions)
-VALUES ('66666666-0000-0000-0000-000000000006', 'user', NULL, 'f4390000-0000-0000-0000-000000000001', 0, 131072);
-
-SELECT is(pg_temp.files('66666666-0000-0000-0000-000000000006', NULL, '11111111-0000-0000-0000-000000000001'),
+SELECT is(pg_temp.files('66666666-0000-0000-0000-000000000006', NULL),
           'both439.png,c439.png,p439.png,s439.png*',
-          'an author who may attach files carries the room''s files; one a server share alone admits is marked');
-SELECT is(pg_temp.files('66666666-0000-0000-0000-000000000006', NULL, 'f4390000-0000-0000-0000-000000000001'), '',
-          'an author denied ATTACH_FILES in the channel carries none: the links leave as links');
-SELECT is(pg_temp.files('66666666-0000-0000-0000-000000000006', NULL, NULL),
-          'both439.png,c439.png,p439.png,s439.png*', 'a message with no author (a bot, a webhook) is not checked');
-SELECT is(pg_temp.files(NULL, '77777777-0000-0000-0000-000000000007', 'f4390000-0000-0000-0000-000000000001'),
-          'p439.png', 'a conversation carries public files, whoever the author');
-
--- On a copy, the permissions this instance holds of it.
-INSERT INTO public.channel_permission_overrides (channel_id, target_type, role_id, user_id, allow_permissions, deny_permissions)
-VALUES ('f4390000-0000-0000-0000-0000000000c1', 'user', NULL, '22222222-0000-0000-0000-000000000002', 0, 131072);
-SELECT is(pg_temp.files('f4390000-0000-0000-0000-0000000000c1', NULL, '22222222-0000-0000-0000-000000000002'), '',
-          'a member of a copy denied ATTACH_FILES there carries none');
+          'a channel carries the room''s files; one a server share alone admits is marked');
+SELECT is(pg_temp.files(NULL, '77777777-0000-0000-0000-000000000007'),
+          'p439.png', 'a conversation carries public files');
+SELECT is(pg_temp.files('f4390000-0000-0000-0000-0000000000c1', NULL), 'copy439.png*,p439.png',
+          'a copy''s channel carries a file shared with the copy''s server, marked, and the public one');
 
 SELECT * FROM finish();
 ROLLBACK;

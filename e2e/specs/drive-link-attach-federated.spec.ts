@@ -1,8 +1,9 @@
 // Journey: a Drive link from a member who may not attach files (e2e/pair). Alice's server on a.test
 // has #general; Bob on b.test is a member, denied Attach Files there on both instances.
 //   - Bob posts a link to a picture in his own Drive, open to anyone with the link, from b.test:
-//     a.test stores the message as the link alone, and Alice sees it there. A file part would
-//     count as an upload Bob may not make, and a.test would refuse the message.
+//     a.test takes the picture, as a Drive link needs no Attach Files on either instance. a.test
+//     advertises harmony:driveLinks, so b.test sends the file part with its driveUrl, and a.test
+//     counts a /media/u/ part carrying the sender's Drive link as a link, not an upload.
 //
 // Runs when e2e/pair/pair.sh is up with E2E_PAIR_JOBS=1, as drive-federated.spec.ts.
 
@@ -85,7 +86,7 @@ test.afterAll(async () => {
   await deleteUser(b.admin, bob)
 })
 
-test('Bob\'s link to a public picture reaches a.test as a link when he may not attach files', async ({ browser }) => {
+test('Bob\'s link to a public picture reaches a.test as the picture when he may not attach files', async ({ browser }) => {
   test.setTimeout(240_000)
   const path = `u/${bob.id}/lighthouse.png`
   await must('upload', b.admin.storage.from('message_media').upload(path, PNG, { contentType: 'image/png', metadata: { name: 'lighthouse.png' } }))
@@ -109,15 +110,16 @@ test('Bob\'s link to a public picture reaches a.test as a link when he may not a
 
   const onA = await eventually(async () => (await a.admin.from('messages').select('id, content')
     .eq('channel_id', channelId).eq('metadata->>ap_id', `https://b.test/messages/${sent.id}`).maybeSingle()).data, 60_000)
-  const parts = onA.content as Array<{ type?: string; url?: string }>
-  expect(parts.filter((p) => p?.type === 'file')).toHaveLength(0)
-  expect(parts.filter((p) => p?.type === 'url').map((p) => p.url)).toEqual([link])
+  const parts = onA.content as Array<{ type?: string; url?: string; driveUrl?: string }>
+  const files = parts.filter((p) => p?.type === 'file')
+  expect(files.map((p) => p.driveUrl)).toEqual([link])
+  expect(files[0].url).toContain('https://b.test/api/federation/media/u/')
 
   const atA = await openOn(browser, a, alice)
   try {
     await atA.page.goto(`/chat/${serverId}/${channelId}`)
     await dismissAnnouncements(atA.page)
-    await expect(atA.page.locator(`[data-testid="message-list"] a[href="${link}"]`)).toHaveCount(1, { timeout: 30_000 })
+    await expect(atA.page.locator('[data-testid="message-list"] img[src*="b.test/api/federation/media/u/"]')).toHaveCount(1, { timeout: 30_000 })
   } finally {
     await atA.context.close()
   }

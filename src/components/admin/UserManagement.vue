@@ -374,7 +374,12 @@ watch(userSearch, () => {
 })
 const userPagination = ref({ offset: 0, limit: 25, total: 0 })
 
+// Each read supersedes the one before it: a filter, search or page change never lists an
+// earlier read's rows.
+let usersSeq = 0
+
 const loadUsers = async () => {
+  const seq = ++usersSeq
   try {
     const result = await adminService.getUsers(
       userPagination.value.limit,
@@ -384,6 +389,7 @@ const loadUsers = async () => {
         search: userSearch.value,
       }
     )
+    if (seq !== usersSeq) return
     users.value = result.users
     userPagination.value.total = result.total
     // Prime user cache so DisplayName can resolve custom emojis in admin list
@@ -391,6 +397,7 @@ const loadUsers = async () => {
       userDataService.ensureUsersLoaded(result.users.map((u) => u.id)).catch(() => {})
     }
   } catch (error) {
+    if (seq !== usersSeq) return
     debug.error('Failed to load users:', error)
     users.value = []
   }

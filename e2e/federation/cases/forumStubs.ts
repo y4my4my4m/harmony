@@ -14,9 +14,10 @@
 //     it waits unsettled (counted nowhere, relayed as no post) until B's ChatThread settles it
 //     with its tag, or removes it, with the Group's Delete, when that lacks the tag; the worker's
 //     sweep reads it again and settles it, and removes it after 24 hours;
-//   - B's post without a Create where no tag is required settles under its message's text: it
-//     counts once, its relay is queued; B's tag change a moderated tag refuses changes no tag; a
-//     moderator's lock leaves as the Group's Update;
+//   - B's post without a Create where no tag is required waits unsettled with no creator, as
+//     where a tag is required, until B's ChatThread settles it: it counts once, its relay is
+//     queued; B's tag change a moderated tag refuses changes no tag; a moderator's lock leaves as
+//     the Group's Update;
 //   - a thread of #general that goes with its hard-deleted parent leaves as the Group's Delete
 //     with harmony:withMessages false: its replies stay in the channel.
 //
@@ -237,7 +238,8 @@ async function hostedHere(ctx: ForumStubsContext, backend: (p: string) => Promis
   eq(await thread(DROPPED), null, 'its post does not open')
   eq(same(await p1Intact(), [true, true, true]), true, 'P1, its notice and its reply remain')
 
-  // The same, stored, then deleted by B.
+  // The same under B's Create, stored, then deleted by B.
+  eq(await asB(create(DELETED, 'My own post')), 202, 'B\'s Create of a post waits for its first message (202)')
   eq(await asB(note(DELETED, 'my own post', p1Ref).activity), 202, 'B\'s message naming P1\'s notice is stored (202)')
   const mine = await thread(DELETED)
   assert(mine && mine.parent_message_id !== p1Notice, 'its post takes its own notice, not P1\'s', mine)
@@ -331,12 +333,17 @@ async function hostedHere(ctx: ForumStubsContext, backend: (p: string) => Promis
   peer.extraGet = previousGet
   await db.from('forum_settings').update({ require_tag: false }).eq('channel_id', F)
 
-  // A post without a Create settles under its message's text.
+  // A post without a Create waits, where no tag is required too, until its ChatThread arrives.
   const beforeSettled = await seq()
   eq(await asB(note(SETTLED, 'Settled by its text').activity), 202, 'B\'s message opening a post with no Create is acknowledged (202)')
+  const waiting = await thread(SETTLED)
+  eq(same(waiting && [waiting.federation_status, waiting.name, waiting.created_by, waiting.message_count],
+    ['stub', 'Settled by its text', null, 1]), true, 'the post waits unsettled under its message\'s text, with no creator')
+  eq(await seq(), beforeSettled, 'counting nothing yet')
+  eq(await asB(create(SETTLED, 'Settled by its text')), 202, 'B\'s ChatThread arrives (202)')
   const settled = await thread(SETTLED)
   eq(same(settled && [settled.federation_status, settled.name, settled.created_by, settled.message_count],
-    ['synced', 'Settled by its text', ids.remote, 1]), true, 'the post settles under its message\'s text, by B')
+    ['synced', 'Settled by its text', ids.remote, 1]), true, 'the post settles under it, by B')
   eq(await seq(), beforeSettled + 1, 'counting once toward the forum\'s unread state')
   const relay = await tap.take((j) => j.name === 'federate-thread' && j.data?.type === 'create' && j.data?.thread_id === SETTLED)
   eq(relay?.data?.relay, true, 'and its relay to the other instances is queued')

@@ -24,7 +24,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - **Manage Threads permission.** Locks, pins, closes, renames and deletes other members' threads and
   forum posts, and applies moderated tags, as on Discord. Roles and channel overrides that held
   **Manage Channels** hold it too after the update. A thread's author renames, closes and reopens it
-  while it is unlocked, and deletes it. An app older than 1.9.10 that takes **Manage Channels** from
+  while it is unlocked, and deletes it while it is unlocked and holds only their own messages; a
+  refused delete says why. An app older than 1.9.10 that takes **Manage Channels** from
   a role, a channel override or a category takes **Manage Threads** with it.
 - **Webhooks and bots post in forums.** A webhook in a forum opens a post with `thread_name`, tagged
   with `applied_tags`, or posts in one with `?thread_id=`, as on Discord; `?thread_id=` also posts in
@@ -50,7 +51,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   *Bridged to Harmony*, without a push notification.
 - **Bridges keep forums in step.** `GET` and `PATCH /channels/{id}/forum`, the forum tag routes and
   `PATCH /threads/{id}` change a forum and the threads a bridge paired, and `THREAD_UPDATE` and
-  `FORUM_UPDATE` report Harmony's changes (capability `bridge_forums`). A thread carries
+  `FORUM_UPDATE` report Harmony's changes (capability `bridge_forums`), including those made while
+  the bot gateway restarted (`BOT_GATEWAY_ID` names a gateway when several share a database). A
+  thread carries
   `auto_archive_duration`, and `auto_archived` when Harmony closed it for inactivity. See
   [Bridges](https://docs.mony.lol/build/bridges#forums).
 - **Bots read attachments from message history.** `GET /channels/{id}/messages`, `GET /messages/{id}`
@@ -71,13 +74,17 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   yourself. A reply arrives under the video as a comment and a favourite as a like. A boost shows the
   video to your followers; PeerTube counts shares from channels only. PeerTube has no emoji
   reactions, so a reaction there counts as the like. Videos of PeerTube accounts you follow play on
-  the timeline the same way. A live stream shows its thumbnail and a link. See
+  the timeline the same way. A live stream, and a video your browser cannot play, shows its
+  thumbnail and a link. See
   [Fediverse posts and PeerTube videos](https://docs.mony.lol/use/messages#fediverse-posts-and-peertube-videos).
 - **Drive links reach members on other instances.** A link to a Drive file posted in a channel shows
   members on other Harmony instances the file itself, as it shows members here, while the file is
   shared with the channel or its server or open to anyone with the link. Removing the share stops it
   loading there too, and they see your link in its place. A file shared with nobody reaches them as
-  its link, as does a link from a member who may not attach files in that channel. In a direct
+  its link. A Drive link needs no permission to attach files, here or there; in a server hosted on
+  another instance the file shows once that instance runs 1.9.10, and travels as its link until
+  then. A link by the file's id rather than its share link carries only files shared with the
+  room. In a direct
   message with someone on another instance, a file open to anyone with the link arrives as a file.
   See [Drive](https://docs.mony.lol/use/drive).
 - **`harmony install` asks how people reach the server.** Right after the domain: its own public IP
@@ -197,6 +204,37 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - **Deleting thousands of messages at once.** Deleting a channel or a thread with thousands of
   messages updates each author's message count once instead of once per message, and the reactions
   removed with the messages send no updates, so the delete finishes within the request time limit.
+- **Server settings act on the server shown.** Opening another server's settings from the server
+  list kept the first server's values on screen, and **Save** and **Delete** then acted on the
+  second. Each server's settings load its own values, unsaved changes ask first, and **Delete**
+  needs the name of the server it deletes.
+- **A channel opened from a thread page keeps receiving messages.** Going back to a channel after
+  one of its threads was open full page could leave the channel without new messages, edits and
+  reactions until you left it.
+- **Nothing of one account stays for the next.** Signing out and in as someone else in the same
+  window kept the first account's drafts, frequently used and server emoji, consent to send
+  unencrypted messages, Drive state, notification settings, device approvals and feeds.
+- **Catching up after a dropped connection.** Chats, direct messages, threads and forums show what
+  others sent during the drop even when you sent something meanwhile, show messages edited or
+  deleted during it as they are now, and keep messages sent while they were opening. A direct
+  message that missed more than 50 messages shows its newest ones. A forum picks up posts opened,
+  closed or deleted and settings changed during the drop.
+- **Quick switches show the right thing.** A reply on a thread page goes to the thread it was
+  typed in, and **Load older** stays in its thread. The composer's encryption lock matches the chat
+  open now. A direct message opened while another was loading stays open. Followers and Following,
+  profiles, hashtag pages, profile cards, file details, the member list, admin lists, the Drive share
+  dialog and the voice list show the item open now, not the one before.
+- **Forum posts from other instances.** A post keeps its author when another member's reply
+  arrives before it, and stays hidden until it is complete. Members who may only reply in threads
+  can reply to it. A creator on another instance deletes a thread under the same rule as here.
+  Instances still on 1.9.9 also remove a deleted thread's replies.
+- **AutoMod checks forum titles from bots and bridges.** A bot's or bridge's post title or rename
+  that the server's AutoMod blocks is refused, as its message would be.
+- **An app older than 1.9.10 keeps your status.** Coming back from the background, it no longer
+  replaces Do Not Disturb or Invisible chosen on another device.
+- **Profile colours from other instances** are colours only; one can no longer load an outside image.
+- **Drive files from other instances** are checked when they fail to load or are opened, not each
+  time a message shows.
 
 ## [1.9.9] - 2026-12-02
 

@@ -5,8 +5,8 @@
 //                                   shows it after its next heartbeat
 //   Invisible on the desk           the laptop shows it after its next heartbeat
 //   Away on the laptop              a third browser opening leaves it away
-//   an older app (three arguments)  its first heartbeat chooses the status it shows; later ones
-//                                   with that status change nothing; a status changed there is
+//   an older app (three arguments)  its first heartbeat chooses nothing; later ones with the
+//                                   status it showed change nothing; a status changed there is
 //                                   taken by the browsers; its away after online marks that
 //                                   device idle
 //
@@ -147,7 +147,7 @@ test('a status chosen on one device is the account\'s: it holds, and the other d
     await phone.page.context().close()
   })
 
-  await test.step('an older app: the status it shows is chosen when it opens and when it changes', async () => {
+  await test.step('an older app: the status it shows is chosen when it changes there', async () => {
     const app = await userClient(bob)
     const beat = async (p_status: number) => {
       await afterPublish()
@@ -155,11 +155,11 @@ test('a status chosen on one device is the account\'s: it holds, and the other d
       if (error) throw new Error(`old app heartbeat: ${error.message}`)
       return data
     }
-    // It opens showing Online: it reads no status from the account.
-    expect(await beat(1)).toBe(1)
-    expect(await status()).toBe('1:1')
+    // It opens showing Online: it reads no status from the account, and its first beat chooses nothing.
+    expect(await beat(1)).toBe(2)
+    expect(await status()).toBe('2:2')
     await heartbeat(laptop)
-    await expect(ownRow(laptop.page).locator('.avatar-status.status-online')).toHaveCount(1)
+    await expect(ownRow(laptop.page).locator('.avatar-status.status-away')).toHaveCount(1)
 
     // Away chosen on the laptop after it: the Online it keeps sending changes nothing.
     await choose(laptop, 'Away')

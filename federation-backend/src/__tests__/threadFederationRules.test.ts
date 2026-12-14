@@ -47,6 +47,8 @@ let seq = 0
 let actorHeaders: Array<{ table: string; actor: string }> = []
 // Runs before a threads row is stored: a row another writer stores meanwhile.
 let beforeThreadInsert: (() => void) | null = null
+// `<table>:<op>` and RPC names that answer with an error, as a failed read or write does.
+let failing = new Set<string>()
 
 const AUTOMOD_BLOCKS = 'buy cheap pills'
 const FORUM = 15
@@ -103,6 +105,15 @@ function stored(table: string, row: Row): { row?: Row; error?: Row; dropped?: bo
 function fakeSupabase() {
   return {
     rpc(fn: string, args: any) {
+      if (failing.has(fn) || (fn === 'has_permission' && failing.has(`${fn}:${args.p_user_id}`))) {
+        return Promise.resolve({ data: null, error: { message: `${fn} failed` } })
+      }
+      // As held_chat_thread_creates (20261214200002).
+      if (fn === 'held_chat_thread_creates') {
+        const rows = (tables.ap_activities ?? []).filter((a) => a.ap_type === 'Create'
+          && a.activity_data?.object?.type === 'ChatThread' && a.activity_data?.object?.id === args.p_thread_ap_id)
+        return Promise.resolve({ data: rows.map((a) => ({ actor_ap_id: a.actor_ap_id, activity_data: a.activity_data, created_at: a.created_at })), error: null })
+      }
       if (fn === 'has_permission') {
         return Promise.resolve({ data: grants[`${args.p_user_id}:${args.p_channel_id}`]?.has(args.p_permission) ?? false, error: null })
       }
@@ -128,9 +139,12 @@ function fakeSupabase() {
       let patch: Row = {}
       let cols = '*'
       let head = false
-      let order: { col: string; ascending: boolean } | null = null
+      const orders: Array<{ col: string; ascending: boolean }> = []
+      let lim: number | null = null
 
+      const failed = () => failing.has(`${table}:${op}`) ? { message: `${table} ${op} failed` } : null
       const run = (): Row[] => {
+        if (failed()) return []
         const rows = tables[table] ?? []
         const matched = rows.filter((row) => filters.every((f) => f(embed(table, cols, row))))
         if (op === 'delete') tables[table] = rows.filter((row) => !matched.includes(row))
@@ -142,10 +156,15 @@ function fakeSupabase() {
           }
         }
         if (op === 'update') matched.forEach((row) => Object.assign(row, patch))
-        const sorted = order
-          ? [...matched].sort((a, b) => (read(a, order!.col) < read(b, order!.col) ? -1 : 1) * (order!.ascending ? 1 : -1))
-          : matched
-        return sorted.map((row) => embed(table, cols, row))
+        const sorted = [...matched].sort((a, b) => {
+          for (const o of orders) {
+            const x = read(a, o.col)
+            const y = read(b, o.col)
+            if (x !== y) return (x < y ? -1 : 1) * (o.ascending ? 1 : -1)
+          }
+          return 0
+        })
+        return (lim === null ? sorted : sorted.slice(0, lim)).map((row) => embed(table, cols, row))
       }
 
       const builder: any = {
@@ -184,17 +203,31 @@ function fakeSupabase() {
         gt(col: string, val: any) { filters.push((row) => read(row, col) > val); return builder },
         lt(col: string, val: any) { filters.push((row) => read(row, col) < val); return builder },
         in(col: string, vals: any[]) { filters.push((row) => vals.includes(read(row, col))); return builder },
-        order(col: string, opts?: { ascending?: boolean }) { order = { col, ascending: opts?.ascending !== false }; return builder },
-        limit() { return builder },
+        // The sweep's cursor, created_at.gt."<at>",and(created_at.eq."<at>",id.gt.<id>), and
+        // <col>.is.null,<col>.neq.<value>.
+        or(expr: string) {
+          const cursor = /^created_at\.gt\."([^"]+)",and\(created_at\.eq\."[^"]+",id\.gt\.([^)]+)\)$/.exec(expr)
+          const distinct = /^(\w+)\.is\.null,\1\.neq\.(.+)$/.exec(expr)
+          if (cursor) filters.push((row) => row.created_at > cursor[1] || (row.created_at === cursor[1] && row.id > cursor[2]))
+          else if (distinct) filters.push((row) => (row[distinct[1]] ?? null) === null || row[distinct[1]] !== distinct[2])
+          else throw new Error(`unsupported or(): ${expr}`)
+          return builder
+        },
+        order(col: string, opts?: { ascending?: boolean }) { orders.push({ col, ascending: opts?.ascending !== false }); return builder },
+        limit(n: number) { lim = n; return builder },
         overrideTypes() { return builder },
-        maybeSingle() { return Promise.resolve({ data: run()[0] ?? null, error: null }) },
+        maybeSingle() {
+          const rows = run()
+          return Promise.resolve({ data: rows[0] ?? null, error: failed() })
+        },
         single() {
           const rows = run()
-          return Promise.resolve(rows.length === 1 ? { data: rows[0], error: null } : { data: null, error: { message: 'no rows' } })
+          return Promise.resolve(rows.length === 1 ? { data: rows[0], error: null } : { data: null, error: failed() ?? { message: 'no rows' } })
         },
         then(resolve: any) {
           const rows = run()
-          return resolve(head ? { data: null, count: rows.length, error: null } : { data: rows, error: null })
+          const error = failed()
+          return resolve(head ? { data: null, count: rows.length, error } : { data: error ? null : rows, error })
         },
       }
       return builder
@@ -207,7 +240,7 @@ vi.mock('../config/supabase.js', () => ({ getSupabaseClient: () => fakeSupabase(
 const { ActivityProcessor } = await import('../activitypub/ActivityProcessor.js')
 const { processServerInboxActivity } = await import('../activitypub/ServerInboxHandler.js')
 const { handleThreadActivity, threadToActivityPub, createThreadDeleteActivity } = await import('../activitypub/ThreadActivityHandler.js')
-const { fetchStubThread, stubName, sweepUnsettledPosts, UNSETTLED_POST_TTL_MS } = await import('../activitypub/threadStubs.js')
+const { fetchStubThread, readPost, resetUnsettledPostSweep, stubName, sweepUnsettledPosts, UNSETTLED_POST_TTL_MS } = await import('../activitypub/threadStubs.js')
 const { handleThreadJob } = await import('../queue/handlers/threadHandler.js')
 const { SignatureService } = await import('../activitypub/SignatureService.js')
 const { ServerDiscoveryService } = await import('../services/ServerDiscoveryService.js')
@@ -239,6 +272,8 @@ const EVE = 'https://peer.test/users/eve'         // member of S, on another ins
 const MOD = 'https://peer.test/users/mod'         // member of S holding MANAGE_THREADS
 const HOSTU = 'https://remote.test/users/hostu'   // member of R, on R's host
 const STRAY = 'https://third.test/users/stray'    // member of R, on a third instance
+const DAN = 'https://peer.test/users/dan'         // member of S, on eve's instance
+const TIA = 'https://third.test/users/tia'        // member of S, on a third instance
 
 const MEMBER = ['VIEW_CHANNEL', 'SEND_MESSAGES', 'SEND_MESSAGES_IN_THREADS', 'CREATE_PUBLIC_THREADS']
 const grant = (user: string, channel: string, perms: string[]) => { grants[`${user}:${channel}`] = new Set(perms) }
@@ -262,6 +297,8 @@ beforeEach(() => {
   seq = 0
   actorHeaders = []
   beforeThreadInsert = null
+  failing = new Set()
+  resetUnsettledPostSweep()
   grants = {}
   readers = {}
   everStored = []
@@ -278,6 +315,8 @@ beforeEach(() => {
       { id: 'mod', username: 'mod', federated_id: MOD, is_local: false, updated_at: fresh },
       { id: 'hostu', username: 'hostu', federated_id: HOSTU, is_local: false, updated_at: fresh },
       { id: 'stray', username: 'stray', federated_id: STRAY, is_local: false, updated_at: fresh },
+      { id: 'dan', username: 'dan', federated_id: DAN, is_local: false, updated_at: fresh },
+      { id: 'tia', username: 'tia', federated_id: TIA, is_local: false, updated_at: fresh },
     ],
     servers: [
       { id: S, name: 'Hosted', is_local_server: true, federation_enabled: true, owner: 'alice', ap_id: null, host_domain: null, federation_domain: null },
@@ -294,6 +333,8 @@ beforeEach(() => {
       { server_id: S, user_id: 'bob', status: 'accepted' },
       { server_id: S, user_id: 'eve', status: 'accepted' },
       { server_id: S, user_id: 'mod', status: 'accepted' },
+      { server_id: S, user_id: 'dan', status: 'accepted' },
+      { server_id: S, user_id: 'tia', status: 'accepted' },
       { server_id: R, user_id: 'bob', status: 'accepted', created_at: fresh },
       { server_id: R, user_id: 'hostu', status: 'accepted', created_at: fresh },
       { server_id: R, user_id: 'stray', status: 'accepted', created_at: fresh },
@@ -314,6 +355,8 @@ beforeEach(() => {
     ],
     bots: [],
     ap_activities: [],
+    federated_instances: [],
+    federation_deleted_thread_messages: [],
     reactions: [],
     emojis: [],
     posts: [],
@@ -325,6 +368,7 @@ beforeEach(() => {
   }
   grant('mod', C, [...MEMBER, 'MANAGE_THREADS'])
   grant('mod', F, ['VIEW_CHANNEL', 'SEND_MESSAGES', 'MANAGE_THREADS'])
+  for (const user of ['dan', 'tia']) grant(user, F, ['VIEW_CHANNEL', 'SEND_MESSAGES', 'SEND_MESSAGES_IN_THREADS'])
 })
 
 const groupOf = (serverId: string) => (serverId === S ? GROUP_S : GROUP_R)
@@ -417,14 +461,15 @@ describe('a forum message naming a post not held here', () => {
     expect(thread(POST)).toMatchObject({ federation_status: 'synced', created_by: 'stray', name: 'Dark mode', applied_tags: [TAG_R] })
   })
 
-  it('on the host, opens and settles the post for a member holding SEND_MESSAGES alone; a later ChatThread names it', async () => {
+  it('on the host, opens a post for a member holding SEND_MESSAGES alone, which its later ChatThread settles', async () => {
     const peerUrl = `https://peer.test/threads/${POST}`
     await processServerInboxActivity(S, note(EVE, S, F, 'Where is the export button?', { 'harmony:threadId': peerUrl }))
 
     expect(topLevel(F)).toEqual([])
     expect(thread(POST)).toMatchObject({
-      channel_id: F, federation_status: 'synced', created_by: 'eve', message_count: 1, name: 'Where is the export button?',
+      channel_id: F, federation_status: 'stub', message_count: 1, name: 'Where is the export button?',
     })
+    expect(thread(POST)!.created_by ?? null).toBeNull()
     // The title is judged as the author's rename.
     expect(actorHeaders).toContainEqual({ table: 'threads', actor: 'eve' })
 
@@ -955,6 +1000,7 @@ describe('a thread takes as parent no message of another thread', () => {
   })
 
   it('so its creator\'s Delete removes its notice and leaves the other post', async () => {
+    received(chatThread('Create', EVE, postObject(S, F, MINE, EVE)))
     await processServerInboxActivity(S, note(EVE, S, F, 'mine', {
       'harmony:threadId': MINE, 'harmony:parentMessageId': `https://harmony.test/messages/${N1}`,
     }))
@@ -1057,13 +1103,27 @@ describe('a post of a forum hosted here settles with its first message', () => {
     expect(forumMessages()).toEqual([])
   })
 
-  it('a ChatThread served for another creator, or none, leaves the post unsettled under its text; its Create settles it', async () => {
+  it('a ChatThread served naming another account of its instance settles the post under that account', async () => {
     tables.forum_settings.find((f) => f.channel_id === F)!.require_tag = true
+    // eve's message is a reply in mod's post.
+    grant('eve', F, ['VIEW_CHANNEL', 'SEND_MESSAGES', 'SEND_MESSAGES_IN_THREADS'])
     threadFetch.mockImplementation(async () => new Response(JSON.stringify(
       { type: 'ChatThread', ...postObject(S, F, postUrl, MOD, { 'harmony:appliedTags': [TAG] }) },
     ), { status: 200 }))
     await processServerInboxActivity(S, starter())
+    expect(thread(POST)).toMatchObject({
+      federation_status: 'synced', created_by: 'mod', name: 'How do I export?', applied_tags: [TAG], message_count: 1,
+    })
+  })
+
+  it('a ChatThread served for an account of another instance, or none, leaves the post unsettled with no creator; its Create settles it', async () => {
+    tables.forum_settings.find((f) => f.channel_id === F)!.require_tag = true
+    threadFetch.mockImplementation(async () => new Response(JSON.stringify(
+      { type: 'ChatThread', ...postObject(S, F, postUrl, HOSTU, { 'harmony:appliedTags': [TAG] }) },
+    ), { status: 200 }))
+    await processServerInboxActivity(S, starter())
     expect(thread(POST)).toMatchObject({ federation_status: 'stub', name: 'Where is the export button?', message_count: 1 })
+    expect(thread(POST)!.created_by ?? null).toBeNull()
     expect(actorHeaders).toEqual([{ table: 'threads', actor: 'eve' }])
     expect(messagesOf(POST)).toHaveLength(1)
 
@@ -1077,13 +1137,9 @@ describe('a post of a forum hosted here settles with its first message', () => {
     await processServerInboxActivity(S, starter())
     expect(thread(POST)).toMatchObject({ federation_status: 'stub' })
 
-    // Another account of the creator's instance removes nothing.
-    tables.profiles.push({ id: 'eve2', username: 'eve2', federated_id: 'https://peer.test/users/eve2', is_local: false })
-    tables.user_servers.push({ server_id: S, user_id: 'eve2', status: 'accepted' })
-    grant('eve2', F, ['VIEW_CHANNEL', 'SEND_MESSAGES'])
-    const other = await handleThreadActivity(chatThread('Create', 'https://peer.test/users/eve2',
-      postObject(S, F, postUrl, 'https://peer.test/users/eve2')), { serverId: S })
-    expect(other.success).toBe(false)
+    // An account of another instance names no thread of eve's instance.
+    const other = await handleThreadActivity(chatThread('Create', TIA, postObject(S, F, postUrl, TIA)), { serverId: S })
+    expect(other).toEqual({ success: false, error: 'Thread id is not on the signer host' })
     expect(thread(POST)).toMatchObject({ federation_status: 'stub' })
 
     const r = await handleThreadActivity(chatThread('Create', EVE, postObject(S, F, postUrl, EVE)), { serverId: S })
@@ -1091,12 +1147,27 @@ describe('a post of a forum hosted here settles with its first message', () => {
     expect(thread(POST)).toBeUndefined()
   })
 
-  it('without a Create, it leaves stub under its message\'s text, which AutoMod judges as its author\'s rename', async () => {
+  it('without a ChatThread, it waits unsettled under no creator, named by its message\'s text as AutoMod judges its author\'s rename', async () => {
     await processServerInboxActivity(S, starter())
-    expect(thread(POST)).toMatchObject({ federation_status: 'synced', name: 'Where is the export button?', created_by: 'eve' })
+    expect(thread(POST)).toMatchObject({ federation_status: 'stub', name: 'Where is the export button?' })
+    expect(thread(POST)!.created_by ?? null).toBeNull()
     expect(actorHeaders).toEqual([{ table: 'threads', actor: 'eve' }])
     expect(messagesOf(POST)).toHaveLength(1)
-    expect(notices(F).map((n) => n.metadata.thread_name)).toEqual(['Where is the export button?'])
+
+    // A forum that requires no tag waits the same: the sweep settles it from its id.
+    threadFetch.mockImplementation(async () => new Response(JSON.stringify(
+      { type: 'ChatThread', ...postObject(S, F, postUrl, EVE) },
+    ), { status: 200 }))
+    thread(POST)!.created_at = new Date(Date.now() - 2 * 60_000).toISOString()
+    await sweepUnsettledPosts(fakeSupabase() as any)
+    expect(thread(POST)).toMatchObject({ federation_status: 'synced', created_by: 'eve', name: 'How do I export?', message_count: 1 })
+  })
+
+  it('without a ChatThread for 24 hours, it goes in a forum that requires no tag too', async () => {
+    await processServerInboxActivity(S, starter())
+    thread(POST)!.created_at = new Date(Date.now() - UNSETTLED_POST_TTL_MS - 1000).toISOString()
+    await sweepUnsettledPosts(fakeSupabase() as any)
+    expect(thread(POST)).toBeUndefined()
   })
 
   it('the shared inbox settles it the same way', async () => {
@@ -1108,6 +1179,163 @@ describe('a post of a forum hosted here settles with its first message', () => {
     await P.processChannelMessage(refused, refused.object)
     expect(posts()).toEqual([])
     expect(forumMessages()).toEqual([])
+  })
+})
+
+describe('a post another member\'s reply opens on the host, before its own first message', () => {
+  const postUrl = `https://peer.test/threads/${POST}`
+  const create = (extra: Row = {}) => chatThread('Create', EVE, postObject(S, F, postUrl, EVE, { 'harmony:appliedTags': [TAG], ...extra }))
+  const reply = (actor = DAN, words = 'Try the menu') => note(actor, S, F, words, { 'harmony:threadId': postUrl })
+  const first = () => note(EVE, S, F, 'Where is the export button?', { 'harmony:threadId': postUrl })
+  const requireTag = () => { tables.forum_settings.find((f) => f.channel_id === F)!.require_tag = true }
+  const authors = () => messagesOf(POST).map((m) => m.user_id)
+  beforeEach(() => grant('eve', F, ['VIEW_CHANNEL', 'SEND_MESSAGES', 'SEND_MESSAGES_IN_THREADS']))
+
+  it('settles under the creator\'s waiting Create, found by the thread\'s id', async () => {
+    await handleThreadActivity(received(create()), { serverId: S })
+    await processServerInboxActivity(S, reply())
+    expect(thread(POST)).toMatchObject({
+      federation_status: 'synced', created_by: 'eve', name: 'How do I export?', applied_tags: [TAG], message_count: 1,
+    })
+    expect(notices(F)[0].metadata).toMatchObject({ thread_name: 'How do I export?', actor_id: 'eve' })
+
+    await processServerInboxActivity(S, first())
+    expect(authors()).toEqual(['dan', 'eve'])
+    expect(thread(POST)).toMatchObject({ created_by: 'eve', message_count: 2 })
+  })
+
+  it('where a tag is required, settles under the ChatThread read from the instance of its id', async () => {
+    requireTag()
+    threadFetch.mockImplementation(async () => new Response(JSON.stringify(
+      { type: 'ChatThread', ...postObject(S, F, postUrl, EVE, { 'harmony:appliedTags': [TAG] }) },
+    ), { status: 200 }))
+    await processServerInboxActivity(S, reply())
+    expect(threadFetch).toHaveBeenCalledWith(postUrl, expect.anything())
+    expect(thread(POST)).toMatchObject({ federation_status: 'synced', created_by: 'eve', applied_tags: [TAG] })
+  })
+
+  it('with no ChatThread had, waits with no creator: the reply\'s author can neither delete nor own it', async () => {
+    requireTag()
+    await processServerInboxActivity(S, reply())
+    expect(thread(POST)).toMatchObject({ federation_status: 'stub', name: 'Try the menu', message_count: 1 })
+    expect(thread(POST)!.created_by ?? null).toBeNull()
+    expect(notices(F)[0].metadata.actor_id).toBeUndefined()
+
+    expect((await handleThreadActivity(chatThread('Delete', DAN, { id: postUrl }), { serverId: S })).success).toBe(false)
+    expect(thread(POST)).toBeTruthy()
+
+    expect((await handleThreadActivity(received(create()), { serverId: S })).success).toBe(true)
+    expect(thread(POST)).toMatchObject({ federation_status: 'synced', created_by: 'eve', name: 'How do I export?', applied_tags: [TAG] })
+    await processServerInboxActivity(S, first())
+    expect(authors()).toEqual(['dan', 'eve'])
+  })
+
+  it('a reply from an account of another instance never settles a post under its author', async () => {
+    await processServerInboxActivity(S, reply(TIA))
+    expect(thread(POST)).toMatchObject({ federation_status: 'stub', message_count: 1 })
+    expect(thread(POST)!.created_by ?? null).toBeNull()
+
+    threadFetch.mockImplementation(async () => new Response(JSON.stringify(
+      { type: 'ChatThread', ...postObject(S, F, postUrl, EVE, { 'harmony:appliedTags': [TAG] }) },
+    ), { status: 200 }))
+    thread(POST)!.created_at = new Date(Date.now() - 2 * 60_000).toISOString()
+    await sweepUnsettledPosts(fakeSupabase() as any)
+    expect(thread(POST)).toMatchObject({ federation_status: 'synced', created_by: 'eve', name: 'How do I export?' })
+  })
+
+  it('a failed read or write while it settles refuses nothing: the post waits with its message', async () => {
+    requireTag()
+    failing.add('held_chat_thread_creates')
+    received(create())
+    await processServerInboxActivity(S, first())
+    expect(thread(POST)).toMatchObject({ federation_status: 'stub', message_count: 1 })
+    expect(messagesOf(POST)).toHaveLength(1)
+
+    failing = new Set(['threads:update'])
+    expect((await handleThreadActivity(create(), { serverId: S, keepRefusedPost: true }))).toMatchObject({ success: false, temporary: true })
+    failing.clear()
+    thread(POST)!.created_at = new Date(Date.now() - 2 * 60_000).toISOString()
+    await sweepUnsettledPosts(fakeSupabase() as any)
+    expect(thread(POST)).toMatchObject({ federation_status: 'synced', created_by: 'eve', applied_tags: [TAG] })
+  })
+
+  it('a creator\'s permission that cannot be read is no refusal either', async () => {
+    received(create())
+    failing.add('has_permission:eve')
+    await processServerInboxActivity(S, reply())
+    expect(thread(POST)).toMatchObject({ federation_status: 'stub', message_count: 1 })
+    expect(authors()).toEqual(['dan'])
+    failing.clear()
+    thread(POST)!.created_at = new Date(Date.now() - 2 * 60_000).toISOString()
+    await sweepUnsettledPosts(fakeSupabase() as any)
+    expect(thread(POST)).toMatchObject({ federation_status: 'synced', created_by: 'eve' })
+  })
+
+  it('a reply arriving first from a member holding Send Messages in Threads alone is taken', async () => {
+    grant('dan', F, ['VIEW_CHANNEL', 'SEND_MESSAGES_IN_THREADS'])
+    requireTag()
+    await processServerInboxActivity(S, reply())
+    expect(thread(POST)).toMatchObject({ federation_status: 'stub', message_count: 1 })
+    expect((await handleThreadActivity(received(create()), { serverId: S })).success).toBe(true)
+    expect(thread(POST)).toMatchObject({ federation_status: 'synced', created_by: 'eve' })
+    expect(messagesOf(POST).filter((m) => m.is_deleted !== true).map((m) => m.user_id)).toEqual(['dan'])
+  })
+
+  it('a member holding neither Send Messages nor Send Messages in Threads opens nothing', async () => {
+    grant('dan', F, ['VIEW_CHANNEL'])
+    await processServerInboxActivity(S, reply())
+    expect(thread(POST)).toBeUndefined()
+  })
+
+  it('once the post settles, a message its author could not send there as creator or replier goes', async () => {
+    grant('dan', F, ['VIEW_CHANNEL', 'SEND_MESSAGES'])
+    grant('eve', F, ['VIEW_CHANNEL', 'SEND_MESSAGES'])
+    requireTag()
+    await processServerInboxActivity(S, reply())
+    // The creator's first message reaches the post before its Create: its role is not known yet.
+    await processServerInboxActivity(S, first())
+    expect(messagesOf(POST)).toHaveLength(2)
+    expect((await handleThreadActivity(received(create()), { serverId: S })).success).toBe(true)
+    expect(thread(POST)).toMatchObject({ federation_status: 'synced', created_by: 'eve' })
+    // dan's reply needs Send Messages in Threads; eve's first message Send Messages.
+    expect(messagesOf(POST).filter((m) => m.is_deleted !== true).map((m) => m.user_id)).toEqual(['eve'])
+    expect(messagesOf(POST).find((m) => m.user_id === 'dan')).toMatchObject({ is_deleted: true })
+  })
+
+  it('a reply its post\'s waiting Create settles at once goes unrelayed when its author could not send it there', async () => {
+    grant('dan', F, ['VIEW_CHANNEL', 'SEND_MESSAGES'])
+    await handleThreadActivity(received(create()), { serverId: S })
+    await processServerInboxActivity(S, reply())
+    expect(thread(POST)).toMatchObject({ federation_status: 'synced', created_by: 'eve', message_count: 0 })
+    expect(messagesOf(POST)).toEqual([])
+    expect(tables.messages.some((m) => text(m.content) === 'Try the menu')).toBe(false)
+  })
+
+  it('the creator\'s first message after others\' replies needs Send Messages alone; its next one Send Messages in Threads', async () => {
+    grant('eve', F, ['VIEW_CHANNEL', 'SEND_MESSAGES'])
+    await handleThreadActivity(received(create()), { serverId: S })
+    await processServerInboxActivity(S, reply())
+    await processServerInboxActivity(S, first())
+    expect(authors()).toEqual(['dan', 'eve'])
+    await processServerInboxActivity(S, note(EVE, S, F, 'and another', { 'harmony:threadId': postUrl }))
+    expect(authors()).toEqual(['dan', 'eve'])
+  })
+
+  it('a read of the post takes at most 5 seconds, its body included', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      threadFetch.mockImplementation(async (_url: string, opts: any) => new Response(new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('{"type":"ChatThread",'))
+          opts?.signal?.addEventListener('abort', () => controller.error(opts.signal.reason))
+        },
+      }), { status: 200 }))
+      const read = readPost(S, postUrl)
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(await read).toBe('unread')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 
@@ -1147,19 +1375,60 @@ describe('unsettled posts of forums hosted here, swept', () => {
     expect(thread(POST)).toBeUndefined()
   })
 
-  it('reads it each half hour after its first 10 minutes, and removes it after 24 hours unsettled', async () => {
-    unsettled(45 * MINUTE)
-    await sweepUnsettledPosts(fakeSupabase() as any)
-    expect(threadFetch).not.toHaveBeenCalled()
-    tables.threads.find((t) => t.id === POST)!.created_at = new Date(Date.now() - 60 * MINUTE - 1000).toISOString()
-    await sweepUnsettledPosts(fakeSupabase() as any)
-    expect(threadFetch).toHaveBeenCalledTimes(1)
+  it('reads it each pass for its first 10 minutes, then once per half hour, and removes it after 24 hours unsettled', async () => {
+    unsettled(3 * MINUTE)
+    const now = Date.now()
+    await sweepUnsettledPosts(fakeSupabase() as any, now)
+    await sweepUnsettledPosts(fakeSupabase() as any, now + MINUTE)
+    expect(threadFetch).toHaveBeenCalledTimes(2)
+    await sweepUnsettledPosts(fakeSupabase() as any, now + 8 * MINUTE)
+    await sweepUnsettledPosts(fakeSupabase() as any, now + 30 * MINUTE)
+    expect(threadFetch).toHaveBeenCalledTimes(2)
+    await sweepUnsettledPosts(fakeSupabase() as any, now + 31 * MINUTE)
+    await sweepUnsettledPosts(fakeSupabase() as any, now + 40 * MINUTE)
+    expect(threadFetch).toHaveBeenCalledTimes(3)
     expect(thread(POST)).toMatchObject({ federation_status: 'stub' })
-    tables.threads.find((t) => t.id === POST)!.created_at = new Date(Date.now() - UNSETTLED_POST_TTL_MS - 1000).toISOString()
-    await sweepUnsettledPosts(fakeSupabase() as any)
+    await sweepUnsettledPosts(fakeSupabase() as any, now + UNSETTLED_POST_TTL_MS)
     expect(thread(POST)).toBeUndefined()
     expect(thread(THREAD)).toBeTruthy()
     expect(thread(M1)).toBeTruthy()
+  })
+
+  it('a post first read past its first 10 minutes is read at once', async () => {
+    unsettled(45 * MINUTE)
+    await sweepUnsettledPosts(fakeSupabase() as any)
+    expect(threadFetch).toHaveBeenCalledTimes(1)
+  })
+
+  it('each pass resumes after the last post the previous one read, so no post waits behind 20 older ones', async () => {
+    tables.forum_settings.find((f) => f.channel_id === F)!.require_tag = true
+    const base = Date.now() - 5 * MINUTE
+    const ids = Array.from({ length: 25 }, (_, i) => `00000000-0000-4000-8000-00000000${String(100 + i).padStart(4, '0')}`)
+    ids.forEach((id, i) => tables.threads.push({
+      id, channel_id: F, parent_message_id: null, name: 'waits', created_by: null, ap_id: `https://peer.test/threads/${id}`,
+      federation_status: 'stub', message_count: 1, created_at: new Date(base + i * 1000).toISOString(),
+    }))
+    const read = () => threadFetch.mock.calls.map((c: unknown[]) => String(c[0]).split('/').pop())
+    const now = Date.now()
+    await sweepUnsettledPosts(fakeSupabase() as any, now)
+    expect(read()).toEqual(ids.slice(0, 20))
+    threadFetch.mockClear()
+    await sweepUnsettledPosts(fakeSupabase() as any, now + 1000)
+    expect(read()).toEqual(ids.slice(20))
+    threadFetch.mockClear()
+    await sweepUnsettledPosts(fakeSupabase() as any, now + 2000)
+    expect(read()).toEqual(ids.slice(0, 20))
+  })
+
+  it('a read that fails removes nothing', async () => {
+    unsettled(2 * MINUTE)
+    failing.add('held_chat_thread_creates')
+    await sweepUnsettledPosts(fakeSupabase() as any)
+    expect(thread(POST)).toMatchObject({ federation_status: 'stub' })
+    failing.clear()
+    received(chatThread('Create', EVE, postObject(S, F, postUrl, EVE, { 'harmony:appliedTags': [TAG] })))
+    await sweepUnsettledPosts(fakeSupabase() as any, Date.now() + 60_000)
+    expect(thread(POST)).toMatchObject({ federation_status: 'synced', created_by: 'eve', applied_tags: [TAG] })
   })
 })
 
@@ -1201,6 +1470,50 @@ describe('a creator\'s tag change a moderated tag refuses', () => {
   })
 })
 
+describe('a creator\'s Delete of a thread hosted here', () => {
+  const url = `https://peer.test/threads/${THREAD}`
+  const seed = (extra: Row = {}) => {
+    tables.threads.push({
+      id: THREAD, channel_id: C, parent_message_id: M1, name: 't', created_by: 'eve', ap_id: url, federation_status: 'synced',
+      locked: false, ...extra,
+    })
+    tables.messages.push({ id: 'own1', channel_id: C, thread_id: THREAD, user_id: 'eve', content: [], metadata: {} })
+  }
+  const deleteAs = (actor: string) => handleThreadActivity(chatThread('Delete', actor, { id: url }), { serverId: S })
+
+  it('removes a thread holding its creator\'s messages alone', async () => {
+    seed()
+    expect((await deleteAs(EVE)).success).toBe(true)
+    expect(thread(THREAD)).toBeUndefined()
+  })
+
+  it('is refused for a thread holding another member\'s reply, as threads_delete_authorized', async () => {
+    seed()
+    tables.messages.push({ id: 'other1', channel_id: C, thread_id: THREAD, user_id: 'mod', content: [], metadata: {} })
+    expect(await deleteAs(EVE)).toMatchObject({ success: false })
+    expect(thread(THREAD)).toBeTruthy()
+  })
+
+  it('and for one holding a bot\'s message, or locked; a notice is no one\'s', async () => {
+    seed()
+    tables.messages.push({ id: 'notice1', channel_id: C, thread_id: THREAD, is_system: true, content: [], metadata: {} })
+    tables.messages.push({ id: 'bot1', channel_id: C, thread_id: THREAD, user_id: null, content: [], metadata: {} })
+    expect((await deleteAs(EVE)).success).toBe(false)
+    tables.messages = tables.messages.filter((m) => m.id !== 'bot1')
+    thread(THREAD)!.locked = true
+    expect((await deleteAs(EVE)).success).toBe(false)
+    thread(THREAD)!.locked = false
+    expect((await deleteAs(EVE)).success).toBe(true)
+  })
+
+  it('a creator holding MANAGE_THREADS deletes it with others\' replies, locked or not', async () => {
+    seed({ created_by: 'mod', locked: true })
+    tables.messages.push({ id: 'other1', channel_id: C, thread_id: THREAD, user_id: 'eve', content: [], metadata: {} })
+    expect((await deleteAs(MOD)).success).toBe(true)
+    expect(thread(THREAD)).toBeUndefined()
+  })
+})
+
 describe('a thread Delete on a copy', () => {
   const url = `https://remote.test/threads/${THREAD}`
   const seed = () => {
@@ -1236,9 +1549,53 @@ describe('a thread Delete on a copy', () => {
 
     readers[C] = [{ instance: 'peer.test', member_ap_ids: [EVE], member_count: 1, shared_inbox: 'https://peer.test/inbox' }]
     const job = { type: 'delete' as const, thread_id: THREAD, ap_id: null, channel_id: C, server_id: S }
-    await handleThreadJob(job)
+    await handleThreadJob({ ...job, keeps_messages: false })
     await handleThreadJob({ ...job, keeps_messages: true })
+    // Queued before 1.9.10, whose host kept a deleted thread's messages.
+    await handleThreadJob(job)
     const sent = vi.mocked(DeliveryQueue.enqueue).mock.calls.map((c) => (c[0] as any).object?.['harmony:withMessages'])
-    expect(sent).toEqual([true, false])
+    expect(sent).toEqual([true, false, false])
+  })
+
+  it('an instance before 1.9.10 also receives the Group\'s Delete of each message the thread took; a newer one the marker alone', async () => {
+    readers[C] = [
+      { instance: 'peer.test', member_ap_ids: [EVE], member_count: 1, shared_inbox: 'https://peer.test/inbox' },
+      { instance: 'new.test', member_ap_ids: ['https://new.test/users/nia'], member_count: 1, shared_inbox: 'https://new.test/inbox' },
+    ]
+    const checked = NOW()
+    tables.federated_instances.push(
+      { domain: 'peer.test', software: 'harmony', version: '1.9.9', metadata: { software_source: 'nodeinfo', nodeinfo_read_at: checked, software_checked_at: checked } },
+      { domain: 'new.test', software: 'harmony', version: '1.9.10', metadata: { software_source: 'nodeinfo', nodeinfo_read_at: checked, software_checked_at: checked } },
+    )
+    tables.federation_deleted_thread_messages.push({
+      thread_id: THREAD, created_at: NOW(),
+      messages: [{ id: 'aaaaaaaa-0000-4000-8000-000000000001', ap_id: null }, { id: 'aaaaaaaa-0000-4000-8000-000000000002', ap_id: 'https://peer.test/messages/x2' }],
+    })
+    await handleThreadJob({ type: 'delete', thread_id: THREAD, ap_id: null, channel_id: C, server_id: S, keeps_messages: false })
+    const sent = vi.mocked(DeliveryQueue.enqueue).mock.calls.map((c) => [c[1], (c[0] as any).actor, typeof (c[0] as any).object === 'string'
+      ? (c[0] as any).object : `${(c[0] as any).object?.type}:${(c[0] as any).object?.['harmony:withMessages']}`])
+    expect(sent).toEqual([
+      ['https://peer.test/inbox', GROUP_S, 'https://harmony.test/messages/aaaaaaaa-0000-4000-8000-000000000001'],
+      ['https://peer.test/inbox', GROUP_S, 'https://peer.test/messages/x2'],
+      ['https://peer.test/inbox', GROUP_S, 'ChatThread:true'],
+      ['https://new.test/inbox', GROUP_S, 'ChatThread:true'],
+    ])
+    expect(tables.federation_deleted_thread_messages).toEqual([])
+  })
+
+  it('a thread whose messages stayed sends no Delete of them', async () => {
+    readers[C] = [{ instance: 'peer.test', member_ap_ids: [EVE], member_count: 1, shared_inbox: 'https://peer.test/inbox' }]
+    tables.federation_deleted_thread_messages.push({ thread_id: THREAD, created_at: NOW(), messages: [{ id: 'aaaaaaaa-0000-4000-8000-000000000001' }] })
+    await handleThreadJob({ type: 'delete', thread_id: THREAD, ap_id: null, channel_id: C, server_id: S, keeps_messages: true })
+    expect(vi.mocked(DeliveryQueue.enqueue).mock.calls.map((c) => typeof (c[0] as any).object)).toEqual(['object'])
+  })
+
+  it('a copy keeps a thread whose messages could not be moved to the channel, with its messages', async () => {
+    seed()
+    failing.add('messages:update')
+    const r = await handleThreadActivity(chatThread('Delete', GROUP_R, { id: url }))
+    expect(r).toMatchObject({ success: false, temporary: true })
+    expect(thread(THREAD)).toBeTruthy()
+    expect(tables.messages.find((m) => m.id === 'r1')).toMatchObject({ thread_id: THREAD })
   })
 })

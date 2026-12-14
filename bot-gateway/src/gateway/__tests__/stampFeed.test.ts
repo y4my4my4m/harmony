@@ -1,13 +1,14 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
-const mocks = vi.hoisted(() => ({ rpc: vi.fn() }))
+const mocks = vi.hoisted(() => ({ rpc: vi.fn(), from: vi.fn() }))
 
 vi.mock('../../config/supabase.js', () => ({
-  supabase: { rpc: mocks.rpc },
+  supabase: { rpc: mocks.rpc, from: mocks.from },
   config: {},
 }))
 
 import { StampFeed, microsTimestamp, timestampMicros, type FeedFailure } from '../stampFeed.js'
+import { FakeDb } from '../../__tests__/fakeSupabase.js'
 
 interface Item extends Record<string, unknown> { id: string; at: string }
 
@@ -27,6 +28,8 @@ let nextXid: number
 let running: number[]
 let snapshots: number
 let failSnapshots: boolean
+// bot_gateway_feeds (20261214100003).
+let db: FakeDb
 
 // feed_snapshot (20261214100003) over nextXid and running: the call takes an id and commits.
 function feedSnapshot() {
@@ -67,6 +70,9 @@ beforeEach(() => {
   running = []
   snapshots = 0
   failSnapshots = false
+  db = new FakeDb({ bot_gateway_feeds: [] })
+  mocks.from.mockReset()
+  mocks.from.mockImplementation((table: string) => db.from(table))
   mocks.rpc.mockReset()
   mocks.rpc.mockImplementation(async (fn: string, args: any) => {
     if (fn === 'feed_snapshot') return feedSnapshot()
@@ -320,5 +326,156 @@ describe('StampFeed', () => {
     expect(await poll(f)).toEqual([id(3), id(4)])
     expect(reads[2]).toMatchObject({ p_after_at: stamp(SECOND), p_after_id: id(2) })
     expect(logged()).toEqual(['ITEM_UPDATE feed: connection reset'])
+  })
+})
+
+describe('StampFeed saved position', () => {
+  // RESUME_GRACE_MS
+  const GRACE = 30_000
+  // Date.now() in ms.
+  let wall: number
+
+  beforeEach(() => {
+    wall = 1_000_000
+    vi.spyOn(Date, 'now').mockImplementation(() => wall)
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+  })
+
+  const saved = (gateway = 'default') =>
+    db.rows('bot_gateway_feeds').find((row) => row.gateway === gateway && row.feed === 'item_changes')
+  const gatewayFeed = (gateway?: string, options: { attempts?: number } = {}) =>
+    new StampFeed<Item>({ name: 'ITEM_UPDATE', rpc: 'item_changes', column: 'at', key: 'id', page: 2, gateway, ...options })
+
+  it('starts at the database clock on its first start, and saves where it stopped', async () => {
+    items.push({ id: id(1), at: stamp(-SECOND) }, { id: id(2), at: stamp(SECOND) })
+    clock = 2 * SECOND
+    const f = gatewayFeed()
+    await f.resume(stamp(0))
+    expect(await poll(f)).toEqual([id(2)])
+    expect(saved()).toMatchObject({ gateway: 'default', feed: 'item_changes', position: microsTimestamp(T0 + 2 * SECOND) })
+    expect(saved()!.state).toEqual({ floor: T0, seen: [[id(2), T0 + SECOND]], held: [] })
+  })
+
+  it('resumes where its gateway stopped once the grace is over: what changed meanwhile, once', async () => {
+    items.push({ id: id(1), at: stamp(SECOND) })
+    clock = 2 * SECOND
+    const before = gatewayFeed()
+    await before.resume(stamp(0))
+    expect(await poll(before)).toEqual([id(1)])
+    items.push({ id: id(2), at: stamp(3 * SECOND) })
+    clock = 4 * SECOND
+    expect(await poll(before)).toEqual([id(2)])
+    await before.close()
+
+    // While it is down: a new row, and a row handed over before whose stamp moves.
+    items.push({ id: id(3), at: stamp(5 * SECOND) })
+    items[0].at = stamp(6 * SECOND)
+    clock = 10 * SECOND
+    const after = gatewayFeed()
+    await after.resume(stamp(10 * SECOND))
+    const idle = reads.length
+    expect(await poll(after)).toEqual([])
+    expect(reads.length).toBe(idle)
+    wall += GRACE
+    expect(await poll(after)).toEqual([id(3), id(1)])
+    expect(await poll(after)).toEqual([])
+  })
+
+  it('starts afresh under another gateway name', async () => {
+    items.push({ id: id(1), at: stamp(SECOND) })
+    clock = 2 * SECOND
+    const a = gatewayFeed('a')
+    await a.resume(stamp(0))
+    expect(await poll(a)).toEqual([id(1)])
+    await a.close()
+    const b = gatewayFeed('b')
+    await b.resume(stamp(2 * SECOND))
+    expect(await poll(b)).toEqual([])
+    items.push({ id: id(2), at: stamp(3 * SECOND) })
+    clock = 4 * SECOND
+    expect(await poll(b)).toEqual([id(2)])
+    expect(saved('a')!.position).toBe(microsTimestamp(T0 + 2 * SECOND))
+  })
+
+  it('saves the rows it holds, and counts their attempts on after a restart', async () => {
+    items.push({ id: id(1), at: stamp(SECOND) })
+    clock = 2 * SECOND
+    const before = gatewayFeed(undefined, { attempts: 3 })
+    await before.resume(stamp(0))
+    expect(await poll(before, [id(1)])).toEqual([id(1)])
+    expect(await poll(before, [id(1)])).toEqual([id(1)])
+    await before.close()
+    expect(saved()!.state.held).toEqual([[id(1), T0 + SECOND, 2]])
+
+    const after = gatewayFeed(undefined, { attempts: 3 })
+    await after.resume(stamp(3 * SECOND))
+    wall += GRACE
+    expect(await poll(after, [id(1)])).toEqual([id(1)])
+    expect(await poll(after)).toEqual([])
+    expect(logged()).toContain(`ITEM_UPDATE ${id(1)} dropped after 3 attempts: lookup failed`)
+  })
+
+  it('reads an unreadable saved position again on the next poll, and resumes from it', async () => {
+    db.rows('bot_gateway_feeds').push({
+      gateway: 'default', feed: 'item_changes', position: microsTimestamp(T0), state: { floor: T0, seen: [], held: [] },
+    })
+    db.failures.bot_gateway_feeds = { message: 'connection reset' }
+    items.push({ id: id(1), at: stamp(SECOND) })
+    clock = 2 * SECOND
+    const f = gatewayFeed()
+    await f.resume(stamp(2 * SECOND))
+    expect(f.started()).toBe(false)
+    expect(await poll(f)).toEqual([])
+    delete db.failures.bot_gateway_feeds
+    expect(await poll(f)).toEqual([])
+    wall += GRACE
+    expect(await poll(f)).toEqual([id(1)])
+    expect(logged()).toEqual([
+      'ITEM_UPDATE feed: saved position unreadable: connection reset',
+      'ITEM_UPDATE feed: saved position unreadable: connection reset',
+    ])
+  })
+
+  it('logs a failed save once and saves again on the next poll', async () => {
+    const f = gatewayFeed()
+    await f.resume(stamp(0))
+    db.failures.bot_gateway_feeds = { message: 'connection reset' }
+    items.push({ id: id(1), at: stamp(SECOND) })
+    clock = 2 * SECOND
+    expect(await poll(f)).toEqual([id(1)])
+    items.push({ id: id(2), at: stamp(3 * SECOND) })
+    clock = 4 * SECOND
+    expect(await poll(f)).toEqual([id(2)])
+    expect(logged()).toEqual(['ITEM_UPDATE feed: position not saved; saved again on the next poll: connection reset'])
+    delete db.failures.bot_gateway_feeds
+    wall += 1000
+    expect(await poll(f)).toEqual([])
+    expect(saved()!.state.seen).toEqual([[id(1), T0 + SECOND], [id(2), T0 + 3 * SECOND]])
+  })
+
+  it('saves an idle cursor at most once a minute, and at close', async () => {
+    const writes = () => db.writesTo('bot_gateway_feeds').length
+    const f = gatewayFeed()
+    await f.resume(stamp(0))
+    clock = SECOND
+    await poll(f)
+    expect(writes()).toBe(1)
+    clock = 3 * SECOND
+    wall += 2_000
+    await poll(f)
+    expect(writes()).toBe(1)
+    clock = 63 * SECOND
+    wall += 60_000
+    await poll(f)
+    expect([writes(), saved()!.position]).toEqual([2, microsTimestamp(T0 + 63 * SECOND)])
+    clock = 65 * SECOND
+    wall += 2_000
+    await poll(f)
+    expect(writes()).toBe(2)
+    await f.close()
+    expect([writes(), saved()!.position]).toEqual([3, microsTimestamp(T0 + 65 * SECOND)])
+    items.push({ id: id(1), at: stamp(66 * SECOND) })
+    clock = 67 * SECOND
+    expect(await poll(f)).toEqual([])
   })
 })

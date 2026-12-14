@@ -3,8 +3,9 @@
 // utils/inboundContent.ts).
 //
 //   - fx_bob posts in the peer's server, held here as a copy, a link to a public Drive file: the
-//     Note the peer's Group receives carries the file while fx_bob holds Attach Files there, and
-//     the link alone once the copy denies it, as the host would refuse the file;
+//     Note the peer's Group receives carries the link alone while the Group does not say it takes
+//     a Drive link's file as a link (harmony:driveLinks), as a host before 1.9.10 would refuse it
+//     from an author without Attach Files there, and the file once the copy read that it does;
 //   - fx_alice links one file shared with #general under four spellings: the Note the peer
 //     receives carries it once, its driveUrl the https link on this instance;
 //   - fx_alice links a file shared with the public server as its whole message: an unsigned
@@ -21,10 +22,6 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { deliver } from './groupActor.ts'
 
 const AS = 'https://www.w3.org/ns/activitystreams'
-// ATTACH_FILES is bit 17 of permission_bit_names(); VIEW_CHANNEL 1, SEND_MESSAGES 12.
-const ATTACH_FILES = 2 ** 17
-const VIEW_AND_SEND = 2 + 4096
-
 interface Captured {
   method: string
   url: string
@@ -34,7 +31,10 @@ interface Captured {
 
 export interface DriveLinkAuthorsContext {
   db: SupabaseClient
-  peer: { base: string; actorUrl: string; groupUrl: string; key: { privateKey: string }; captured: Captured[] }
+  peer: {
+    base: string; actorUrl: string; groupUrl: string; key: { privateKey: string }; captured: Captured[]
+    extraGroupFields: Record<string, unknown>
+  }
   localUrl: string
   instanceDomain: string
   backendRoot: string
@@ -61,10 +61,12 @@ async function poll<T>(find: () => Promise<T | null | undefined>, ms = 5000): Pr
 const same = (actual: unknown, expected: unknown) => JSON.stringify(actual) === JSON.stringify(expected)
 
 export async function caseDriveLinkAuthors(ctx: DriveLinkAuthorsContext): Promise<void> {
-  console.log('\nDrive link authors -> a file leaves for authors who may attach it, once, with its link')
+  console.log('\nDrive link authors -> a file leaves to a host that takes it, once, with its link')
   const { db, peer, instanceDomain, ids, assert, eq } = ctx
   const backend = (p: string) => import(pathToFileURL(path.join(ctx.backendRoot, 'src', p)).href)
   const { handleChannelMessageFederation } = await backend('listeners/ChannelMessageHandler.ts')
+  const { ServerDiscoveryService } = await backend('services/ServerDiscoveryService.ts')
+  const groupFieldsWere = peer.extraGroupFields
 
   const owner = crypto.randomUUID()
   const files = {
@@ -72,7 +74,7 @@ export async function caseDriveLinkAuthors(ctx: DriveLinkAuthorsContext): Promis
     shared: { token: `rtspell${crypto.randomBytes(9).toString('hex')}`, name: 'rt-spellings.png' },
     server: { token: `rtserver${crypto.randomBytes(9).toString('hex')}`, name: 'rt-server.png' },
   }
-  const made: { files: string[]; messages: string[]; overrides: string[] } = { files: [], messages: [], overrides: [] }
+  const made: { files: string[]; messages: string[] } = { files: [], messages: [] }
   const pathOf = (name: string) => `u/${owner}/${name}`
   const link = (token: string) => `https://${instanceDomain}/d/${token}`
   const fileParts = (object: any) => ((object?.['harmony:rawContent'] ?? []) as any[]).filter((p) => p?.type === 'file')
@@ -98,14 +100,11 @@ export async function caseDriveLinkAuthors(ctx: DriveLinkAuthorsContext): Promis
     ])
     assert(!shares.error, 'one public, one shared with #general, one with the public server', shares.error?.message)
 
-    // fx_bob in the copy: with Attach Files, then without.
-    const override = async (allow: number, deny: number) => {
-      await db.from('channel_permission_overrides').delete().eq('channel_id', ids.remoteChannel).eq('user_id', ids.bob)
-      const { data, error } = await db.from('channel_permission_overrides').insert({
-        channel_id: ids.remoteChannel, target_type: 'user', user_id: ids.bob, allow_permissions: allow, deny_permissions: deny,
-      }).select('id').single()
-      assert(!error, 'set fx_bob\'s permissions in the copy\'s channel', error?.message)
-      if (data) made.overrides.push(data.id)
+    // fx_bob in the copy, before and after the copy reads harmony:driveLinks on the peer's Group.
+    const syncGroup = async (fields: Record<string, unknown>) => {
+      peer.extraGroupFields = { ...groupFieldsWere, ...fields }
+      await ServerDiscoveryService.syncRemoteServer(ids.remoteRef, { asUserId: ids.bob })
+      return (await db.from('servers').select('federation_metadata').eq('id', ids.remoteRef).maybeSingle()).data?.federation_metadata?.drive_links
     }
     const bobSends = async (content: unknown[]) => {
       const { data, error } = await db.from('messages').insert({
@@ -123,13 +122,14 @@ export async function caseDriveLinkAuthors(ctx: DriveLinkAuthorsContext): Promis
       assert(sent, 'and it reaches the peer\'s Group')
       return sent?.object ?? null
     }
-    await override(VIEW_AND_SEND + ATTACH_FILES, 0)
-    const allowed = await bobSends([{ type: 'url', url: link(files.open.token) }])
-    eq(fileParts(allowed).length, 1, 'while fx_bob may attach files there, the link leaves as its file')
-    await override(VIEW_AND_SEND, ATTACH_FILES)
-    const denied = await bobSends([{ type: 'url', url: link(files.open.token) }])
-    eq(fileParts(denied).length, 0, 'denied Attach Files, nothing is attached')
-    eq(same(urlParts(denied).map((p) => p.url), [link(files.open.token)]), true, 'and the link leaves as a link')
+    eq(await syncGroup({}), false, 'the copy reads a Group that does not say it takes Drive links\' files')
+    const plain = await bobSends([{ type: 'url', url: link(files.open.token) }])
+    eq(fileParts(plain).length, 0, 'fx_bob\'s link to a public file carries nothing to that host')
+    eq(same(urlParts(plain).map((p) => p.url), [link(files.open.token)]), true, 'and leaves as a link')
+    eq(await syncGroup({ 'harmony:driveLinks': true }), true, 'the copy reads harmony:driveLinks on the Group')
+    const carried = await bobSends([{ type: 'url', url: link(files.open.token) }])
+    eq(fileParts(carried).length, 1, 'then the link leaves as its file')
+    eq(fileParts(carried)[0]?.driveUrl, link(files.open.token), 'naming its link')
 
     // One file under four spellings.
     const spellings = [
@@ -198,7 +198,8 @@ export async function caseDriveLinkAuthors(ctx: DriveLinkAuthorsContext): Promis
     eq(same(kept, [['own.png', `https://${peerHost}/d/${token}`], ['foreign.png', null], ['plain.png', null]]), true,
       'only the https link on the sender\'s own host stays')
   } finally {
-    if (made.overrides.length) await db.from('channel_permission_overrides').delete().in('id', made.overrides)
+    peer.extraGroupFields = groupFieldsWere
+    await ServerDiscoveryService.syncRemoteServer(ids.remoteRef, { asUserId: ids.bob }).catch(() => undefined)
     if (made.messages.length) await db.from('messages').delete().in('id', made.messages)
     if (made.files.length) await db.from('drive_files').delete().in('id', made.files)
   }

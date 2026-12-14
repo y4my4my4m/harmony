@@ -10,6 +10,13 @@
 --   reopen, rename, lock, pin or tag change), so a reopened thread gets a full window whoever
 --   reopened it. A forum's pinned post is never closed (pinned holds only in a forum). A thread
 --   without a message is not closed, as before.
+--   One sweep for the instance at most every 60 seconds: a call within 60 seconds of the last
+--   sweep (thread_idle_sweep.ran_at), or during one (advisory lock), returns at once. pg_cron
+--   runs it every minute where installed (job thread-idle-sweep). A client before 1.9.10 calls it
+--   on opening a server and logs a refusal only; authenticated keeps EXECUTE, so an instance
+--   without pg_cron still sweeps, anon has none. The sweep reads idx_threads_idle, the open
+--   threads, not every thread: one more index entry per reply to an open thread, whose row a
+--   reply already rewrites outside HOT (last_message_at).
 --
 -- track_thread_idle_close()  (b_threads_idle_close_insert, b_threads_idle_close_update)
 --   Keeps auto_archived on every other write of the archive state:
@@ -103,6 +110,25 @@ CREATE TRIGGER b_threads_idle_close_update
           OR OLD.auto_archived IS DISTINCT FROM NEW.auto_archived)
     EXECUTE FUNCTION public.track_thread_idle_close();
 
+CREATE TABLE IF NOT EXISTS public.thread_idle_sweep (
+    id boolean PRIMARY KEY DEFAULT true CHECK (id),
+    ran_at timestamptz NOT NULL
+);
+
+COMMENT ON TABLE public.thread_idle_sweep IS
+    'When auto_archive_threads last swept the instance. One row.';
+
+ALTER TABLE public.thread_idle_sweep ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS thread_idle_sweep_service_role ON public.thread_idle_sweep;
+CREATE POLICY thread_idle_sweep_service_role ON public.thread_idle_sweep
+    AS PERMISSIVE FOR ALL TO service_role USING (true) WITH CHECK (true);
+REVOKE ALL ON TABLE public.thread_idle_sweep FROM PUBLIC, anon, authenticated;
+GRANT ALL ON TABLE public.thread_idle_sweep TO service_role;
+
+CREATE INDEX IF NOT EXISTS idx_threads_idle
+    ON public.threads (last_message_at)
+    WHERE NOT archived AND NOT locked AND NOT pinned AND last_message_at IS NOT NULL;
+
 CREATE OR REPLACE FUNCTION public.auto_archive_threads()
 RETURNS void
 LANGUAGE plpgsql
@@ -110,6 +136,14 @@ SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $$
 BEGIN
+    IF NOT pg_try_advisory_xact_lock(hashtextextended('auto_archive_threads', 0))
+       OR EXISTS (SELECT 1 FROM public.thread_idle_sweep s
+                   WHERE s.ran_at > clock_timestamp() - interval '60 seconds') THEN
+        RETURN;
+    END IF;
+    INSERT INTO public.thread_idle_sweep (id, ran_at) VALUES (true, clock_timestamp())
+    ON CONFLICT (id) DO UPDATE SET ran_at = EXCLUDED.ran_at;
+
     UPDATE public.threads t
        SET archived = true, archived_at = now(), auto_archived = true
      WHERE NOT t.archived
@@ -120,6 +154,21 @@ BEGIN
            < now() - make_interval(mins => COALESCE(t.auto_archive_duration, 1440));
 END;
 $$;
+
+REVOKE ALL ON FUNCTION public.auto_archive_threads() FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.auto_archive_threads() TO authenticated, service_role;
+
+DO $do$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'pg_cron') THEN
+        BEGIN PERFORM cron.unschedule('thread-idle-sweep'); EXCEPTION WHEN OTHERS THEN NULL; END;
+        PERFORM cron.schedule('thread-idle-sweep', '* * * * *', 'SELECT public.auto_archive_threads()');
+        RAISE NOTICE 'thread-idle-sweep scheduled';
+    ELSE
+        RAISE NOTICE 'pg_cron not available: auto_archive_threads runs when clients call it';
+    END IF;
+END
+$do$;
 
 -- ---------------------------------------------------------------------------
 -- A forum's unread state

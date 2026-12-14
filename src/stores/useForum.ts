@@ -19,7 +19,10 @@ interface ForumEntry {
   loaded: boolean
 }
 
+// The newest read of each forum: its promise while it runs, and its sequence number.
 const inflight = new Map<string, Promise<boolean>>()
+const newest = new Map<string, number>()
+let reads = 0
 
 export const useForumStore = defineStore('forum', {
   state: () => ({
@@ -42,22 +45,29 @@ export const useForumStore = defineStore('forum', {
   },
 
   actions: {
-    /** False when the read failed: the entry is absent, or the one of an earlier read. */
+    /**
+     * False when the read failed: the entry is absent, or the one of an earlier read. Only the
+     * newest read of a forum writes its entry; an earlier one answers as a load started when it
+     * answers.
+     */
     async load(channelId: string, force = false): Promise<boolean> {
       if (!force && this.byChannel[channelId]?.loaded) return true
       const running = inflight.get(channelId)
       if (running && !force) return running
-      const run = (async () => {
+      const seq = ++reads
+      newest.set(channelId, seq)
+      const run = (async (): Promise<boolean> => {
+        let read: { settings: ForumSettings; tags: ForumTag[] } | null = null
         try {
-          const { settings, tags } = await forumService.getForum(channelId)
-          this.byChannel[channelId] = { settings, tags, loaded: true }
-          return true
+          read = await forumService.getForum(channelId)
         } catch (error) {
           debug.error('Failed to load forum:', error)
-          return false
-        } finally {
-          inflight.delete(channelId)
         }
+        if (newest.get(channelId) !== seq) return this.load(channelId)
+        inflight.delete(channelId)
+        if (!read) return false
+        this.byChannel[channelId] = { ...read, loaded: true }
+        return true
       })()
       inflight.set(channelId, run)
       return run

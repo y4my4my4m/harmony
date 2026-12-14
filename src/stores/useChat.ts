@@ -24,9 +24,13 @@ import { releaseFloatingVideo } from '@/composables/useFloatingVideo';
 import { clearHistoryCutoffs } from '@/services/channelHistoryCutoff';
 import { useProfileStore } from '@/stores/useProfile';
 import { NEWER_PAGE, acceptsLiveRow, appendNewer, cursorOf, isPendingRow, mergeTail, newestPersisted } from '@/utils/messageWindow';
+import { forgetAnswered, gapCursor, leavesHole, noteAnswered, noteDelivered, pollIdsOf, rereadHeldRows } from '@/stores/shared/gapFill';
 
 // Newest-page loads started by prefetchChannelMessages, by channel id.
 const pendingPrefetch = new Map<string, Promise<void>>();
+
+// Bumped by clearAllCaches (sign-out): a prefetch started under an older value stores nothing.
+let cacheEpoch = 0;
 
 // Bumped by every load that replaces the list (jump, newest page); a load
 // started under an older value is discarded.
@@ -494,6 +498,7 @@ export const useChatStore = defineStore('chat', {
       const inFlight = pendingPrefetch.get(channelId);
       if (inFlight) return inFlight;
 
+      const epoch = cacheEpoch;
       const work = (async () => {
         try {
           const { messages, hasMore } = await services.messages.loadChannelMessages(channelId, {
@@ -501,7 +506,7 @@ export const useChatStore = defineStore('chat', {
             isRemote: this._knownIsRemote(channelId),
           });
           // Empty pages stay with the cold path, which also binds the channel.
-          if (!messages || messages.length === 0) return;
+          if (epoch !== cacheEpoch || !messages || messages.length === 0) return;
           // Opened and loaded meanwhile: that entry is at least as new.
           const current = this.messageCache.get(channelId);
           if (current && Date.now() - current.lastFetchedAt.getTime() < this.cacheValidityDuration) return;
@@ -523,7 +528,7 @@ export const useChatStore = defineStore('chat', {
         } catch (error) {
           debug.warn('Channel prefetch failed (non-fatal):', error);
         } finally {
-          pendingPrefetch.delete(channelId);
+          if (epoch === cacheEpoch) pendingPrefetch.delete(channelId);
         }
       })();
       pendingPrefetch.set(channelId, work);
@@ -542,11 +547,13 @@ export const useChatStore = defineStore('chat', {
       if (older && (!held || !oldest || held.allMessagesLoaded)) return;
       const before = older && oldest ? cursorOf(oldest) : undefined;
 
+      const epoch = cacheEpoch;
       const { messages, hasMore } = await services.messages.loadChannelMessages(channelId, {
         limit: CACHED_PAGE_LIMIT,
         before,
         isRemote: this._knownIsRemote(channelId),
       });
+      if (epoch !== cacheEpoch) return;
       try { ensureMessageEmbeds(messages); } catch (e) { debug.warn('Failed to prepare embeds for a cached page:', e); }
       const userIds = [...new Set(messages.map((m: Message) => m.user_id).filter(Boolean))] as string[];
       if (userIds.length > 0) void useServerUsersStore().fetchMultipleUserProfiles(userIds).catch(() => {});
@@ -582,17 +589,15 @@ export const useChatStore = defineStore('chat', {
     /**
      * Catch up on messages that arrived for `channelId` while it wasn't the
      * active realtime subscription. Fetches only messages newer than the
-     * currently-loaded newest one (`after` cursor) and merges them in; the
-     * common result is zero rows. A channel switch mid-flight makes it a no-op.
+     * newest delivered one (gapCursor) and merges them in; the common result
+     * is zero rows. A channel switch mid-flight makes it a no-op.
      */
     async revalidateRecentMessages(channelId: string) {
       try {
         if (this.hasNewerMessages) return;
-        const newest = this.messages.length ? this.messages[this.messages.length - 1] : null;
-        if (!newest) return; // Empty channel; realtime populates it.
-        const ts: unknown = newest.created_at;
-        const afterTs = ts instanceof Date ? ts.toISOString() : (typeof ts === 'string' ? ts : undefined);
-        if (!afterTs) return;
+        const newest = gapCursor(this.messages);
+        const afterTs = cursorOf(newest);
+        if (!newest || !afterTs) return; // Empty channel; realtime populates it.
 
         const { messages } = await services.messages.loadChannelMessages(channelId, {
           limit: CATCH_UP_LIMIT,
@@ -600,11 +605,12 @@ export const useChatStore = defineStore('chat', {
           isRemote: this._knownIsRemote(channelId),
         });
         if (!messages || messages.length === 0) return;
+        noteDelivered(messages);
         // Discard if the active channel changed or a jump detached the list during the fetch.
         if (this.currentChannelId !== channelId || this.hasNewerMessages) return;
         // The page holds the newest rows after the cursor; a full one can leave
         // older missed rows between them and the list.
-        if (messages.length >= CATCH_UP_LIMIT) {
+        if (leavesHole(messages, newest, CATCH_UP_LIMIT)) {
           await this.reloadNewestPage(channelId);
           return;
         }
@@ -787,6 +793,9 @@ export const useChatStore = defineStore('chat', {
       this.messageCache.clear();
       this.replyMessageCache.clear();
       this.fetchingReplyMessages.clear();
+      pendingPrefetch.clear();
+      cacheEpoch++;
+      forgetAnswered();
       clearHistoryCutoffs();
       debug.log('Cleared all message caches');
     },
@@ -1043,6 +1052,7 @@ export const useChatStore = defineStore('chat', {
       };
 
       try { ensureMessageEmbeds(realMessage); } catch { /* embeds are best-effort */ }
+      noteAnswered(realMessage.id);
 
       if (tempIndex === -1 && cacheIndex === -1) {
         this.addMessageToCache(realMessage as any);
@@ -1170,6 +1180,7 @@ export const useChatStore = defineStore('chat', {
         // Broadcast carries no server-side filter; postgres_changes had
         // `channel_id=eq.${channelId}`. Routing is the trigger's topic choice.
         if (payloadNew.channel_id !== channelId) return;
+        noteDelivered([payloadNew]);
         
         // Thread messages render only in thread view.
         if (payloadNew.thread_id) {
@@ -1349,6 +1360,55 @@ export const useChatStore = defineStore('chat', {
         onDelete: handleMessageDelete,
       });
 
+      // Rows committed while the topic was not joined reach no transport: on the first join, those
+      // after the first page; on a rejoin, those of the drop. The read starts after the newest
+      // delivered row, so it runs while the list is this channel's; rows land through
+      // addMessageToCache, which places them by channel. A rejoin also re-reads the held rows,
+      // their reactions and their polls: edits, deletes, pins, reactions and votes of the drop
+      // are not replayed either.
+      let joined = false;
+      const fillGap = async () => {
+        const rejoin = joined;
+        joined = true;
+        debug.log('Channel joined, gap-filling missed messages for:', channelId, { rejoin });
+        try {
+          if (store.currentChannelId !== channelId) return;
+          // A detached list holds history; pages toward the present fill it.
+          if (!store.hasNewerMessages) {
+            const cursor = gapCursor(store.messages);
+            const after = cursorOf(cursor);
+            if (!cursor || !after) {
+              await store.reloadNewestPage(channelId);
+            } else {
+              const { messages: recent } = await services.messages.loadChannelMessages(channelId, {
+                after,
+                limit: CATCH_UP_LIMIT,
+                isRemote: store._knownIsRemote(channelId),
+              });
+              noteDelivered(recent);
+              if (leavesHole(recent, cursor, CATCH_UP_LIMIT)) {
+                await store.reloadNewestPage(channelId);
+              } else {
+                for (const msg of recent) store.addMessageToCache(msg);
+                if (recent.length > 0) debug.log(`Gap-fill: read ${recent.length} missed messages`);
+              }
+            }
+          }
+          if (!rejoin || store.currentChannelId !== channelId) return;
+          const held = store.messages.filter((m: Message) => !isPendingRow(m));
+          if (held.length) void useReactionsStore().fetchMultipleMessageReactions(held.map((m: Message) => m.id), true).catch(() => {});
+          const polls = useMessagePollsStore();
+          for (const pollId of pollIdsOf(held)) polls.request(pollId, true);
+          // A remote channel's rows read from its host may have no local copy to re-read.
+          if (store._knownIsRemote(channelId) !== false) return;
+          const { changed, gone } = await rereadHeldRows(held);
+          for (const row of changed) await handleMessageUpdate({ new: row });
+          for (const id of gone) handleMessageDelete({ old: { id, channel_id: channelId } });
+        } catch (err) {
+          debug.error('Gap-fill failed:', err);
+        }
+      };
+
       this.currentSubscription = realtimeConnectionManager.subscribeBroadcast({
         channelName,
         // Private so reaction broadcasts (realtime.send) land on this same channel.
@@ -1363,40 +1423,9 @@ export const useChatStore = defineStore('chat', {
           debug.log(`${name} status: ${status}`);
           store.connectionStatus = status;
         },
-        
-        // Gap-fill: covers messages sent during the disconnect window. The read starts after the
-        // newest row on screen, so it runs while the list is this channel's. A channel switch
-        // during the read replaces the list: rows land through addMessageToCache, which puts
-        // them in this channel's cache and on screen only while the list is still this channel's.
-        onReconnected: async () => {
-          debug.log('Channel reconnected, gap-filling missed messages for:', channelId);
-          try {
-            if (store.currentChannelId !== channelId) return;
-            // A detached list holds history; pages toward the present fill it.
-            if (store.messages.length > 0 && !store.hasNewerMessages) {
-              const newestMsg = store.messages[store.messages.length - 1];
-              const { messages: recent } = await services.messages.loadChannelMessages(channelId, {
-                after: newestMsg.created_at instanceof Date
-                  ? newestMsg.created_at.toISOString()
-                  : String(newestMsg.created_at),
-                limit: CATCH_UP_LIMIT
-              });
-              // A full page can leave older missed rows between it and the list.
-              if (recent.length >= CATCH_UP_LIMIT) {
-                await store.reloadNewestPage(channelId);
-                return;
-              }
-              for (const msg of recent) store.addMessageToCache(msg);
-              if (recent.length > 0) debug.log(`Gap-fill: read ${recent.length} missed messages`);
-            }
-            if (store.currentChannelId !== channelId) return;
-            // Reaction events sent during the gap are not replayed: held rows reload theirs.
-            const held = store.messages.map((m: any) => m.id as string).filter(id => !id.startsWith('temp-'));
-            if (held.length) void useReactionsStore().fetchMultipleMessageReactions(held, true).catch(() => {});
-          } catch (err) {
-            debug.error('Gap-fill failed:', err);
-          }
-        }
+
+        gapFillOnJoin: true,
+        onReconnected: fillGap,
       });
 
       this.realtimeChannelId = channelId;

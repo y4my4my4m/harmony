@@ -5,23 +5,34 @@ import { driveAvailable, getDriveUsage, type DriveUsage } from '@/services/drive
 const usage = ref<DriveUsage | null>(null)
 let inflight: Promise<void> | null = null
 let fetchedAt = 0
+// Advances at reset (sign-out). A read begun under an earlier value writes nothing.
+let generation = 0
 
 /** Usage older than this is fetched again on refresh(), ms. */
 const STALE_MS = 30_000
 
 async function load(): Promise<void> {
+  const began = generation
   if (!(await driveAvailable())) return
-  usage.value = await getDriveUsage()
+  const next = await getDriveUsage()
+  if (began !== generation) return
+  usage.value = next
   fetchedAt = Date.now()
 }
 
 export function refreshDriveUsage(force = false): Promise<void> {
   if (!force && Date.now() - fetchedAt < STALE_MS) return Promise.resolve()
-  inflight ??= load().catch(() => {}).finally(() => { inflight = null })
+  if (!inflight) {
+    const run: Promise<void> = load().catch(() => {}).finally(() => { if (inflight === run) inflight = null })
+    inflight = run
+  }
   return inflight
 }
 
+/** Sign-out: the account's usage leaves; a read under way writes nothing. */
 export function resetDriveUsage(): void {
+  generation++
+  inflight = null
   usage.value = null
   fetchedAt = 0
 }
