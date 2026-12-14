@@ -67,7 +67,11 @@ if [[ "$https_pub" == *:* ]]; then
 	case "$LOCAL_ADDR" in 0.0.0.0|"") LOCAL_ADDR=127.0.0.1 ;; "[::]") LOCAL_ADDR="[::1]" ;; esac
 fi
 
-printf '%sHarmony doctor%s  %s  (images %s, TLS %s)\n' "$c_bold" "$c_reset" "https://$DOMAIN" "${VERSION:-?}" "$( $INTERNAL_TLS && echo "internal CA" || echo "Let's Encrypt")"
+# How people reach the server: public, tunnel or lan (lib.sh setup_installed).
+SETUP="$(setup_installed "$DOMAIN" "$($OFFLINE || echo doh)")"
+reached="$(case "$SETUP" in public) echo "public IP, " ;; tunnel) echo "Cloudflare Tunnel, " ;; lan) echo "LAN, " ;; esac)"
+
+printf '%sHarmony doctor%s  %s  (images %s, %sTLS %s)\n' "$c_bold" "$c_reset" "https://$DOMAIN" "${VERSION:-?}" "$reached" "$( $INTERNAL_TLS && echo "internal CA" || echo "Let's Encrypt")"
 
 PUBLIC4=""; PUBLIC6=""
 if ! $OFFLINE && command -v curl >/dev/null; then
@@ -632,10 +636,18 @@ check_dns() {
 	if [[ -z "$PUBLIC4" ]]; then
 		$OFFLINE || report WARN "public IP" "could not determine this server's public address" "HARMONY_PUBLIC_IP=x.x.x.x harmony doctor"
 	fi
-	local doh=doh create
+	local doh=doh create route
 	$OFFLINE && doh=""
 	create="create: A NAME -> ${PUBLIC4:-<this server address>}"
 	$INTERNAL_TLS && create="create: A NAME -> this server's address, or behind a Cloudflare Tunnel a Proxied CNAME to <tunnel id>.cfargotunnel.com"
+	# A tunnel install is public: its names fail like Let's Encrypt ones.
+	case "$SETUP" in
+		tunnel)
+			level=FAIL
+			route="add NAME to the Cloudflare Tunnel as a public hostname (https://$(cloudflared_host):$LOCAL_PORT, Origin Server Name NAME, No TLS Verify on), which creates its Proxied record"
+			create="$route" ;;
+		lan) create="resolve NAME to this server on the network: a local DNS server, the router's DNS, or /etc/hosts on each device" ;;
+	esac
 	# With the app public, a missing API or voice name fails whatever the TLS mode: browsers
 	# everywhere call it. A tunnel name set to DNS only is meant to be public.
 	local addr app_public=false app_proxied=false
@@ -650,8 +662,11 @@ check_dns() {
 		[[ -n "$name" ]] || continue
 		dns_addrs "$name" "$doh"
 		a4="$DNS4"; a6="$DNS6"
-		local public=false hosts=""
-		for addr in $a4 $a6; do is_private_addr "$addr" || public=true; done
+		local public=false hosts="" cfonly=true
+		for addr in $a4 $a6; do
+			is_private_addr "$addr" || public=true
+			is_cloudflare_addr "$addr" || cfonly=false
+		done
 		[[ -n "$DNS_LOCAL" ]] && hosts=" (public DNS; /etc/hosts here: $DNS_LOCAL)"
 		if tunnel_dns_only "$name" "$doh"; then
 			# The tunnel serves only proxied names.
@@ -664,16 +679,28 @@ check_dns() {
 		elif [[ -z "$a4$a6" && -n "$DNS_LOCAL" ]]; then
 			report WARN "$name" "this server's /etc/hosts maps it to $DNS_LOCAL, which hides its public records" "run doctor without --offline, or from another machine: dig +short $name"
 		elif [[ -z "$a4$a6" && "$name" != "$DOMAIN" ]] && $app_public; then
-			local use="sign-in, data, uploads and live updates" fix="${create/NAME/$name}" var=HARMONY_DB_DOMAIN
+			local use="sign-in, data, uploads and live updates" fix="${create//NAME/$name}" var=HARMONY_DB_DOMAIN
 			[[ "$name" == "$LIVEKIT_DOMAIN" ]] && use="voice and video" && var=HARMONY_LIVEKIT_DOMAIN
 			if $app_proxied && [[ -n "$doh" ]] && edge_flat "$name"; then
 				fix="$var=$EDGE_FLAT harmony install, with $EDGE_FLAT routed like $DOMAIN: Cloudflare's free certificate covers $EDGE_ZONE and *.$EDGE_ZONE only; or $name routed like $DOMAIN with an Advanced certificate"
+			elif [[ "$SETUP" == tunnel ]]; then
+				fix="${route//NAME/$name}"
 			elif $app_proxied; then
 				fix="create $name, routed like $DOMAIN (the same tunnel, or a proxied record)"
 			fi
 			report FAIL "$name" "no DNS record; the app at https://$DOMAIN calls it for $use" "$fix"
 		elif [[ -z "$a4$a6" ]]; then
-			report "$level" "$name" "no DNS record" "${create/NAME/$name}"
+			report "$level" "$name" "no DNS record" "${create//NAME/$name}"
+		elif [[ "$SETUP" == tunnel ]] && ! $cfonly; then
+			local mine=""
+			for addr in $a4 $a6; do [[ "$addr" == "$PUBLIC4" || "$addr" == "$PUBLIC6" ]] && mine="$addr"; done
+			if [[ -n "$mine" ]]; then
+				report WARN "$name" "points at this server ($mine), not at the Cloudflare Tunnel this instance is set up for$hosts" "delete the A and AAAA records of $name, then ${route//NAME/$name}"
+			else
+				report WARN "$name" "points to ${a4:-$a6}, not Cloudflare: not through the Cloudflare Tunnel this instance is set up for$hosts" "delete the A and AAAA records of $name, then ${route//NAME/$name}"
+			fi
+		elif [[ "$SETUP" == tunnel ]]; then
+			report OK "$name" "${a4:-$a6}: Cloudflare, Proxied$hosts"
 		elif ! $public; then
 			report WARN "$name" "resolves only to private addresses (${a4:-$a6}): reachable on this network only, not by other instances or from outside" "point $name at a public address, or proxy it"
 		elif [[ -n "$PUBLIC4" && " $a4 " != *" $PUBLIC4 "* ]] && $INTERNAL_TLS; then
@@ -1130,7 +1157,9 @@ check_voice() {
 	if [[ -n "$pub" ]] && timeout 6 bash -c "exec 3<>/dev/tcp/$addr/${pub##*:}" 2>/dev/null; then
 		report OK "media tcp" "$addr:${pub##*:} accepts connections"
 	else
-		report WARN "media tcp" "${addr}:${pub##*:} (7881/tcp) not reachable from this server" "open 7881/tcp in the firewall (ufw allow 7881/tcp) and at the provider; test from another machine: nc -vz $addr 7881"
+		local fix="open 7881/tcp in the firewall (ufw allow 7881/tcp) and at the provider; test from another machine: nc -vz $addr 7881"
+		[[ "$SETUP" != tunnel ]] || fix="the Cloudflare Tunnel carries no call media: forward 7881/tcp and 7882/udp to this server at the router, or list a TURN relay under rtc.turn_servers in self-host/livekit.yaml"
+		report WARN "media tcp" "${addr}:${pub##*:} (7881/tcp) not reachable from this server" "$fix"
 	fi
 	local fw=""
 	if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q '^Status: active'; then

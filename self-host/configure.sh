@@ -25,7 +25,12 @@
 #   HARMONY_INSTANCE_NAME   name the app and other servers show; default the domain
 #                           (also for Harmony left from releases up to 1.9.7)
 #   HARMONY_ADMIN_EMAIL     Let's Encrypt contact and Web Push (VAPID) contact
-#   HARMONY_TLS             acme | internal
+#   HARMONY_SETUP           public | tunnel | lan: how people reach the server (its public IP
+#                           and Let's Encrypt, a Cloudflare Tunnel, this network only); sets
+#                           CADDY_TLS. Unanswered on an internal-CA install, SETUP stays
+#                           unwritten: lib.sh setup_installed reads the kind from DNS
+#   HARMONY_TLS             acme | internal; acme answers public, internal keeps a configured
+#                           tunnel or lan
 #   HARMONY_VOICE           y | n   (LiveKit voice/video)
 #   HARMONY_BOTS            y | n   (bot gateway; y on a new install)
 #   HARMONY_DISCORD         y | n   (Discord bridge hosting; implies bots)
@@ -287,6 +292,29 @@ case "${HARMONY_TLS:-}" in
 	acme) TLS_DEFAULT=y ;; internal) TLS_DEFAULT=n ;; "") ;;
 	*) die "HARMONY_TLS must be acme or internal" ;;
 esac
+# Setup kind, as lib.sh setup_offer reads it but without DNS: HARMONY_SETUP; else HARMONY_TLS,
+# acme as public and internal as a configured tunnel or lan; else SETUP. The question shows the
+# same menu as lib.sh setup_menu.
+setup_kind() {
+	case "$(printf '%s' "$1" | lower | tr -d '[:space:]')" in
+		1|public) echo public ;; 2|tunnel) echo tunnel ;; 3|lan) echo lan ;;
+	esac
+}
+setup_menu() {
+	printf '%s\n' "How will people reach this server?" \
+		"   1) Its own public IP: a VPS, or ports 80/443 forwarded at home (Let's Encrypt)" \
+		"   2) A Cloudflare Tunnel, no open ports (Caddy's own certificates)" \
+		"   3) This network only (LAN; devices trust Caddy's certificate)"
+}
+SETUP_DEFAULT="$(setup_kind "$(env_get "$ENV_FILE" SETUP)")"
+if [[ -n "${HARMONY_SETUP:-}" ]]; then
+	SETUP_DEFAULT="$(setup_kind "$HARMONY_SETUP")"
+	[[ -n "$SETUP_DEFAULT" ]] || die "HARMONY_SETUP must be public, tunnel or lan"
+elif [[ "${HARMONY_TLS:-}" == acme ]]; then
+	SETUP_DEFAULT=public
+elif [[ "${HARMONY_TLS:-}" == internal && "$SETUP_DEFAULT" == public ]]; then
+	SETUP_DEFAULT=""
+fi
 
 if $REFRESH; then
 	[[ -n "$OLD_DOMAIN" ]] || die "--refresh-supabase needs an existing configuration; run configure.sh first"
@@ -360,13 +388,26 @@ prompt ADMIN_EMAIL "Admin email" "${HARMONY_ADMIN_EMAIL:-$ADMIN_EMAIL_DEFAULT}"
 ADMIN_EMAIL="${ADMIN_EMAIL#mailto:}"
 [[ "$ADMIN_EMAIL" =~ ^[^@[:space:]]+@[^@[:space:]]+\.[^@[:space:]]+$ ]] || die "an admin email is required (HARMONY_ADMIN_EMAIL)"
 
+SETUP="$SETUP_DEFAULT"
+if [[ -n "$SETUP" ]]; then
+	[[ "$SETUP" == public ]] && TLS_DEFAULT=y || TLS_DEFAULT=n
+fi
 if $INTERACTIVE; then
 	echo
-	info "TLS: Caddy fetches public certificates (Let's Encrypt) for $DOMAIN and $DB_DOMAIN,"
-	info "or uses its own local CA for LAN/NAS setups without public DNS."
+	setup_menu
+	if [[ -z "$SETUP" && "$TLS_DEFAULT" == n ]]; then SETUP=lan; fi
+	while :; do
+		prompt SETUP_CHOICE "Choice" "$(case "$SETUP" in tunnel) echo 2 ;; lan) echo 3 ;; *) echo 1 ;; esac)"
+		SETUP_ANSWER="$(setup_kind "$SETUP_CHOICE")"
+		[[ -n "$SETUP_ANSWER" ]] && break
+		warn "1, 2 or 3"
+	done
+	SETUP="$SETUP_ANSWER"
+	[[ "$SETUP" == public ]] && TLS_DEFAULT=y || TLS_DEFAULT=n
 fi
-prompt TLS_CHOICE "Public HTTPS via Let's Encrypt? (y = public DNS + ports 80/443 reachable, n = local CA)" "$TLS_DEFAULT"
-if [[ "$(yes_no "$TLS_CHOICE")" == true ]]; then CADDY_TLS="$ADMIN_EMAIL"; else CADDY_TLS=internal; fi
+# Let's Encrypt is public; an internal CA without an answer keeps SETUP unknown.
+[[ -n "$SETUP" || "$TLS_DEFAULT" != y ]] || SETUP=public
+if [[ "$TLS_DEFAULT" == y ]]; then CADDY_TLS="$ADMIN_EMAIL"; else CADDY_TLS=internal; fi
 
 prompt VOICE_CHOICE "Enable voice/video (LiveKit; needs $LIVEKIT_DOMAIN in DNS, UDP 7882 and TCP 7881 open)?" "${HARMONY_VOICE:-$( [[ "$(yes_no "${VOICE_DEFAULT:-n}")" == true ]] && echo y || echo n)}"
 ENABLE_VOICE="$(yes_no "$VOICE_CHOICE")"
@@ -764,6 +805,7 @@ else
 fi
 env_set     "$ENV_FILE" ADMIN_EMAIL "$ADMIN_EMAIL"
 env_set     "$ENV_FILE" CADDY_TLS "$CADDY_TLS"
+if [[ -n "$SETUP" ]]; then env_set "$ENV_FILE" SETUP "$SETUP"; else env_del "$ENV_FILE" SETUP; fi
 env_set     "$ENV_FILE" ENABLE_VOICE "$ENABLE_VOICE"
 env_set     "$ENV_FILE" ENABLE_BOTS "$ENABLE_BOTS"
 env_set     "$ENV_FILE" ENABLE_DISCORD_BRIDGE "$ENABLE_DISCORD_BRIDGE"

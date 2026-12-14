@@ -25,6 +25,8 @@ const LOOP_TUNNEL = (host: string) => `a Cloudflare Tunnel: public hostname ${ho
 
 type Env = {
   internal?: boolean
+  /** SETUP: public, tunnel or lan; empty for an install whose kind is unknown */
+  setup?: string
   public4?: string
   /** name -> IPv4 */
   dns4?: Record<string, string>
@@ -60,6 +62,7 @@ resolve6() { awk -v n="$1" '$1 == n {print $2}' "$TMP/dns6"; }
 tunnel_dns_only() { [[ "$1" == "$TUNNEL_DNS_ONLY" ]]; }
 cloudflare_zone() { [[ -n "$CF_ZONE" && "$1" == *".$CF_ZONE" ]] && printf '%s' "$CF_ZONE"; return 0; }
 edge_cert_missing() { return 1; }
+cloudflared_host() { printf localhost; }
 env_get() { printf anon; }
 instance_names() { printf '%s\\n' "$DOMAIN" "$DB_DOMAIN"; $VOICE && printf '%s\\n' "$LIVEKIT_DOMAIN"; return 0; }
 fetch() {
@@ -72,7 +75,7 @@ fetch() {
   fi
 }
 DOMAIN="$T_DOMAIN"; DB_DOMAIN="$T_DB_DOMAIN"; LIVEKIT_DOMAIN="$T_LK_DOMAIN"
-INTERNAL_TLS=$T_INTERNAL; OFFLINE=false; VOICE=$T_VOICE
+INTERNAL_TLS=$T_INTERNAL; OFFLINE=false; VOICE=$T_VOICE; SETUP="$T_SETUP"
 PUBLIC4="$T_PUBLIC4"; PUBLIC6=""; LOCAL_ADDR=127.0.0.1; LOCAL_PORT=443; CA_ARGS=()
 ${body}
 echo calls:; cat "$TMP/calls" 2>/dev/null`], {
@@ -87,6 +90,7 @@ echo calls:; cat "$TMP/calls" 2>/dev/null`], {
       T_DB_DOMAIN: env.dbDomain ?? `db.${domain}`,
       T_LK_DOMAIN: `live.${domain}`,
       T_INTERNAL: String(env.internal ?? true),
+      T_SETUP: env.setup ?? '',
       T_VOICE: String(env.voice ?? false),
       T_PUBLIC4: env.public4 ?? PUBLIC4,
       PUB_CODE: env.pubCode ?? '000',
@@ -261,5 +265,63 @@ edge_flat "$1" && printf '%s %s' "$EDGE_ZONE" "$EDGE_FLAT" || printf 'no %s%s' "
   it('leaves a name the free certificate covers, or outside Cloudflare', () => {
     expect(flat('har.example.com')).toBe('no ')
     expect(flat('db.har.example.org')).toBe('no ')
+  })
+})
+
+describe('check_dns reads the setup kind', () => {
+  const app = 'har.example.com'
+  const route = (name: string) =>
+    `add ${name} to the Cloudflare Tunnel as a public hostname (https://localhost:443, Origin Server Name ${name}, No TLS Verify on), which creates its Proxied record`
+
+  it('passes a tunnel install whose names resolve to Cloudflare', () => {
+    const { lines } = run({ setup: 'tunnel', domain: app, dbDomain: 'db-har.example.com', dns4: { [app]: CLOUDFLARE, 'db-har.example.com': '104.16.0.2' } }, 'check_dns')
+    expect(lines).toEqual([
+      `OK|${app}|${CLOUDFLARE}: Cloudflare, Proxied|`,
+      'OK|db-har.example.com|104.16.0.2: Cloudflare, Proxied|',
+    ])
+  })
+
+  it('warns on a tunnel install whose name points at this server', () => {
+    const { lines } = run({ setup: 'tunnel', domain: app, dbDomain: 'db-har.example.com', dns4: { [app]: CLOUDFLARE, 'db-har.example.com': PUBLIC4 } }, 'check_dns')
+    expect(lines[1]).toBe(
+      `WARN|db-har.example.com|points at this server (${PUBLIC4}), not at the Cloudflare Tunnel this instance is set up for|` +
+        `delete the A and AAAA records of db-har.example.com, then ${route('db-har.example.com')}`,
+    )
+  })
+
+  it('warns on a tunnel install whose name is an A record elsewhere, a private one included', () => {
+    const { lines } = run(
+      { setup: 'tunnel', voice: true, domain: app, dbDomain: 'db-har.example.com', dns4: { [app]: '198.51.100.7', 'db-har.example.com': CLOUDFLARE, 'live.har.example.com': '192.168.1.5' } },
+      'check_dns',
+    )
+    expect(lines[0]).toBe(
+      `WARN|${app}|points to 198.51.100.7, not Cloudflare: not through the Cloudflare Tunnel this instance is set up for|delete the A and AAAA records of ${app}, then ${route(app)}`,
+    )
+    expect(lines[2]).toMatch(/^WARN\|live\.har\.example\.com\|points to 192\.168\.1\.5, not Cloudflare/)
+  })
+
+  it('fails a tunnel install without records, and names the public hostname to add', () => {
+    const { lines } = run({ setup: 'tunnel', domain: app, dbDomain: 'db-har.example.com' }, 'check_dns')
+    expect(lines).toEqual([`FAIL|${app}|no DNS record|${route(app)}`, `FAIL|db-har.example.com|no DNS record|${route('db-har.example.com')}`])
+  })
+
+  it('names the public hostname for a missing API name outside Cloudflare\'s free certificate check', () => {
+    const { lines } = run({ setup: 'tunnel', domain: app, dbDomain: 'api.example.org', dns4: { [app]: CLOUDFLARE } }, 'check_dns')
+    expect(lines[1]).toBe(`FAIL|api.example.org|no DNS record; the app at https://${app} calls it for sign-in, data, uploads and live updates|${route('api.example.org')}`)
+  })
+
+  it('tells a LAN install where the names resolve', () => {
+    const { lines } = run({ setup: 'lan', dns4: { 'chat.example.com': '192.168.1.5' } }, 'check_dns')
+    expect(lines[1]).toBe(
+      "WARN|db.chat.example.com|no DNS record|resolve db.chat.example.com to this server on the network: a local DNS server, the router's DNS, or /etc/hosts on each device",
+    )
+  })
+
+  it('keeps the A record check of a public install', () => {
+    const { lines } = run({ setup: 'public', internal: false, dns4: { 'chat.example.com': CLOUDFLARE, 'db.chat.example.com': PUBLIC4 } }, 'check_dns')
+    expect(lines[0]).toBe(
+      `FAIL|chat.example.com|points to ${CLOUDFLARE}, this server is ${PUBLIC4}|set: A chat.example.com -> ${PUBLIC4} (DNS only, not proxied, while certificates are issued)`,
+    )
+    expect(lines[1]).toBe(`OK|db.chat.example.com|${PUBLIC4}|`)
   })
 })

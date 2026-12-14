@@ -208,16 +208,21 @@ certificates, Federation, Services, Security, Versions.
 ### DNS
 
 One line per name: the domain, `DB_DOMAIN`, and `LIVEKIT_DOMAIN` with voice
-on. With internal TLS (a LAN install or a Cloudflare Tunnel), each FAIL here
-is a WARN, except a tunnel record set to DNS only, a name Cloudflare has no
-certificate for, and a missing API or voice name while the domain is public;
-a name pointing at another public address passes as a proxy or tunnel in front
-of the server.
+on. The checks follow the setup kind the first line names: `SETUP` in
+`self-host/.env` ([How will people reach this server?](/self-host/install#the-questions)),
+or for an instance installed before it existed, `CADDY_TLS` read with DNS.
+With internal TLS and no tunnel (a LAN install), each FAIL here is a WARN,
+except a tunnel record set to DNS only, a name Cloudflare has no certificate
+for, and a missing API or voice name while the domain is public; a name
+pointing at another public address passes as a proxy in front of the server.
+Behind a Cloudflare Tunnel (`SETUP=tunnel`), a name without records FAILs with
+the public hostname to add, and one resolving to any address outside
+Cloudflare's ranges, this server's included, is a WARN.
 
 | Check | Tests | Result | Fix |
 |---|---|---|---|
 | `public IP` | The server's public IPv4 can be looked up | WARN when it cannot (not run with `--offline`) | `HARMONY_PUBLIC_IP=x.x.x.x harmony doctor` |
-| the name | Its A, AAAA and CNAME records | FAIL with no record; for the API or voice name of a public domain the fix is a record routed like the domain, and behind Cloudflare, for a name two or more levels below the zone, `HARMONY_DB_DOMAIN=` or `HARMONY_LIVEKIT_DOMAIN=` a name one level below it (`db.chat.example.com` becomes `db-chat.example.com`); FAIL when no A record holds the server's IPv4; WARN when an AAAA record differs from the server's IPv6; WARN when an AAAA record exists and the server has no public IPv6 (Let's Encrypt tries IPv6 first); FAIL for a Cloudflare Tunnel record set to DNS only: a CNAME to `<tunnel id>.cfargotunnel.com`, which resolves to `fd10:aec2:5dae::` only (when nothing resolves here, Cloudflare's DNS-over-HTTPS resolver is asked for the CNAME, except with `--offline`); FAIL for a name two or more levels below its Cloudflare zone whose TLS handshake fails with alert 40: Universal SSL covers the zone and `*.zone` only (the zone comes from the SOA over DNS-over-HTTPS; not run with `--offline`); WARN when the name resolves only to private addresses. Loopback answers come from `/etc/hosts` (cloud-init writes `127.0.1.1 <fqdn>`) and are set aside: the public records are then read over DNS-over-HTTPS, or, with `--offline`, WARN | Create or correct the A record (DNS only, not proxied, while certificates are issued); correct or remove the AAAA record; set a tunnel record to Proxied ([Behind a Cloudflare Tunnel](/self-host/install#cloudflare-tunnel)); for a name without an edge certificate, `HARMONY_DB_DOMAIN=` or `HARMONY_LIVEKIT_DOMAIN=` a name one level below the zone and `harmony install`, or an Advanced certificate; for `/etc/hosts`, `dig +short NAME` from another machine |
+| the name | Its A, AAAA and CNAME records | FAIL with no record; for the API or voice name of a public domain the fix is a record routed like the domain, and behind Cloudflare, for a name two or more levels below the zone, `HARMONY_DB_DOMAIN=` or `HARMONY_LIVEKIT_DOMAIN=` a name one level below it (`db.chat.example.com` becomes `db-chat.example.com`); FAIL when no A record holds the server's IPv4; WARN when an AAAA record differs from the server's IPv6; WARN when an AAAA record exists and the server has no public IPv6 (Let's Encrypt tries IPv6 first); FAIL for a Cloudflare Tunnel record set to DNS only: a CNAME to `<tunnel id>.cfargotunnel.com`, which resolves to `fd10:aec2:5dae::` only (when nothing resolves here, Cloudflare's DNS-over-HTTPS resolver is asked for the CNAME, except with `--offline`); FAIL for a name two or more levels below its Cloudflare zone whose TLS handshake fails with alert 40: Universal SSL covers the zone and `*.zone` only (the zone comes from the SOA over DNS-over-HTTPS; not run with `--offline`); WARN when the name resolves only to private addresses; behind a Cloudflare Tunnel, WARN when an address lies outside Cloudflare's ranges (an A record to this server, or elsewhere), private ones included. Loopback answers come from `/etc/hosts` (cloud-init writes `127.0.1.1 <fqdn>`) and are set aside: the public records are then read over DNS-over-HTTPS, or, with `--offline`, WARN | Create or correct the A record (DNS only, not proxied, while certificates are issued); correct or remove the AAAA record; set a tunnel record to Proxied ([Behind a Cloudflare Tunnel](/self-host/install#cloudflare-tunnel)); for a name without an edge certificate, `HARMONY_DB_DOMAIN=` or `HARMONY_LIVEKIT_DOMAIN=` a name one level below the zone and `harmony install`, or an Advanced certificate; for `/etc/hosts`, `dig +short NAME` from another machine; behind a tunnel, delete the A and AAAA records and add the name to the tunnel as a public hostname (`https://localhost:443`, **Origin Server Name** the name, **No TLS Verify** on), which creates its Proxied record |
 
 ### TLS certificates
 
@@ -276,7 +281,7 @@ is requested publicly first.
 | `matrix` | Matrix bridge hosting on | `MATRIX_BRIDGE_HOST_SECRET` in `bot-gateway.env` is at least 32 characters and equal to `BRIDGE_HOST_SECRET` in `matrix-bridge.env`; `matrix-bridge-host` runs | FAIL: `bash configure.sh --non-interactive`, then `docker compose up -d`; `harmony logs matrix-bridge-host` |
 | `livekit` | voice on | `livekit.yaml` exists and holds `LIVEKIT_API_KEY` and `LIVEKIT_API_SECRET` of `federation.env`; `LIVEKIT_URL` and `LIVEKIT_PUBLIC_URL` are set; `/api/livekit/health` reports healthy | FAIL for a key mismatch: delete `self-host/livekit.yaml`, run `bash configure.sh --non-interactive`, `docker compose up -d`. Otherwise `harmony logs livekit` |
 | `signalling` | voice on | `https://live.DOMAIN` answers 200 | FAIL: `harmony logs caddy`; `harmony logs livekit` |
-| `media tcp` | voice on | A TCP connection to the published 7881 on the public address | WARN: open 7881/tcp in the firewall and at the provider; test from another machine with `nc -vz ADDRESS 7881` |
+| `media tcp` | voice on | A TCP connection to the published 7881 on the public address | WARN: open 7881/tcp in the firewall and at the provider; test from another machine with `nc -vz ADDRESS 7881`. Behind a Cloudflare Tunnel, which carries no call media: forward 7881/tcp and 7882/udp at the router, or list a TURN relay under `rtc.turn_servers` |
 | `media udp` | voice on | UDP cannot be probed; with `ufw` active, a rule allowing 7882/udp | WARN when `ufw` lacks it: `ufw allow 7882/udp`. OK reminds you to open it at the provider's firewall too |
 
 ### Security
@@ -663,7 +668,7 @@ defaults, and applies them:
 | Public domain for your instance | Changing it rewrites every URL derived from it; accounts other servers already know keep the old domain in their ids |
 | Instance display name | |
 | Admin email | Let's Encrypt and Web Push contact |
-| Public HTTPS via Let's Encrypt? | `y`: public DNS and ports 80/443 reachable. `n`: Caddy's local CA |
+| How will people reach this server? | `1` its own public IP, Let's Encrypt; `2` a Cloudflare Tunnel; `3` this network only. `2` and `3` use Caddy's local CA. Offers the configured kind; see [the installer's question](/self-host/install#the-questions) |
 | Enable voice/video? | LiveKit; needs the `live.` record, UDP 7882 and TCP 7881 |
 | Which bridges should this instance run? | `none`, `discord`, `matrix` or `both`; a bridge turns the bot gateway on. See [harmony bridges](#harmony-bridges) |
 | Enable the bot gateway? | Asked with `none`. Bots, and bridges people run themselves |
@@ -826,7 +831,7 @@ built-in sign-in provider without an entry in `PROVIDER_LINKING_DOMAINS` gets
 
 | Environment variable | Effect |
 |---|---|
-| `HARMONY_DOMAIN`, `HARMONY_INSTANCE_NAME`, `HARMONY_ADMIN_EMAIL`, `HARMONY_TLS`, `HARMONY_VOICE`, `HARMONY_BOTS`, `HARMONY_DISCORD`, `HARMONY_MATRIX`, `HARMONY_ANALYTICS`, `HARMONY_REGISTRATION`, `HARMONY_DB_DOMAIN`, `HARMONY_LIVEKIT_DOMAIN`, `HARMONY_SMTP_HOST`, `HARMONY_SMTP_PORT`, `HARMONY_SMTP_USER`, `HARMONY_SMTP_PASS`, `HARMONY_SMTP_SENDER` | Answers, as for the [installer](/self-host/install#scripted-installs); each defaults to the configured value. SMTP changes only when `HARMONY_SMTP_HOST` is set |
+| `HARMONY_DOMAIN`, `HARMONY_INSTANCE_NAME`, `HARMONY_ADMIN_EMAIL`, `HARMONY_SETUP`, `HARMONY_TLS`, `HARMONY_VOICE`, `HARMONY_BOTS`, `HARMONY_DISCORD`, `HARMONY_MATRIX`, `HARMONY_ANALYTICS`, `HARMONY_REGISTRATION`, `HARMONY_DB_DOMAIN`, `HARMONY_LIVEKIT_DOMAIN`, `HARMONY_SMTP_HOST`, `HARMONY_SMTP_PORT`, `HARMONY_SMTP_USER`, `HARMONY_SMTP_PASS`, `HARMONY_SMTP_SENDER` | Answers, as for the [installer](/self-host/install#scripted-installs); each defaults to the configured value. SMTP changes only when `HARMONY_SMTP_HOST` is set |
 | `HARMONY_VERSION` | Image tag; default from the checkout: `X.Y.Z` at tag `vX.Y.Z`, otherwise `edge` |
 | `HARMONY_BUILD` | `1` builds Harmony's images from the checkout (`docker-compose.build.yml`); `0` returns to published images |
 | `HARMONY_HTTP_PORT`, `HARMONY_HTTPS_PORT` | `[address:]port` Caddy publishes for 80 and 443 |

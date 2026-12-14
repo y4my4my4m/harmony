@@ -208,7 +208,10 @@ reconfigure() {
 	before_profiles="$(env_get "$ENV_FILE" COMPOSE_PROFILES)"
 	before_hosts="$(env_get "$ENV_FILE" DOMAIN) $(env_get "$ENV_FILE" DB_DOMAIN)"
 	if [[ "$1" == ask ]]; then
-		bash "$SELF_HOST_DIR/configure.sh" < /dev/tty
+		# configure.sh reads no DNS: the setup question offers the configured kind (lib.sh setup_installed).
+		local setup="${HARMONY_SETUP:-}"
+		[[ -n "$setup" || -n "${HARMONY_TLS:-}" ]] || setup="$(setup_installed "$(env_get "$ENV_FILE" DOMAIN)" doh)"
+		HARMONY_SETUP="$setup" bash "$SELF_HOST_DIR/configure.sh" < /dev/tty
 	else
 		bash "$SELF_HOST_DIR/configure.sh" --non-interactive < /dev/null
 	fi

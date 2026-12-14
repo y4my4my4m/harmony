@@ -715,6 +715,134 @@ instance_names() {
 	if truthy "$(env_get "$ENV_FILE" ENABLE_VOICE)"; then printf '%s\n' "${lk:-live.$d}"; fi
 }
 
+# Cloudflare's edge ranges: cloudflare.com/ips-v4 and ips-v6, the Caddyfile's trusted_proxies.
+CLOUDFLARE_V4="173.245.48.0/20 103.21.244.0/22 103.22.200.0/22 103.31.4.0/22 141.101.64.0/18 108.162.192.0/18 190.93.240.0/20 188.114.96.0/20 197.234.240.0/22 198.41.128.0/17 162.158.0.0/15 104.16.0.0/13 104.24.0.0/14 172.64.0.0/13 131.0.72.0/22"
+CLOUDFLARE_V6="2400:cb00::/32 2606:4700::/32 2803:f800::/32 2405:b500::/32 2405:8100::/32 2a06:98c0::/29 2c0f:f248::/32"
+
+# prefix32 ADDR: the first 32 bits of an IPv4 address, or of an IPv6 address's first two groups,
+# as a number; status 1 for anything else.
+prefix32() {
+	local -a g
+	if [[ "$1" =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$ ]]; then
+		echo $(( (10#${BASH_REMATCH[1]} << 24) | (10#${BASH_REMATCH[2]} << 16) | (10#${BASH_REMATCH[3]} << 8) | 10#${BASH_REMATCH[4]} ))
+		return 0
+	fi
+	[[ "$1" == *:* ]] || return 1
+	IFS=: read -r -a g <<<"$1"
+	[[ "${g[0]}" =~ ^[0-9a-fA-F]{1,4}$ && "${g[1]:-0}" =~ ^[0-9a-fA-F]{0,4}$ ]] || return 1
+	echo $(( (16#${g[0]} << 16) | 16#${g[1]:-0} ))
+}
+
+# is_cloudflare_addr ADDR: ADDR lies in one of Cloudflare's edge ranges. Every range is /32 or
+# shorter, so the first 32 bits decide for IPv6 too.
+is_cloudflare_addr() {
+	local ip cidr net bits ranges="$CLOUDFLARE_V4"
+	[[ "$1" == *:* ]] && ranges="$CLOUDFLARE_V6"
+	ip="$(prefix32 "$1")" || return 1
+	for cidr in $ranges; do
+		net="$(prefix32 "${cidr%/*}")"; bits="${cidr#*/}"
+		(( (ip >> (32 - bits)) == (net >> (32 - bits)) )) && return 0
+	done
+	return 1
+}
+
+# Setup kinds, how people reach the server. public: its own public address, Let's Encrypt
+# certificates. tunnel: a Cloudflare Tunnel, Caddy's own CA. lan: this network only, Caddy's own
+# CA, which each device trusts. SETUP in .env holds the answer; CADDY_TLS follows it. A reverse
+# proxy of one's own in front is no kind: docs/self-host/docker-compose.md.
+setup_menu() {
+	printf '%s\n' "How will people reach this server?" \
+		"   1) Its own public IP: a VPS, or ports 80/443 forwarded at home (Let's Encrypt)" \
+		"   2) A Cloudflare Tunnel, no open ports (Caddy's own certificates)" \
+		"   3) This network only (LAN; devices trust Caddy's certificate)"
+}
+
+# setup_kind ANSWER: public, tunnel or lan for a kind's name or its menu number; empty otherwise.
+setup_kind() {
+	case "$(printf '%s' "$1" | lower | tr -d '[:space:]')" in
+		1|public) echo public ;; 2|tunnel) echo tunnel ;; 3|lan) echo lan ;;
+	esac
+}
+
+# setup_number KIND: its menu number.
+setup_number() { case "$1" in public) echo 1 ;; tunnel) echo 2 ;; lan) echo 3 ;; esac; }
+
+# setup_infer NAME [doh]: the setup kind NAME's DNS suggests. tunnel: a Cloudflare Tunnel record,
+# or Cloudflare's edge addresses, which a proxied record answers with. lan: private addresses
+# only. public otherwise, also without records.
+setup_infer() {
+	local addr cf=false private=false other=false
+	if tunnel_dns_only "$1" "${2:-}"; then echo tunnel; return 0; fi
+	dns_addrs "$1" "${2:-}"
+	for addr in $DNS4 $DNS6; do
+		if is_cloudflare_addr "$addr"; then cf=true
+		elif is_private_addr "$addr"; then private=true
+		else other=true
+		fi
+	done
+	if $cf; then echo tunnel
+	elif $private && ! $other; then echo lan
+	else echo public
+	fi
+}
+
+# setup_from_tls TLS NAME [doh]: the setup kind of a TLS mode. public for acme, or the contact
+# email CADDY_TLS holds for it; for internal, tunnel when NAME's DNS shows one (setup_infer),
+# else lan.
+setup_from_tls() {
+	if [[ "$1" != internal ]]; then echo public; return 0; fi
+	if [[ "$(setup_infer "$2" "${3:-}")" == tunnel ]]; then echo tunnel; else echo lan; fi
+}
+
+# setup_installed NAME [doh]: the configured setup kind: SETUP in .env, else setup_from_tls of
+# CADDY_TLS, as for an install configured before SETUP existed. Empty without either.
+setup_installed() {
+	local s tls
+	s="$(setup_kind "$(env_get "$ENV_FILE" SETUP)")"
+	if [[ -n "$s" ]]; then echo "$s"; return 0; fi
+	tls="$(env_get "$ENV_FILE" CADDY_TLS)"
+	[[ -z "$tls" ]] || setup_from_tls "$tls" "$1" "${2:-}"
+}
+
+# setup_offer NAME [doh]: sets SETUP_OFFER, the setup kind the question offers. HARMONY_SETUP;
+# else HARMONY_TLS, acme as public and internal as the configured tunnel or lan, else as
+# setup_from_tls; else the configured kind (setup_installed); else NAME's DNS (setup_infer).
+setup_offer() {
+	local stored
+	SETUP_OFFER=""
+	if [[ -n "${HARMONY_SETUP:-}" ]]; then
+		SETUP_OFFER="$(setup_kind "$HARMONY_SETUP")"
+		[[ -n "$SETUP_OFFER" ]] || die "HARMONY_SETUP is public, tunnel or lan"
+		return 0
+	fi
+	case "${HARMONY_TLS:-}" in
+		acme) SETUP_OFFER=public ;;
+		internal)
+			stored="$(setup_kind "$(env_get "$ENV_FILE" SETUP)")"
+			case "$stored" in
+				tunnel|lan) SETUP_OFFER="$stored" ;;
+				*) SETUP_OFFER="$(setup_from_tls internal "$1" "${2:-}")" ;;
+			esac ;;
+		"")
+			SETUP_OFFER="$(setup_installed "$1" "${2:-}")"
+			[[ -n "$SETUP_OFFER" ]] || SETUP_OFFER="$(setup_infer "$1" "${2:-}")" ;;
+		*) die "HARMONY_TLS is acme or internal" ;;
+	esac
+}
+
+# cloudflared_host: the name cloudflared reaches this server's Caddy by. host.docker.internal for
+# a cloudflared container on a network of its own; localhost for one on the host network, a
+# service on the host, or none found.
+cloudflared_host() {
+	local id
+	id="$({ docker ps --format '{{.ID}} {{.Image}}' 2>/dev/null || true; } | awk '$2 ~ /cloudflared/ {print $1; exit}')"
+	if [[ -n "$id" && "$(docker inspect -f '{{.HostConfig.NetworkMode}}' "$id" 2>/dev/null)" != host ]]; then
+		echo host.docker.internal
+	else
+		echo localhost
+	fi
+}
+
 # Newest backup directory under backups/; empty when none. Names sort by time.
 latest_backup() {
 	local m last=""

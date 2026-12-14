@@ -283,7 +283,8 @@ docker compose up -d
 | `HARMONY_DOMAIN` | Public domain |
 | `HARMONY_INSTANCE_NAME` | Name the app and other servers show; default the domain |
 | `HARMONY_ADMIN_EMAIL` | Let's Encrypt contact and Web Push (VAPID) contact |
-| `HARMONY_TLS` | `acme` (Let's Encrypt) or `internal` (Caddy's local CA) |
+| `HARMONY_SETUP` | `public` (its own public IP, Let's Encrypt), `tunnel` (a Cloudflare Tunnel) or `lan` (this network only); sets `CADDY_TLS`. Unanswered on an install with Caddy's local CA, `SETUP` stays unwritten and the installer and `harmony doctor` read the kind from DNS |
+| `HARMONY_TLS` | `acme` (Let's Encrypt) or `internal` (Caddy's local CA); `acme` answers `public`, `internal` keeps a configured `tunnel` or `lan` |
 | `HARMONY_DB_DOMAIN` | API name; default the configured one, else `db.DOMAIN` |
 | `HARMONY_LIVEKIT_DOMAIN` | LiveKit name; default the configured one, else `live.DOMAIN` |
 | `HARMONY_VOICE` | `y` or `n`: LiveKit voice and video |
@@ -328,7 +329,7 @@ are recomputed on every run, and a hand edit of them is lost:
 
 | File | Key | Recomputed from |
 |---|---|---|
-| `.env` | `CADDY_TLS` | `ADMIN_EMAIL`, or `internal` |
+| `.env` | `CADDY_TLS` | `ADMIN_EMAIL` with `SETUP=public`, else `internal` |
 | `.env` | `COMPOSE_PROFILES` | The `ENABLE_*` answers |
 | `.env` | `HARMONY_VERSION` | The checkout's tag, else `edge`; `HARMONY_VERSION` in the command's environment overrides it |
 | `.env` | `SUPABASE_ANON_KEY` | `ANON_KEY` in `supabase/.env` |
@@ -431,7 +432,8 @@ by hand; see [OAuth sign-in](/self-host/oauth).
 | `INSTANCE_NAME` | `DOMAIN` | Name passed to the web container. `configure.sh` copies it to `federation.env` and uses it as the email sender name |
 | `INSTANCE_NAME_CHOSEN` | unset | `true` when `INSTANCE_NAME` is Harmony by choice; `configure.sh` writes it with that answer and removes it otherwise. Without it, `harmony update` and `harmony config` replace Harmony with the domain |
 | `ADMIN_EMAIL` | none | `configure.sh` writes it to `VAPID_SUBJECT`, and to `CADDY_TLS` with public TLS. The `harmony admin` commands offer it as the default address |
-| `CADDY_TLS` | `internal` | An email address: Let's Encrypt certificates with that contact. `internal`: Caddy's local CA, for LAN installs |
+| `SETUP` | none | How people reach the server: `public`, `tunnel` or `lan`, the answer to [How will people reach this server?](/self-host/install#the-questions). `configure.sh` sets `CADDY_TLS` from it. Absent on an install that predates it: the installer and `harmony doctor` read Let's Encrypt as `public`, and Caddy's local CA as `tunnel` when the domain resolves to Cloudflare, else `lan` |
+| `CADDY_TLS` | `internal` | An email address: Let's Encrypt certificates with that contact. `internal`: Caddy's local CA, behind a Cloudflare Tunnel or on a LAN |
 | `CADDY_TRUSTED_PROXIES` | empty | A proxy with a public address in front of Caddy, space-separated CIDRs. Proxies on private addresses and Cloudflare's edges are built in. See [the client address](/self-host/signup-limits#client-address) |
 | `ENABLE_VOICE` | `false` | `true` defines the LiveKit site in Caddy. `configure.sh` adds the `voice` profile and the LiveKit URLs |
 | `ENABLE_BOTS` | `true` on a new install | `configure.sh` adds the `bots` profile and writes `bot-gateway.env`; `harmony doctor` checks the gateway |

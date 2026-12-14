@@ -80,6 +80,18 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   its link, as does a link from a member who may not attach files in that channel. In a direct
   message with someone on another instance, a file open to anyone with the link arrives as a file.
   See [Drive](https://docs.mony.lol/use/drive).
+- **`harmony install` asks how people reach the server.** Right after the domain: its own public IP
+  (Let's Encrypt), a Cloudflare Tunnel with no open ports, or this network only (Caddy's own
+  certificates for both). The default follows the domain's DNS, and on a re-run the stored answer
+  (`SETUP` in `self-host/.env`; `HARMONY_SETUP` without a terminal). Behind a tunnel the installer
+  proposes API and voice names one level below the Cloudflare zone (`db-chat.example.com`), which
+  Cloudflare's free certificate covers, before any record exists; prints the public hostname each
+  name needs (`https://localhost:443`, Origin Server Name, No TLS Verify); names records that bypass
+  the tunnel; and says that calls need 7881/tcp and 7882/udp forwarded, or TURN. A LAN install is
+  told where Caddy's root certificate is. `harmony doctor` warns when a tunnel install's name points
+  at this server or at any address outside Cloudflare's. `HARMONY_TLS` keeps working, and an
+  existing instance needs nothing: its kind is read from its TLS mode and DNS. See
+  [The questions](https://docs.mony.lol/self-host/install#the-questions).
 
 ### Changed
 
