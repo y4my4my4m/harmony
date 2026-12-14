@@ -1,0 +1,265 @@
+/**
+ * harmony doctor behind a proxy or a Cloudflare Tunnel. A tunnel hostname routed to
+ * http://localhost:80, or a proxied record under SSL/TLS mode Flexible, reaches Caddy over HTTP,
+ * and Caddy answers every request with a 308 to the same URL over HTTPS: browsers report too
+ * many redirects. Observed 2026-12-13 on a 1.9.9 instance whose doctor reported 0 FAIL: with
+ * internal TLS the checks went through the server's own port only, and the missing API name was
+ * a WARN. The functions run against stand-in DNS and fetch answers.
+ */
+import { spawnSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { describe, expect, it } from 'vitest'
+
+const SELF_HOST = resolve(__dirname, '../../self-host')
+const doctor = readFileSync(join(SELF_HOST, 'doctor.sh'), 'utf8')
+const fn = (name: string) => {
+  const body = new RegExp(`^${name}\\(\\) \\{\\n[\\s\\S]*?\\n\\}\\n`, 'm').exec(doctor)?.[0]
+  if (!body) throw new Error(`doctor.sh has no ${name}()`)
+  return body
+}
+
+const PUBLIC4 = '203.0.113.9'
+const CLOUDFLARE = '104.16.0.1'
+const LOOP_TUNNEL = (host: string) => `a Cloudflare Tunnel: public hostname ${host} to https://localhost:443, Origin Server Name ${host}, No TLS Verify on`
+
+type Env = {
+  internal?: boolean
+  public4?: string
+  /** name -> IPv4 */
+  dns4?: Record<string, string>
+  /** name -> IPv6 */
+  dns6?: Record<string, string>
+  /** Cloudflare zone of every name below it */
+  zone?: string
+  tunnelDnsOnly?: string
+  voice?: boolean
+  domain?: string
+  dbDomain?: string
+  /** stand-in fetch: public answer */
+  pubCode?: string
+  pubHdr?: string
+  pubBody?: string
+  localCode?: string
+  localBody?: string
+}
+
+/** One report per line: LEVEL|check|detail|fix; then `calls:` and the fetches made. */
+const run = (env: Env, body: string) => {
+  const domain = env.domain ?? 'chat.example.com'
+  const table = (m: Record<string, string> = {}) => Object.entries(m).map(([k, v]) => `${k} ${v}`).join('\n')
+  const r = spawnSync('bash', ['-c', `set -uo pipefail
+source "${join(SELF_HOST, 'lib.sh')}"
+report() { printf '%s|%s|%s|%s\\n' "$1" "$2" "$3" "\${4:-}"; }
+section() { :; }
+TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
+printf '%s\\n' "$DNS4_TABLE" > "$TMP/dns4"; printf '%s\\n' "$DNS6_TABLE" > "$TMP/dns6"
+${fn('fetch')}${fn('behind_proxy')}${fn('public_path')}${fn('explain_public')}${fn('probe')}${fn('check_realtime_socket')}${fn('check_dns')}
+resolve4() { awk -v n="$1" '$1 == n {print $2}' "$TMP/dns4"; }
+resolve6() { awk -v n="$1" '$1 == n {print $2}' "$TMP/dns6"; }
+tunnel_dns_only() { [[ "$1" == "$TUNNEL_DNS_ONLY" ]]; }
+cloudflare_zone() { [[ -n "$CF_ZONE" && "$1" == *".$CF_ZONE" ]] && printf '%s' "$CF_ZONE"; return 0; }
+edge_cert_missing() { return 1; }
+env_get() { printf anon; }
+instance_names() { printf '%s\\n' "$DOMAIN" "$DB_DOMAIN"; $VOICE && printf '%s\\n' "$LIVEKIT_DOMAIN"; return 0; }
+fetch() {
+  local where="$1" url="$2" out="$3"
+  printf '%s %s\\n' "$where" "\${url%%\\?*}" >> "$TMP/calls"
+  if [[ "$where" == public ]]; then
+    printf '%b' "$PUB_HDR" > "$out.hdr"; printf '%s' "$PUB_BODY" > "$out"; printf '%s' "$PUB_CODE"
+  else
+    printf '%s' "$LOCAL_BODY" > "$out"; printf '%s' "$LOCAL_CODE"
+  fi
+}
+DOMAIN="$T_DOMAIN"; DB_DOMAIN="$T_DB_DOMAIN"; LIVEKIT_DOMAIN="$T_LK_DOMAIN"
+INTERNAL_TLS=$T_INTERNAL; OFFLINE=false; VOICE=$T_VOICE
+PUBLIC4="$T_PUBLIC4"; PUBLIC6=""; LOCAL_ADDR=127.0.0.1; LOCAL_PORT=443; CA_ARGS=()
+${body}
+echo calls:; cat "$TMP/calls" 2>/dev/null`], {
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      DNS4_TABLE: table(env.dns4),
+      DNS6_TABLE: table(env.dns6),
+      TUNNEL_DNS_ONLY: env.tunnelDnsOnly ?? '',
+      CF_ZONE: env.zone ?? '',
+      T_DOMAIN: domain,
+      T_DB_DOMAIN: env.dbDomain ?? `db.${domain}`,
+      T_LK_DOMAIN: `live.${domain}`,
+      T_INTERNAL: String(env.internal ?? true),
+      T_VOICE: String(env.voice ?? false),
+      T_PUBLIC4: env.public4 ?? PUBLIC4,
+      PUB_CODE: env.pubCode ?? '000',
+      PUB_HDR: env.pubHdr ?? '',
+      PUB_BODY: env.pubBody ?? '',
+      LOCAL_CODE: env.localCode ?? '200',
+      LOCAL_BODY: env.localBody ?? '',
+    },
+  })
+  expect(r.stderr).toBe('')
+  const [reports, calls] = r.stdout.split('calls:\n')
+  return { lines: reports.trim().split('\n').filter(Boolean), calls: calls.trim().split('\n').filter(Boolean) }
+}
+
+const explain = (env: Env, code: string, hdr: string, url: string) =>
+  run(env, `printf '%b' "${hdr}" > "$TMP/x.hdr"
+explain_public ${code} "$TMP/x" '${url}'
+printf '%s|%s\\n' "$PUBLIC_WHY" "$PUBLIC_FIX"`).lines[0]
+
+const CF = 'cf-ray: 8f00000000000000-NRT\\r\\nserver: cloudflare\\r\\n'
+
+describe('explain_public', () => {
+  const url = 'https://chat.example.com/.well-known/nodeinfo'
+
+  it('names a redirect to the same URL through Cloudflare: the tunnel route, or mode Full with internal TLS', () => {
+    expect(explain({}, '308', `HTTP/2 308\\r\\nlocation: ${url}\\r\\n${CF}`, url)).toBe(
+      'HTTP 308 to the same URL, a redirect loop (browsers: too many redirects): the proxy in front connects to Caddy over HTTP, which Caddy redirects to HTTPS|' +
+        `${LOOP_TUNNEL('chat.example.com')}; a proxied record: Cloudflare, SSL/TLS, encryption mode Full, not Flexible`,
+    )
+  })
+
+  it('asks for Full (strict) with Let\'s Encrypt', () => {
+    expect(explain({ internal: false }, '308', `HTTP/2 308\\r\\nLocation: ${url}\\r\\n${CF}`, url)).toMatch(/encryption mode Full \(strict\), not Flexible$/)
+  })
+
+  it('compares without the query: Caddy echoes the request URI', () => {
+    const q = 'https://chat.example.com/.well-known/webfinger?resource=acct:admin@chat.example.com'
+    expect(explain({}, '308', `HTTP/2 308\\r\\nlocation: ${q}\\r\\n${CF}`, q)).toMatch(/^HTTP 308 to the same URL/)
+  })
+
+  it('leaves a redirect elsewhere unexplained', () => {
+    expect(explain({}, '301', `HTTP/2 301\\r\\nlocation: https://chat.example.com/login\\r\\n${CF}`, url)).toBe('|')
+  })
+
+  it('names another proxy without Cloudflare\'s settings', () => {
+    expect(explain({}, '308', `HTTP/1.1 308\\r\\nLocation: ${url}\\r\\n`, url)).toMatch(/\|the proxy in front must connect to Caddy over HTTPS, port 443$/)
+  })
+
+  it('reads Cloudflare\'s origin errors', () => {
+    expect(explain({}, '526', `HTTP/2 526\\r\\n${CF}`, url)).toBe(
+      "Cloudflare refuses the certificate Caddy serves (HTTP 526)|Cloudflare, SSL/TLS: encryption mode Full, not Full (strict); Caddy's certificates come from its own CA",
+    )
+    expect(explain({ internal: false }, '526', `HTTP/2 526\\r\\n${CF}`, url)).toMatch(/\|harmony logs caddy: the Let's Encrypt certificate is missing or expired$/)
+    expect(explain({}, '530', `HTTP/2 530\\r\\n${CF}`, url)).toMatch(/^Cloudflare finds no origin for chat.example.com \(HTTP 530\).*\|start cloudflared/)
+    expect(explain({}, '502', `HTTP/2 502\\r\\n${CF}`, url)).toBe(`Cloudflare has no usable answer from this server (HTTP 502)|${LOOP_TUNNEL('chat.example.com')}`)
+    expect(explain({}, '522', `HTTP/2 522\\r\\n${CF}`, url)).toMatch(/^Cloudflare cannot connect to this server \(HTTP 522\)\|port 443 open/)
+  })
+
+  it('leaves the same codes from anything but Cloudflare unexplained', () => {
+    expect(explain({}, '502', 'HTTP/1.1 502\\r\\nserver: nginx\\r\\n', url)).toBe('|')
+    expect(explain({}, '530', 'HTTP/1.1 530\\r\\n', url)).toBe('|')
+  })
+})
+
+describe('probe with internal TLS', () => {
+  const nodeinfo = `probe nodeinfo "/.well-known/nodeinfo" '"links"' "harmony logs federation-server"`
+  const loop = (url: string) => `HTTP/2 308\\r\\nlocation: ${url}\\r\\n${CF}`
+
+  it('fails a name behind a tunnel that loops, though this server answers', () => {
+    const url = 'https://chat.example.com/.well-known/nodeinfo'
+    const { lines, calls } = run({ dns4: { 'chat.example.com': CLOUDFLARE }, pubCode: '308', pubHdr: loop(url), localBody: '{"links":[]}' }, nodeinfo)
+    expect(lines).toEqual([
+      `FAIL|nodeinfo|answers on this server but not at ${url} from here: HTTP 308 to the same URL, a redirect loop (browsers: too many redirects): the proxy in front connects to Caddy over HTTP, which Caddy redirects to HTTPS|` +
+        `${LOOP_TUNNEL('chat.example.com')}; a proxied record: Cloudflare, SSL/TLS, encryption mode Full, not Flexible`,
+    ])
+    expect(calls).toEqual([`public ${url}`, `local ${url}`])
+  })
+
+  it('passes a name behind a tunnel that answers', () => {
+    const { lines } = run({ dns4: { 'chat.example.com': CLOUDFLARE }, pubCode: '200', pubBody: '{"links":[]}' }, nodeinfo)
+    expect(lines).toEqual(['OK|nodeinfo|https://chat.example.com/.well-known/nodeinfo|'])
+  })
+
+  it('checks a LAN name through this server only, as before', () => {
+    const { lines, calls } = run({ dns4: { 'chat.example.com': '192.168.1.5' }, localBody: '{"links":[]}' }, nodeinfo)
+    expect(lines).toEqual(['OK|nodeinfo|https://chat.example.com/.well-known/nodeinfo (internal TLS; checked through 127.0.0.1:443)|'])
+    expect(calls).toEqual(['local https://chat.example.com/.well-known/nodeinfo'])
+  })
+
+  it('checks through this server only while its own address is unknown', () => {
+    const { calls } = run({ public4: '', dns4: { 'chat.example.com': CLOUDFLARE }, localBody: '{"links":[]}' }, nodeinfo)
+    expect(calls).toEqual(['local https://chat.example.com/.well-known/nodeinfo'])
+  })
+
+  it('keeps the DNS, firewall or NAT fix for no answer with Let\'s Encrypt', () => {
+    const { lines } = run({ internal: false, dns4: { 'chat.example.com': PUBLIC4 }, localBody: '{"links":[]}' }, nodeinfo)
+    expect(lines).toEqual([
+      'FAIL|nodeinfo|answers on this server but not at https://chat.example.com/.well-known/nodeinfo from here|DNS of chat.example.com, the firewall (80/443) or NAT',
+    ])
+  })
+})
+
+describe('check_realtime_socket with internal TLS', () => {
+  it('fails an API name behind a tunnel that loops', () => {
+    const url = 'https://db-chat.example.com/realtime/v1/websocket?apikey=anon&vsn=1.0.0'
+    const { lines } = run(
+      { dbDomain: 'db-chat.example.com', dns4: { 'db-chat.example.com': CLOUDFLARE }, localCode: '101', pubCode: '308', pubHdr: `HTTP/1.1 308\\r\\nLocation: ${url}\\r\\n${CF}` },
+      'check_realtime_socket',
+    )
+    expect(lines).toEqual([
+      'FAIL|realtime|upgrades on this server but not at wss://db-chat.example.com/realtime/v1/websocket from here: HTTP 308 to the same URL, a redirect loop (browsers: too many redirects): the proxy in front connects to Caddy over HTTP, which Caddy redirects to HTTPS|' +
+        `${LOOP_TUNNEL('db-chat.example.com')}; a proxied record: Cloudflare, SSL/TLS, encryption mode Full, not Flexible`,
+    ])
+  })
+
+  it('passes a LAN API name on this server\'s answer', () => {
+    const { lines, calls } = run({ dns4: { 'db.chat.example.com': '192.168.1.5' }, localCode: '101' }, 'check_realtime_socket')
+    expect(lines).toEqual(['OK|realtime|wss://db.chat.example.com/realtime/v1/websocket upgrades|'])
+    expect(calls).toEqual(['local https://db.chat.example.com/realtime/v1/websocket'])
+  })
+})
+
+describe('check_dns: a missing API or voice name', () => {
+  const app = 'har.example.com'
+
+  it('fails behind Cloudflare and names a flat replacement the free certificate covers', () => {
+    const { lines } = run({ domain: app, zone: 'example.com', voice: true, dns4: { [app]: CLOUDFLARE } }, 'check_dns')
+    expect(lines).toEqual([
+      `OK|${app}|${CLOUDFLARE}, not this server (${PUBLIC4}): served through a proxy or tunnel, which internal TLS allows|`,
+      `FAIL|db.${app}|no DNS record; the app at https://${app} calls it for sign-in, data, uploads and live updates|` +
+        `HARMONY_DB_DOMAIN=db-har.example.com harmony install, with db-har.example.com routed like ${app}: Cloudflare's free certificate covers example.com and *.example.com only; or db.${app} routed like ${app} with an Advanced certificate`,
+      `FAIL|live.${app}|no DNS record; the app at https://${app} calls it for voice and video|` +
+        `HARMONY_LIVEKIT_DOMAIN=live-har.example.com harmony install, with live-har.example.com routed like ${app}: Cloudflare's free certificate covers example.com and *.example.com only; or live.${app} routed like ${app} with an Advanced certificate`,
+    ])
+  })
+
+  it('fails behind a tunnel record set to DNS only, the app meant to be public', () => {
+    const { lines } = run({ domain: app, zone: 'example.com', tunnelDnsOnly: app, dns6: { [app]: 'fd10:aec2:5dae::' } }, 'check_dns')
+    expect(lines[0]).toMatch(new RegExp(`^FAIL\\|${app}\\|a Cloudflare Tunnel name set to DNS only`))
+    expect(lines[1]).toMatch(new RegExp(`^FAIL\\|db\\.${app}\\|no DNS record; .*\\|HARMONY_DB_DOMAIN=db-har\\.example\\.com harmony install`))
+  })
+
+  it('names the record to create for a name one level below the zone', () => {
+    const { lines } = run({ zone: 'example.com', dbDomain: 'db-chat.example.com', dns4: { 'chat.example.com': CLOUDFLARE } }, 'check_dns')
+    expect(lines[1]).toBe(
+      'FAIL|db-chat.example.com|no DNS record; the app at https://chat.example.com calls it for sign-in, data, uploads and live updates|create db-chat.example.com, routed like chat.example.com (the same tunnel, or a proxied record)',
+    )
+  })
+
+  it('keeps an A record to this server as the fix without a proxy', () => {
+    const { lines } = run({ internal: false, domain: app, zone: 'example.com', dns4: { [app]: PUBLIC4 } }, 'check_dns')
+    expect(lines[1]).toBe(`FAIL|db.${app}|no DNS record; the app at https://${app} calls it for sign-in, data, uploads and live updates|create: A db.${app} -> ${PUBLIC4}`)
+  })
+
+  it('warns on a LAN install', () => {
+    const { lines } = run({ dns4: { 'chat.example.com': '192.168.1.5' } }, 'check_dns')
+    expect(lines[1]).toMatch(/^WARN\|db\.chat\.example\.com\|no DNS record\|create: A db\.chat\.example\.com -> this server's address/)
+  })
+})
+
+describe('edge_flat', () => {
+  const flat = (name: string) =>
+    spawnSync('bash', ['-c', `source "${join(SELF_HOST, 'lib.sh')}"
+cloudflare_zone() { [[ "$1" == *.example.com ]] && printf example.com; return 0; }
+edge_flat "$1" && printf '%s %s' "$EDGE_ZONE" "$EDGE_FLAT" || printf 'no %s%s' "$EDGE_ZONE" "$EDGE_FLAT"`, 'x', name], { encoding: 'utf8' }).stdout
+
+  it('flattens a name two or more levels below the zone', () => {
+    expect(flat('db.har.example.com')).toBe('example.com db-har.example.com')
+    expect(flat('a.b.c.example.com')).toBe('example.com a-b-c.example.com')
+  })
+
+  it('leaves a name the free certificate covers, or outside Cloudflare', () => {
+    expect(flat('har.example.com')).toBe('no ')
+    expect(flat('db.har.example.org')).toBe('no ')
+  })
+})

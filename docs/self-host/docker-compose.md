@@ -192,7 +192,10 @@ checks.
   certificates; the installer and `harmony doctor` check the records
   against the server's own address.
 - Afterwards Cloudflare's proxy can front the domain and `db.` with SSL/TLS
-  mode **Full (strict)**. Leave `live.` DNS only.
+  mode **Full (strict)**; with internal TLS (`HARMONY_TLS=internal`), mode
+  **Full**, since Cloudflare does not trust Caddy's own CA. Leave `live.` DNS
+  only. **Flexible** connects to Caddy over HTTP, which Caddy redirects to
+  HTTPS: browsers report too many redirects, and `harmony doctor` names it.
 - Caddy trusts Cloudflare's published ranges, so `X-Real-IP` and
   `Sb-Forwarded-For` carry your users' addresses. The ranges are in
   `self-host/Caddyfile`.

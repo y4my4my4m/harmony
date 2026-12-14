@@ -399,7 +399,9 @@ server uses Caddy's own ones: install with `HARMONY_TLS=internal`.
   server name, for which Caddy has no site and no certificate: the handshake
   fails, **No TLS Verify** or not. Caddy's certificates are signed by its own
   CA, so also turn **No TLS Verify** on, or give cloudflared Caddy's root
-  certificate as its CA pool (`caPool`).
+  certificate as its CA pool (`caPool`). A hostname routed to
+  `http://localhost:80` loops: Caddy redirects HTTP to HTTPS, and browsers
+  report too many redirects.
 - When cloudflared runs in its own container, `localhost` is that container.
   Point the hostnames at the server's address instead, as the container
   reaches it (for example `host.docker.internal`, with

@@ -681,22 +681,30 @@ cloudflare_zone() {
 		sed 's/^"name": *"\([^"]*\)".*/\1/; s/\.$//' | head -1 | lower
 }
 
-# edge_cert_missing NAME: NAME lies two or more labels below its Cloudflare zone and a TLS
-# handshake with it fails with alert 40 (handshake failure), Cloudflare's answer for a proxied
-# name no edge certificate covers. Universal SSL covers the zone and *.zone only; deeper names
-# need an Advanced certificate. Caddy without a certificate answers alert 80 instead. Sets
-# EDGE_ZONE and EDGE_FLAT, NAME one level below the zone (db.chat.example.com ->
-# db-chat.example.com).
-edge_cert_missing() {
-	local zone rest err
+# edge_flat NAME: NAME lies two or more labels below its Cloudflare zone, deeper than Universal
+# SSL reaches (the zone and *.zone). Sets EDGE_ZONE and EDGE_FLAT, NAME one level below the zone
+# (db.chat.example.com -> db-chat.example.com); both empty otherwise. NAME needs no records: the
+# SOA of an empty answer names the zone.
+edge_flat() {
+	local zone rest
 	EDGE_ZONE=""; EDGE_FLAT=""
 	zone="$(cloudflare_zone "$1")"
 	[[ -n "$zone" && "$1" == *."$zone" ]] || return 1
 	rest="${1%."$zone"}"
 	[[ "$rest" == *.* ]] || return 1
-	err="$(curl -sS -o /dev/null --max-time 8 "https://$1/" 2>&1 >/dev/null)" && return 1
-	[[ "$err" == *"handshake failure"* ]] || return 1
 	EDGE_ZONE="$zone"; EDGE_FLAT="${rest//./-}.$zone"
+}
+
+# edge_cert_missing NAME: edge_flat NAME, and a TLS handshake with it fails with alert 40
+# (handshake failure), Cloudflare's answer for a proxied name no edge certificate covers. Caddy
+# without a certificate answers alert 80 instead. Sets EDGE_ZONE and EDGE_FLAT as edge_flat.
+edge_cert_missing() {
+	local err
+	edge_flat "$1" || return 1
+	if err="$(curl -sS -o /dev/null --max-time 8 "https://$1/" 2>&1 >/dev/null)" || [[ "$err" != *"handshake failure"* ]]; then
+		EDGE_ZONE=""; EDGE_FLAT=""
+		return 1
+	fi
 }
 
 # DNS names the instance serves: DOMAIN, DB_DOMAIN and, with voice, LIVEKIT_DOMAIN.

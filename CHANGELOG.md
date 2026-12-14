@@ -100,6 +100,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- **`harmony doctor` behind a Cloudflare Tunnel or proxy.** With Caddy's own certificates the
+  checks went through the server's own port only, so an instance whose tunnel or proxy looped
+  (browsers: too many redirects) reported no failure. A domain behind a proxy or tunnel is now
+  checked through its public URL too, and the failure names its cause: a hostname routed to
+  `http://localhost:80` or SSL/TLS mode Flexible, Cloudflare's 502, 521-526 and 530. A missing API
+  or voice name of a public domain fails instead of warning, and behind Cloudflare names a
+  replacement one level below the zone (`db-chat.example.com`), which the free certificate covers.
 - **Quote from a post in chat.** A fediverse post shown under a link in a message offered **Quote**
   in its boost menu, and choosing it opened nothing: the composer existed only in the social views.
   It opens over the chat now, the same window as on the timeline, with the same quote approvals.
