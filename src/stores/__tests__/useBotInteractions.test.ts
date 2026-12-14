@@ -27,6 +27,7 @@ vi.mock('@/services/userDataService', () => ({ userDataService: { primeBots, ens
 
 const chat = vi.hoisted(() => ({ currentChannelId: '', revalidateRecentMessages: vi.fn() }))
 vi.mock('@/stores/useChat', () => ({ useChatStore: () => chat }))
+vi.mock('@/services/activities/activityService', () => ({ serverClockOffset: async () => 0 }))
 
 import { interactionPhase, interactionStatusAttr, interactionTime, useBotInteractionsStore } from '@/stores/useBotInteractions'
 

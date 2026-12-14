@@ -2,15 +2,20 @@
 --
 -- Deviation from 20261006200001_admin_signup_cohorts.sql: a new suspended column follows signups
 -- and holds the cohort's accounts suspended now (profiles.is_suspended). signups still counts every
--- account. Every other column (memberships, writing windows and their *_eligible denominators,
--- first messages and answers, push, follows) counts only accounts not suspended, so a wave of
--- abusive signups shows in signups and suspended without lowering the cohort's rates. The rate
--- denominator of the current-state columns (joined_server, joined_other_server, has_push,
--- follows_anyone) is signups - suspended. Messages of suspended accounts still answer others'
--- first messages: suspension is current state, an answer is history.
+-- account. The writing windows and their *_eligible denominators, and first messages and their
+-- answers, count only accounts not suspended, numerator and denominator alike, so a wave of
+-- abusive signups shows in signups and suspended without lowering the cohort's rates. Messages of
+-- suspended accounts still answer others' first messages: suspension is current state, an answer
+-- is history.
+--
+-- The current-state columns joined_server, joined_other_server, has_push and follows_anyone keep
+-- their 20261006200001 meaning, every account of the cohort: a 1.9.9 client divides them by
+-- signups. Each has a *_not_suspended twin, appended after follows_anyone, counting only accounts
+-- not suspended; its rate denominator is signups - suspended.
 --
 -- Cost. cs reads the cohort's profiles and auth users once more, grouped by period, outside the
--- messages passes; cu, which every messages pass joins, shrinks by the suspended accounts.
+-- messages passes. cu holds every account of the cohort; the messages and posts passes join only
+-- its accounts not suspended.
 
 BEGIN;
 
@@ -54,7 +59,11 @@ RETURNS TABLE (
     answered_1h integer,
     answered_24h integer,
     has_push integer,
-    follows_anyone integer
+    follows_anyone integer,
+    joined_server_not_suspended integer,
+    joined_other_server_not_suspended integer,
+    has_push_not_suspended integer,
+    follows_anyone_not_suspended integer
 )
 LANGUAGE plpgsql
 STABLE
@@ -100,10 +109,11 @@ BEGIN
            AND x.at <= v_now
          GROUP BY 1
     ),
-    -- The accounts the rates count. Inlined at each use: a materialized CTE carries no
-    -- statistics, and the planner then hashes messages instead of the cohort.
+    -- Every account of each cohort, with its suspension. Inlined at each use: a materialized CTE
+    -- carries no statistics, and the planner then hashes messages instead of the cohort.
     cu AS NOT MATERIALIZED (
         SELECT p.id AS uid,
+               p.is_suspended IS TRUE AS susp,
                x.at AS signed_up,
                x.at + interval '1 day' AS b1,
                x.at + interval '7 days' AS b7,
@@ -113,7 +123,6 @@ BEGIN
           JOIN auth.users a ON a.id = p.auth_user_id
           CROSS JOIN LATERAL (SELECT COALESCE(a.created_at, p.created_at) AS at) x
          WHERE COALESCE(p.is_local, true)
-           AND p.is_suspended IS NOT TRUE
            AND (a.created_at >= v_from OR (a.created_at IS NULL AND p.created_at >= v_from))
            AND x.at <= v_now
     ),
@@ -125,7 +134,7 @@ BEGIN
                bool_or(m.created_at >= cu.b7 AND m.created_at < cu.b30) AS w_d30,
                bool_or(m.created_at >= cu.b30 AND m.created_at < cu.b90) AS w_d90
           FROM public.messages m
-          JOIN cu ON cu.uid = m.user_id AND m.created_at >= cu.signed_up
+          JOIN cu ON cu.uid = m.user_id AND m.created_at >= cu.signed_up AND NOT cu.susp
          WHERE m.created_at >= v_from
            AND NOT COALESCE(m.is_system, false)
          GROUP BY m.user_id
@@ -137,7 +146,7 @@ BEGIN
                bool_or(po.created_at >= cu.b7 AND po.created_at < cu.b30) AS w_d30,
                bool_or(po.created_at >= cu.b30 AND po.created_at < cu.b90) AS w_d90
           FROM public.posts po
-          JOIN cu ON cu.uid = po.author_id AND po.created_at >= cu.signed_up
+          JOIN cu ON cu.uid = po.author_id AND po.created_at >= cu.signed_up AND NOT cu.susp
          WHERE po.created_at >= v_from
            AND po.reblog IS NULL
          GROUP BY po.author_id
@@ -243,10 +252,11 @@ BEGIN
     ),
     pu AS (
         SELECT date_trunc(p_period, cu.signed_up AT TIME ZONE 'UTC') AS period,
-               cu.b1 <= v_now AS e_d1,
-               cu.b7 <= v_now AS e_d7,
-               cu.b30 <= v_now AS e_d30,
-               cu.b90 <= v_now AS e_d90,
+               cu.susp,
+               NOT cu.susp AND cu.b1 <= v_now AS e_d1,
+               NOT cu.susp AND cu.b7 <= v_now AS e_d7,
+               NOT cu.susp AND cu.b30 <= v_now AS e_d30,
+               NOT cu.susp AND cu.b90 <= v_now AS e_d90,
                COALESCE(ma.w_d1, false) OR COALESCE(pa.w_d1, false) AS x_d1,
                COALESCE(ma.w_d7, false) OR COALESCE(pa.w_d7, false) AS x_d7,
                COALESCE(ma.w_d30, false) OR COALESCE(pa.w_d30, false) AS x_d30,
@@ -284,7 +294,11 @@ BEGIN
            count(*) FILTER (WHERE pu.x_first AND pu.x_1h)::integer,
            count(*) FILTER (WHERE pu.x_first AND pu.x_24h)::integer,
            count(*) FILTER (WHERE pu.x_push)::integer,
-           count(*) FILTER (WHERE pu.x_follow)::integer
+           count(*) FILTER (WHERE pu.x_follow)::integer,
+           count(*) FILTER (WHERE pu.x_srv AND NOT pu.susp)::integer,
+           count(*) FILTER (WHERE pu.x_other AND NOT pu.susp)::integer,
+           count(*) FILTER (WHERE pu.x_push AND NOT pu.susp)::integer,
+           count(*) FILTER (WHERE pu.x_follow AND NOT pu.susp)::integer
       FROM generate_series(v_first, v_last, v_step) AS g(period)
       LEFT JOIN cs ON cs.period = g.period
       LEFT JOIN pu ON pu.period = g.period

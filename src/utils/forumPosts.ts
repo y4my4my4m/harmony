@@ -80,7 +80,8 @@ export function splitPosts<T extends ForumPostState & ForumPostOrder>(
 
 /**
  * A fresh first page merged into the loaded rows: known rows take the fresh copy in place, new
- * rows go in front, so the last row stays the oldest loaded one (the next page's cursor).
+ * rows go in front. A row the fresh page bumped keeps its place: the next page's cursor is
+ * pageCursor, not the last row.
  */
 export function mergeFirstPage<T extends { id: string }>(loaded: T[], fresh: T[]): T[] {
   const byId = new Map(fresh.map((row) => [row.id, row]))
@@ -89,4 +90,81 @@ export function mergeFirstPage<T extends { id: string }>(loaded: T[], fresh: T[]
     ...fresh.filter((row) => !known.has(row.id)),
     ...loaded.map((row) => byId.get(row.id) ?? row),
   ]
+}
+
+/** Microseconds since the epoch: timestamptz carries microseconds, Date milliseconds. */
+function micros(value: string): number {
+  const ms = new Date(value).getTime()
+  if (Number.isNaN(ms)) return 0
+  const fraction = /\.(\d+)/.exec(value)?.[1] ?? ''
+  return ms * 1000 + Number(fraction.slice(3, 6).padEnd(3, '0'))
+}
+
+/**
+ * Keyset cursor of the next page: the loaded row lowest in (sort_at, id), as list_forum_posts
+ * orders. The pinned post is outside the keyset (its own arm of the first page). Null without an
+ * unpinned row.
+ */
+export function pageCursor<T extends { id: string; sort_at: string; pinned?: boolean | null }>(rows: T[]): T | null {
+  let oldest: T | null = null
+  let oldestAt = 0
+  for (const row of rows) {
+    if (row.pinned) continue
+    const at = micros(row.sort_at)
+    if (!oldest || at < oldestAt || (at === oldestAt && row.id < oldest.id)) {
+      oldest = row
+      oldestAt = at
+    }
+  }
+  return oldest
+}
+
+/** Fields of a post the threads store draws over its list row, in the groups one write changes together. */
+const LIVE_POST_GROUPS = [
+  ['name'],
+  ['archived', 'auto_archived'],
+  ['locked'],
+  ['pinned'],
+  ['applied_tags'],
+  ['message_count', 'last_message_at'],
+] as const
+
+export type LivePostField = typeof LIVE_POST_GROUPS[number][number]
+export type LivePostState = Partial<Record<LivePostField, unknown>>
+
+/** Copy of the live fields of a post or a held thread entry. */
+export function livePostState(entry: object): LivePostState {
+  const state: LivePostState = {}
+  for (const group of LIVE_POST_GROUPS) {
+    for (const field of group) {
+      const value = (entry as Record<string, unknown>)[field]
+      state[field] = Array.isArray(value) ? [...value] : value
+    }
+  }
+  return state
+}
+
+function sameValue(a: unknown, b: unknown): boolean {
+  if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((x, i) => x === b[i])
+  return a === b
+}
+
+/**
+ * Live fields a list row gives the held entry of its post. `before` is the entry when the read
+ * started, `held` the entry when it answered. A group no write changed in between takes the
+ * row's values; a group written meanwhile, or an entry first held meanwhile, is newer than the
+ * row and keeps its own.
+ */
+export function freshPostFields(row: LivePostState, held: LivePostState, before: LivePostState | undefined): LivePostState {
+  const fresh: LivePostState = {}
+  if (!before) return fresh
+  for (const group of LIVE_POST_GROUPS) {
+    if (group.some((field) => !sameValue(held[field], before[field]))) continue
+    if (group.every((field) => row[field] === undefined || sameValue(held[field], row[field]))) continue
+    for (const field of group) {
+      const value = row[field]
+      if (value !== undefined) fresh[field] = Array.isArray(value) ? [...value] : value
+    }
+  }
+  return fresh
 }

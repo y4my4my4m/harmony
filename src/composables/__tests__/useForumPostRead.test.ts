@@ -1,6 +1,6 @@
 /**
- * A thread view marks the forum post it shows read: on open, when a message arrives, and when
- * the page becomes visible again.
+ * A thread view marks the forum post it shows read: on open, on every reopening, when a message
+ * arrives, and when the page becomes visible again.
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -85,6 +85,34 @@ describe('useForumPostRead', () => {
     await nextTick()
     expect(store.markPostRead).toHaveBeenCalledTimes(2)
     expect(store.markPostRead).toHaveBeenLastCalledWith('b', '2026-12-02T11:00:00Z')
+  })
+
+  it('reads a post opened again at once, before its new replies load', async () => {
+    const state = reactive<State>({ post: { id: 'a', last_message_at: '2026-12-02T10:00:00Z' }, newest: 'm1' })
+    view(state)
+    expect(store.markPostRead).toHaveBeenCalledTimes(1)
+    const shown = state.post
+    state.post = null
+    await nextTick()
+    // A reply arrived while it was closed; the view still holds the replies of the last opening.
+    state.post = { ...shown!, last_message_at: '2026-12-02T11:00:00Z' }
+    await nextTick()
+    expect(store.markPostRead).toHaveBeenCalledTimes(2)
+    expect(store.markPostRead).toHaveBeenLastCalledWith('a', '2026-12-02T11:00:00Z')
+
+    // Closed again at once: the read is out.
+    state.post = null
+    await nextTick()
+    vi.advanceTimersByTime(POST_READ_DELAY_MS * 2)
+    expect(store.markPostRead).toHaveBeenCalledTimes(2)
+  })
+
+  it('reads a post once per opening, and not again for nothing new', async () => {
+    const state = reactive<State>({ post: { id: 'a' }, newest: 'm1' })
+    view(state)
+    document.dispatchEvent(new Event('visibilitychange'))
+    vi.advanceTimersByTime(POST_READ_DELAY_MS * 2)
+    expect(store.markPostRead).toHaveBeenCalledTimes(1)
   })
 
   it('waits for the page to be visible', async () => {

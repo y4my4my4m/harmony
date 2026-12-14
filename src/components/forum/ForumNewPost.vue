@@ -159,9 +159,13 @@ const room = computed(() => mediaRoom({ channelId: props.channelId }))
 const tagMissing = computed(() => props.requireTag && props.tags.length > 0 && tagIds.value.length === 0)
 const canSubmit = computed(() => title.value.trim().length > 0)
 
+const focus = () => titleInput.value?.focus()
+
 onMounted(() => {
-  void nextTick(() => titleInput.value?.focus())
+  void nextTick(focus)
 })
+
+defineExpose({ focus })
 
 const errorText = (failure: unknown): string => {
   const code = forumErrorCode(failure)

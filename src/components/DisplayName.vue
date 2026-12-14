@@ -93,16 +93,20 @@ const resolvedParts = computed<DisplayNamePart[] | undefined>(() => {
 const finalParts = computed<RenderPart[] | undefined>(() => {
   let parts = resolvedParts.value
 
-  // When the cache doesn't have resolved parts, try resolving shortcodes
-  // directly from the plain name. This handles the case where the user
-  // isn't in the cache yet or their displayNameParts weren't resolved
-  // (e.g. emoji service loaded after profile was cached).
+  // Parts the cache lacks are resolved from the plain name: a cached profile's (resolved before
+  // the emoji data loaded; getUserDisplayName has stripped its shortcodes when the instance or the
+  // theme hides custom emoji in names), or the fallback text. Fallback text may name a bridged or
+  // a remote author, whose shortcodes name its own instance's emoji: it draws the unified pack's
+  // emoji and none of this instance's. A caller holding a name's emoji passes `parts`.
+  const user = props.userId ? getUser(props.userId).value : null
   if (!parts || parts.length === 0) {
     const text = plainName.value
     if (!text) return undefined
 
     if (SHORTCODE_REGEX.test(text) && emojiPackLoaded.value) {
-      const resolved = userDataService.resolveDisplayNameParts(text)
+      const resolved = user
+        ? userDataService.resolveDisplayNameParts(text, user.displayNameEmojis)
+        : userDataService.resolveDisplayNameParts(text, undefined, { customEmoji: false })
       if (resolved && resolved.length > 0) {
         parts = resolved
       }

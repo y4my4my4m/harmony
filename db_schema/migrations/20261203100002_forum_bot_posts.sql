@@ -285,9 +285,10 @@ DROP FUNCTION IF EXISTS public.execute_channel_webhook(uuid, text, text, text, t
 -- As 20261010800001_channel_webhooks.sql, with threads and forum posts. p_token_hash: SHA-256
 -- hex of the URL token. p_username and p_avatar_url override the webhook's name and avatar for
 -- this message; blank keeps them. Returns {id, channel_id, thread_id, created_at, name,
--- avatar_url, content}, or NULL when AutoMod drops the message. A new post goes with its
--- dropped first message: the function body is rolled back (SQLSTATE HF001 is its own) and
--- AutoMod's record made again (forum_post_blocked).
+-- avatar_url, content}, or NULL when AutoMod drops the message. AutoMod judges a new post's
+-- first message with its title. A new post goes with its dropped first message: the function
+-- body is rolled back (SQLSTATE HF001 is its own) and AutoMod's record made again
+-- (forum_post_blocked).
 CREATE OR REPLACE FUNCTION public.execute_channel_webhook(
     p_webhook_id uuid,
     p_token_hash text,
@@ -409,9 +410,13 @@ BEGIN
         PERFORM set_config('harmony.automod_noted', '[]', true);
     END IF;
 
+    IF v_title IS NOT NULL THEN
+        PERFORM set_config('harmony.forum_starter', v_thread_id::text, true);
+    END IF;
     INSERT INTO public.messages (channel_id, thread_id, bot_id, content, metadata)
     VALUES (v_hook.channel_id, v_thread_id, v_hook.bot_id, v_parts, v_metadata)
     RETURNING id, created_at INTO v_id, v_created;
+    PERFORM set_config('harmony.forum_starter', '', true);
 
     IF v_id IS NULL THEN
         IF v_title IS NULL THEN
@@ -557,9 +562,10 @@ DROP FUNCTION IF EXISTS public.list_forum_posts(uuid, text, uuid[], text, boolea
 -- The page is one of five arms, chosen by the arguments alone (a one-time filter each): open or
 -- closed posts by activity or creation, each an ordered range of its index, or the search, which
 -- reads every post of the set. The pinned post is a sixth, on the first page of open posts.
+-- Without p_sort the forum's default sort applies (forum_settings.default_sort, else activity).
 CREATE FUNCTION public.list_forum_posts(
     p_channel_id uuid,
-    p_sort text DEFAULT 'activity',
+    p_sort text DEFAULT NULL,
     p_tag_ids uuid[] DEFAULT NULL,
     p_query text DEFAULT NULL,
     p_archived boolean DEFAULT false,
@@ -592,8 +598,9 @@ SECURITY INVOKER
 SET search_path = public, pg_temp
 AS $$
     WITH me AS (SELECT public.get_current_profile_id() AS id),
-    fs AS (SELECT s.default_reaction_emoji, s.default_reaction_emoji_id
+    fs AS (SELECT s.default_reaction_emoji, s.default_reaction_emoji_id, s.default_sort
              FROM public.forum_settings s WHERE s.channel_id = p_channel_id),
+    sorted AS (SELECT COALESCE(p_sort, (SELECT fs.default_sort FROM fs), 'activity') AS sort),
     joined AS (SELECT us.created_at AS at
                  FROM public.channels c
                  JOIN public.user_servers us ON us.server_id = c.server_id
@@ -601,7 +608,7 @@ AS $$
     page AS (
         (SELECT t.*, GREATEST(t.last_message_at, t.created_at) AS sort_key
            FROM public.threads t
-          WHERE p_archived IS NOT TRUE AND p_sort IS DISTINCT FROM 'creation'
+          WHERE p_archived IS NOT TRUE AND (SELECT sorted.sort FROM sorted) IS DISTINCT FROM 'creation'
             AND NULLIF(btrim(COALESCE(p_query, '')), '') IS NULL
             AND t.channel_id = p_channel_id
             AND (t.archived IS NOT TRUE OR t.auto_archived)
@@ -615,7 +622,7 @@ AS $$
         UNION ALL
         (SELECT t.*, t.created_at AS sort_key
            FROM public.threads t
-          WHERE p_archived IS NOT TRUE AND p_sort = 'creation'
+          WHERE p_archived IS NOT TRUE AND (SELECT sorted.sort FROM sorted) = 'creation'
             AND NULLIF(btrim(COALESCE(p_query, '')), '') IS NULL
             AND t.channel_id = p_channel_id
             AND (t.archived IS NOT TRUE OR t.auto_archived)
@@ -629,7 +636,7 @@ AS $$
         UNION ALL
         (SELECT t.*, GREATEST(t.last_message_at, t.created_at) AS sort_key
            FROM public.threads t
-          WHERE p_archived IS TRUE AND p_sort IS DISTINCT FROM 'creation'
+          WHERE p_archived IS TRUE AND (SELECT sorted.sort FROM sorted) IS DISTINCT FROM 'creation'
             AND NULLIF(btrim(COALESCE(p_query, '')), '') IS NULL
             AND t.channel_id = p_channel_id
             AND (t.archived AND NOT t.auto_archived)
@@ -643,7 +650,7 @@ AS $$
         UNION ALL
         (SELECT t.*, t.created_at AS sort_key
            FROM public.threads t
-          WHERE p_archived IS TRUE AND p_sort = 'creation'
+          WHERE p_archived IS TRUE AND (SELECT sorted.sort FROM sorted) = 'creation'
             AND NULLIF(btrim(COALESCE(p_query, '')), '') IS NULL
             AND t.channel_id = p_channel_id
             AND (t.archived AND NOT t.auto_archived)
@@ -658,7 +665,7 @@ AS $$
         -- Search: the title, and the starter's text when it is not encrypted.
         (SELECT x.*
            FROM (SELECT t.*,
-                        CASE WHEN p_sort = 'creation' THEN t.created_at
+                        CASE WHEN (SELECT sorted.sort FROM sorted) = 'creation' THEN t.created_at
                              ELSE GREATEST(t.last_message_at, t.created_at) END AS sort_key
                    FROM public.threads t
                   WHERE NULLIF(btrim(COALESCE(p_query, '')), '') IS NOT NULL
@@ -682,7 +689,7 @@ AS $$
           LIMIT LEAST(GREATEST(COALESCE(p_limit, 30), 1), 100))
         UNION ALL
         (SELECT t.*,
-                CASE WHEN p_sort = 'creation' THEN t.created_at
+                CASE WHEN (SELECT sorted.sort FROM sorted) = 'creation' THEN t.created_at
                      ELSE GREATEST(t.last_message_at, t.created_at) END AS sort_key
            FROM public.threads t
           WHERE p_archived IS NOT TRUE AND p_before_at IS NULL

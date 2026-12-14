@@ -11,10 +11,13 @@ import { bridgedMessageAuthor } from '../bridge/bridgeAuthors.js'
 import { bridgeMappingOf } from '../bridge/bridgeMapping.js'
 import {
   type ConsentSource,
+  bridgeReaders,
   consentSubjects,
   consentingReaders,
   WITHHELD_THREAD_NAME,
   namedThreadId,
+  threadNameSubjects,
+  threadNameWithheldAmong,
   threadNameWithheldFrom,
   withoutThreadName,
 } from '../bridge/memberConsent.js'
@@ -131,6 +134,7 @@ interface ThreadStateRow extends Record<string, unknown> {
   id: string
   channel_id: string
   parent_message_id: string | null
+  created_by: string | null
   name: string
   archived: boolean | null
   locked: boolean | null
@@ -462,10 +466,13 @@ export class EventDispatcher {
    * THREAD_UPDATE to the bots reading each thread's channel: the thread object of GET /threads/:id.
    * A bridge reader the name is withheld from gets WITHHELD_THREAD_NAME; the bot whose Discord
    * bridge paired the thread gets its discord_thread_id, every other reader null. Answers the rows
-   * whose server, readers or dispatch failed; throws when the pairs cannot be read.
+   * whose server, readers, name consent or dispatch failed: an unknown consent sends no name.
+   * Throws when the pairs cannot be read.
    */
   private async dispatchThreadUpdates(rows: ThreadStateRow[]): Promise<FeedFailure<ThreadStateRow>[]> {
     const pairs = await this.discordThreadPairs(rows.map((r) => r.id))
+    // The page's starter messages, one read, made for the first row a bridge reads.
+    let subjects: Promise<Map<string, string[]>> | null = null
     const failed: FeedFailure<ThreadStateRow>[] = []
     for (const row of rows) {
       try {
@@ -473,7 +480,10 @@ export class EventDispatcher {
         if (!serverId) continue
         const readers = await this.resolveReaders(serverId, row.channel_id, undefined, true)
         if (readers.length === 0) continue
-        const withheld = (await threadNameWithheldFrom(readers, serverId, row.channel_id, [row.id])).get(row.id) ?? new Set<string>()
+        const bridges = await bridgeReaders(readers, row.channel_id, true)
+        const withheld = bridges.length === 0
+          ? new Set<string>()
+          : await threadNameWithheldAmong(bridges, serverId, row.channel_id, (await (subjects ??= threadNameSubjects(rows))).get(row.id), true)
         const pair = pairs.get(row.id) ?? null
         const payload = (named: boolean, paired: boolean): Record<string, unknown> => ({
           id: row.id,

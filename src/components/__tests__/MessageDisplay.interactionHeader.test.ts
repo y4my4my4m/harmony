@@ -64,8 +64,10 @@ vi.mock('@/stores/useBotInteractions', () => ({
   interactionTime: (row: { at: number; replies: Array<{ created_at: string }> }) =>
     row.replies[0] ? Date.parse(row.replies[0].created_at) : row.at,
 }))
+// allMessagesLoaded: the channel list reaches the channel's first message.
+const chatPaging = vi.hoisted(() => ({ allMessagesLoaded: true }))
 vi.mock('@/stores/useChat', () => ({
-  useChatStore: () => loose({ hasNewerMessages: false, allMessagesLoaded: true, loadingOlderMessages: false }),
+  useChatStore: () => loose({ hasNewerMessages: false, allMessagesLoaded: chatPaging.allMessagesLoaded, loadingOlderMessages: false }),
 }))
 vi.mock('@/stores/useDM', () => ({ useDMStore: () => loose({ allMessagesLoaded: true, hasNewerMessages: false }) }))
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => loose({ session: { user: { id: 'auth-1' } } }) }))
@@ -179,6 +181,7 @@ afterEach(() => {
   interactionRows.value = []
   interactionStore.resync.mockClear()
   interactionStore.noteMessage.mockClear()
+  chatPaging.allMessagesLoaded = true
 })
 
 // DisplayName as its props: the name the user cache gives, the server and colour it was asked for.
@@ -273,6 +276,19 @@ describe('MessageDisplay slash command lines', () => {
     interactionRows.value = [line('r1', 20)]
     await mountList([message('m1', 0), message('m2', 10)])
     expect(rowKeys()).toEqual(['msg-m1', 'msg-m2', 'interaction-r1'])
+  })
+
+  it('leaves out a line older than the oldest loaded message while older pages exist', async () => {
+    interactionRows.value = [line('r0', -5), line('r1', 5)]
+    chatPaging.allMessagesLoaded = false
+    await mountList([message('m1', 0), message('m2', 10)])
+    expect(rowKeys()).toEqual(['msg-m1', 'interaction-r1', 'msg-m2'])
+  })
+
+  it('leads the list with that line once the channel\'s first message is loaded', async () => {
+    interactionRows.value = [line('r0', -5)]
+    await mountList([message('m1', 0), message('m2', 10)])
+    expect(rowKeys()).toEqual(['interaction-r0', 'msg-m1', 'msg-m2'])
   })
 
   it('heads the message after a line, which stands between it and the one before', async () => {

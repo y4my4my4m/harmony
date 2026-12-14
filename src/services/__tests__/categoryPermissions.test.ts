@@ -176,11 +176,22 @@ describe('rebaseTemplate', () => {
   })
 })
 
+/** supabase.rpc's builder: setHeader records the header; awaiting it answers `result`. */
+function rpcAnswering(result: unknown): Array<[string, string]> {
+  const headers: Array<[string, string]> = []
+  const builder = {
+    setHeader: (name: string, value: string) => { headers.push([name, value]); return builder },
+    then: (ok: (v: unknown) => unknown, bad: (e: unknown) => unknown) => Promise.resolve(result).then(ok, bad),
+  }
+  vi.mocked(supabase.rpc).mockReturnValue(builder as any)
+  return headers
+}
+
 describe('category permission RPCs', () => {
   beforeEach(() => vi.mocked(supabase.rpc).mockReset())
 
   it('set_category_permissions returns the channels it synced', async () => {
-    vi.mocked(supabase.rpc).mockResolvedValue({ data: { category_id: 'k', synced_channel_ids: ['c1'] }, error: null } as any)
+    rpcAnswering({ data: { category_id: 'k', synced_channel_ids: ['c1'] }, error: null })
     await expect(setCategoryPermissions('k', [role(EVERYONE, 0, 2)])).resolves.toEqual(['c1'])
     expect(supabase.rpc).toHaveBeenCalledWith('set_category_permissions', {
       p_category_id: 'k',
@@ -188,8 +199,15 @@ describe('category permission RPCs', () => {
     })
   })
 
+  it('set_category_permissions names bits 0 to 32 in the harmony-permission-bits preference', async () => {
+    const headers = rpcAnswering({ data: { category_id: 'k', synced_channel_ids: [] }, error: null })
+    // MANAGE_THREADS (bit 32) alone: the instance keeps it only from a save that names it.
+    await setCategoryPermissions('k', [role('mods', 4294967296)])
+    expect(headers).toEqual([['Prefer', 'harmony-permission-bits=8589934591']])
+  })
+
   it('a refusal throws', async () => {
-    vi.mocked(supabase.rpc).mockResolvedValue({ data: null, error: { code: '42501', message: 'no' } } as any)
+    rpcAnswering({ data: null, error: { code: '42501', message: 'no' } })
     await expect(setCategoryPermissions('k', [])).rejects.toMatchObject({ code: '42501' })
   })
 

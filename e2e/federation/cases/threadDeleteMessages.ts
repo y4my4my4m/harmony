@@ -3,14 +3,16 @@
 //
 // Hosted here (the private server, the peer's user an accepted member):
 //   - fx_alice deletes her thread of two messages through PostgREST: the thread and both
-//     messages are gone. A Delete of each message and the thread's Delete are read off
-//     federation_jobs (JobTap) and handed to their handlers, as the worker would after BullMQ,
-//     and the peer's shared inbox receives the Group's Delete of each message and of the
-//     ChatThread: an instance that keeps the messages of a deleted thread is told of each.
+//     messages are gone. The thread's Delete is read off federation_jobs (JobTap) and handed to
+//     its handler, as the worker would after BullMQ; no Delete of a message is queued. The
+//     peer's shared inbox receives the Group's Delete of the ChatThread alone, with
+//     harmony:withMessages true: a copy on 1.9.10 deletes the thread's messages with it, one on an
+//     older version keeps them in the channel.
 //
 // Hosted by the peer (its Group, fx_bob a member of the copy):
-//   - the Group's Delete of a copy's thread removes it with the peer user's message and
-//     fx_bob's reply in it, leaves the channel's notice, and queues no Delete back.
+//   - the Group's Delete of a copy's thread with harmony:withMessages removes it with the peer
+//     user's message and fx_bob's reply in it, leaves the channel's notice, and queues no Delete
+//     back.
 
 import crypto from 'node:crypto'
 import path from 'node:path'
@@ -62,25 +64,22 @@ export async function caseThreadDeleteMessages(ctx: EmptyThreadContext): Promise
     eq(removed.data?.length, 1, 'fx_alice deletes the thread')
     eq(await rows([first, second]), 0, 'its two messages are gone')
 
-    const messageJobs = [
-      await tap.take((j) => j.name === 'federate-channel-message-delete' && j.data?.message_id === first),
-      await tap.take((j) => j.name === 'federate-channel-message-delete' && j.data?.message_id === second),
-    ]
     const threadJob = await tap.take((j) => j.name === 'federate-thread' && j.data?.type === 'delete' && j.data?.thread_id === hostedThread)
-    assert(messageJobs[0] && messageJobs[1], 'a Delete of each message is queued')
-    assert(threadJob, 'and the thread\'s Delete')
+    assert(threadJob, 'the thread\'s Delete is queued')
+    eq(await tap.take((j) => j.name === 'federate-channel-message-delete'
+      && (j.data?.message_id === first || j.data?.message_id === second), 2000), null,
+      'and no Delete of its messages')
 
     const n = peer.captured.length
-    const { handleChannelMessageDeleteJob } = await backend('queue/handlers/channelMessageHandler.ts')
-    for (const job of messageJobs) if (job) await handleChannelMessageDeleteJob(job.data)
     if (threadJob) {
       const { handleThreadJob } = await backend('queue/handlers/threadHandler.ts')
       await handleThreadJob(threadJob.data)
     }
-    const expected = [
+    const expected = [`https://${ctx.instanceDomain}/threads/${hostedThread}`]
+    const told = [
       `https://${ctx.instanceDomain}/messages/${first}`,
       `https://${ctx.instanceDomain}/messages/${second}`,
-      `https://${ctx.instanceDomain}/threads/${hostedThread}`,
+      ...expected,
     ]
     const deletes = () => peer.captured.slice(n)
       .filter((c) => c.url === '/inbox')
@@ -89,10 +88,12 @@ export async function caseThreadDeleteMessages(ctx: EmptyThreadContext): Promise
     const objectOf = (body: { object?: string | { id?: string } }) =>
       typeof body.object === 'string' ? body.object : body.object?.id
     for (let i = 0; i < 50 && !expected.every((url) => deletes().some((body) => objectOf(body) === url)); i++) await sleep(100)
-    const received = deletes().filter((body) => expected.includes(objectOf(body) ?? ''))
-    eq(received.map(objectOf).sort().join(' '), [...expected].sort().join(' '),
-      'the peer\'s shared inbox receives one Delete of each message and one of the ChatThread')
+    const received = deletes().filter((body) => told.includes(objectOf(body) ?? ''))
+    eq(received.map(objectOf).join(' '), expected.join(' '),
+      'the peer\'s shared inbox receives one Delete, of the ChatThread')
     eq([...new Set(received.map((body) => body.actor))].join(' '), group, 'each is the Group\'s')
+    const threadDelete = received.find((body) => objectOf(body) === `https://${ctx.instanceDomain}/threads/${hostedThread}`)
+    eq(threadDelete?.object?.['harmony:withMessages'], true, 'the ChatThread\'s Delete names its messages as going with it')
 
     // Hosted by the peer ----------------------------------------------------------------------
     const peerThread = crypto.randomUUID()
@@ -124,7 +125,10 @@ export async function caseThreadDeleteMessages(ctx: EmptyThreadContext): Promise
       id: `${peer.groupUrl}/activities/delete-${crypto.randomUUID()}`,
       type: 'Delete',
       actor: peer.groupUrl,
-      object: { type: 'ChatThread', id: `${peer.base}/threads/${peerThread}`, context: `${peer.groupUrl}/channels/${ids.remoteChannel}` },
+      object: {
+        type: 'ChatThread', id: `${peer.base}/threads/${peerThread}`, context: `${peer.groupUrl}/channels/${ids.remoteChannel}`,
+        'harmony:withMessages': true,
+      },
     })
     eq(await deliver(ctx.post, ctx.signedHeaders, `${ctx.localUrl}/inbox`, body, peer.groupKey.privateKey, `${peer.groupUrl}#main-key`),
       202, 'the Group\'s Delete of the copy\'s thread is taken (202)')

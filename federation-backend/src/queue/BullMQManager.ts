@@ -607,6 +607,10 @@ class BullMQManagerService {
       await this.addJob('federate-report', { type: 'update', target: 'resolution', report_id: row.id });
     }
 
+    // Forum posts of servers hosted here that wait for their ChatThread (threadStubs.ts).
+    const { sweepUnsettledPosts } = await import('../activitypub/threadStubs.js');
+    await sweepUnsettledPosts(supabase).catch((err: Error) => logger.warn(`Unsettled posts not swept: ${err.message}`));
+
     // Sweep posts
     const { data: pendingPosts } = await supabase
       .from('posts')

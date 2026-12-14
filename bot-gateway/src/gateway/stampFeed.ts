@@ -20,6 +20,19 @@ export function microsTimestamp(micros: number): string {
 const NIL_UUID = '00000000-0000-0000-0000-000000000000'
 // Keys remembered as handed over. A pass over more rows than this hands the oldest over again.
 const SEEN_MAX = 200_000
+// feed_snapshot (20261214100003): { now, xmin, next }, xid8 as decimal text.
+const SNAPSHOT_RPC = 'feed_snapshot'
+const XID8 = /^\d{1,20}$/
+// A transaction open longer than this behind the clock stops holding the window: rows it commits
+// stamped before then are not handed over. Bounds each pass's re-read to this much of the feed.
+const HOLD_MAX_MS = 10 * 60 * 1000
+
+/** The database clock, the oldest transaction id running at it, and an id taken after it. */
+interface Snapshot {
+  clockMicros: number
+  xmin: bigint
+  next: bigint
+}
 
 export interface StampFeedOptions {
   /** The event the feed's rows become; names them in logs. */
@@ -35,7 +48,7 @@ export interface StampFeedOptions {
   key: string
   page?: number
   pagesPerTick?: number
-  /** Rows commit after their stamp: each pass starts this far behind the clock of the one before. */
+  /** Each pass starts this far behind the cursor. */
   overlapMs?: number
   /** Handovers of a row before it is dropped. */
   attempts?: number
@@ -55,9 +68,13 @@ function reason(error: unknown): string {
  * Rows of a table whose stamp column moved since the feed started, each (row, stamp) handed over
  * until its handler delivers it, `attempts` times at most. A pass reads (stamp, key) order from
  * `overlapMs` behind the cursor to the end of the feed, `pagesPerTick` pages a poll; a pass cut
- * short continues at its keyset position on the next poll. The cursor is the database clock at the
- * first read of the last finished pass: a row that commits later is stamped inside the overlap. A
- * row that fails holds the pass at its page. As EventDispatcher.pollMessageChanges.
+ * short continues at its keyset position on the next poll. A row that fails holds the pass at its
+ * page. As EventDispatcher.pollMessageChanges.
+ *
+ * Rows commit after their stamp. Each pass starts under a feed_snapshot: its clock, with the id
+ * taken after it (next), becomes a checkpoint when the pass finishes. A pass whose snapshot's xmin
+ * is at or past a checkpoint's next has read every row stamped up to that checkpoint's clock, and
+ * the cursor moves there when it finishes. A long transaction holds the cursor, HOLD_MAX_MS at most.
  */
 export class StampFeed<T extends Record<string, unknown>> {
   private readonly page: number
@@ -67,8 +84,11 @@ export class StampFeed<T extends Record<string, unknown>> {
   /** Null until started. Stamps at or before the floor predate start. */
   private cursorMicros: number | null = null
   private floorMicros = 0
-  /** The unfinished pass: the position its next read follows, and the clock of its first read. */
-  private pass: { at: string; id: string; clockMicros: number | null } | null = null
+  /** The unfinished pass: the position its next read follows, and the snapshot it started under. */
+  private pass: { at: string; id: string; snapshot: Snapshot } | null = null
+  /** Clocks of finished passes whose transactions may still be running, oldest first. */
+  private checkpoints: Array<{ clockMicros: number; next: bigint }> = []
+  private holding = false
   /** key -> stamp handed over, for rows at or after the window start. */
   private readonly seen = new Map<string, number>()
   /** key -> failed handovers of that stamp, for the page the pass is held at. */
@@ -102,7 +122,12 @@ export class StampFeed<T extends Record<string, unknown>> {
   async poll(handle: (rows: T[]) => Promise<ReadonlyArray<FeedFailure<T>> | void>): Promise<void> {
     if (this.cursorMicros === null) return
     const { name, rpc, column, key } = this.opts
-    const pass = this.pass ??= { at: microsTimestamp(this.windowStart()), id: NIL_UUID, clockMicros: null }
+    if (!this.pass) {
+      const snapshot = await this.snapshot()
+      if (!snapshot) return
+      this.pass = { at: microsTimestamp(this.windowStart()), id: NIL_UUID, snapshot }
+    }
+    const pass = this.pass
     for (let page = 0; page < this.pagesPerTick; page++) {
       const { data, error } = await supabase
         .rpc(rpc, { p_after_at: pass.at, p_after_id: pass.id, p_limit: this.page })
@@ -111,7 +136,6 @@ export class StampFeed<T extends Record<string, unknown>> {
         console.error(`${name} feed:`, error?.message ?? 'malformed answer')
         return
       }
-      pass.clockMicros ??= timestampMicros(data.now)
       const rows = data.rows as T[]
       const fresh = rows.filter((row) => {
         const micros = timestampMicros(String(row[column]))
@@ -124,12 +148,44 @@ export class StampFeed<T extends Record<string, unknown>> {
         pass.id = String(last[key])
       }
       if (rows.length < this.page) {
-        if (pass.clockMicros > this.cursorMicros) this.cursorMicros = pass.clockMicros
+        this.finish(pass.snapshot)
         this.pass = null
         this.prune()
         return
       }
     }
+  }
+
+  /** feed_snapshot; null, logged, when it fails. */
+  private async snapshot(): Promise<Snapshot | null> {
+    const { data, error } = await supabase
+      .rpc(SNAPSHOT_RPC)
+      .then((answer) => answer, (thrown) => ({ data: null, error: { message: reason(thrown) } }))
+    if (error || typeof data?.now !== 'string' || !XID8.test(String(data.xmin)) || !XID8.test(String(data.next))) {
+      console.error(`${this.opts.name} feed:`, error?.message ?? 'malformed snapshot')
+      return null
+    }
+    return { clockMicros: timestampMicros(data.now), xmin: BigInt(data.xmin), next: BigInt(data.next) }
+  }
+
+  /** Moves the cursor past the checkpoints the finished pass, read under `snapshot`, covered. */
+  private finish(snapshot: Snapshot) {
+    let cursor = this.cursorMicros!
+    while (this.checkpoints.length > 0 && this.checkpoints[0].next <= snapshot.xmin) {
+      cursor = Math.max(cursor, this.checkpoints.shift()!.clockMicros)
+    }
+    // Every transaction below next had ended: this pass saw every row stamped up to its own clock.
+    if (snapshot.xmin >= snapshot.next) cursor = Math.max(cursor, snapshot.clockMicros)
+    else this.checkpoints.push({ clockMicros: snapshot.clockMicros, next: snapshot.next })
+    const held = this.checkpoints.length > 0 && snapshot.clockMicros - cursor > HOLD_MAX_MS * 1000
+    if (held && !this.holding) {
+      console.error(`${this.opts.name} feed: a transaction open over ${HOLD_MAX_MS / 60_000} minutes; rows it commits stamped before ${microsTimestamp(snapshot.clockMicros - HOLD_MAX_MS * 1000)} are not sent`)
+    }
+    this.holding = held
+    while (this.checkpoints.length > 0 && snapshot.clockMicros - cursor > HOLD_MAX_MS * 1000) {
+      cursor = Math.max(cursor, this.checkpoints.shift()!.clockMicros)
+    }
+    this.cursorMicros = cursor
   }
 
   /** Marks the rows `handle` delivers or that used their attempts; the number left for the next poll. */

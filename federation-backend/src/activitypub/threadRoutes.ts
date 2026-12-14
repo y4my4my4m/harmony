@@ -11,6 +11,11 @@
  * may not read answer the same 404. A thread opened on another instance keeps that
  * instance's id and is listed by id only; /threads/<id> serves the threads this instance
  * named. Only ActivityPub media types are served: 406 otherwise, as /messages/<id>.
+ *
+ * /threads/<id> also serves a thread a member here opened in a remote server's copy to that
+ * server's host, signed by the host's instance actor or the server's Group: the host opens a forum
+ * post with its first message under the ChatThread read from its creator's instance
+ * (threadStubs.ts readPostFromCreator). Another account on the host gets the same 404.
  */
 
 import { Router, Request, Response } from 'express';
@@ -21,6 +26,9 @@ import { sameUrl } from '../utils/apOrigin.js';
 import { isPublicView, loadGroupAccess, readableChannelIds, verifiedSigner } from './groupAccess.js';
 import { threadToActivityPub } from './ThreadActivityHandler.js';
 import { HARMONY_NS } from './harmonyContext.js';
+import { remoteServerHosts, type ChannelWriteServer } from './channelWriteAuthz.js';
+import { isServerBlockedHere } from './instanceServerBlocks.js';
+import { INSTANCE_ACTOR_USERNAME } from './InstanceActor.js';
 
 const router = Router();
 
@@ -101,6 +109,35 @@ async function readableChannel(req: Request, channelId: string): Promise<Readabl
   };
 }
 
+/** A channel of a remote server's copy, when the request's signer is that server's Group or its host's instance actor. */
+async function hostReadableCopyChannel(req: Request, channelId: string): Promise<ReadableChannel | null> {
+  const supabase = getSupabaseClient();
+  const { data: channel } = await supabase
+    .from('channels')
+    .select('id, name, server_id, ap_id')
+    .eq('id', channelId)
+    .maybeSingle();
+  if (!channel?.server_id) return null;
+  const { data: server } = await supabase
+    .from('servers')
+    .select('id, is_local_server, ap_id, host_domain, federation_domain')
+    .eq('id', channel.server_id)
+    .maybeSingle();
+  if (!server || server.is_local_server !== false) return null;
+  const signer = await verifiedSigner(req);
+  let signerUrl: URL | null = null;
+  try {
+    signerUrl = signer ? new URL(signer) : null;
+  } catch {
+    signerUrl = null;
+  }
+  if (!signer || !signerUrl || !remoteServerHosts(server as ChannelWriteServer).has(signerUrl.hostname.toLowerCase())) return null;
+  const groupSigner = typeof server.ap_id === 'string' && sameUrl(signer, server.ap_id);
+  if (!groupSigner && signerUrl.pathname !== `/users/${INSTANCE_ACTOR_USERNAME}`) return null;
+  if (await isServerBlockedHere(supabase, server.id)) return null;
+  return { id: channel.id, name: channel.name, server_id: channel.server_id, ap_id: channel.ap_id, shareable: false };
+}
+
 /** The thread's id is this instance's URL for its row. */
 function ownThread(thread: any): boolean {
   return !thread.ap_id || sameUrl(thread.ap_id, `${base()}/threads/${thread.id}`);
@@ -148,7 +185,9 @@ router.get(
       return;
     }
     const thread = await loadThread(req.params.threadId);
-    const channel = thread ? await readableChannel(req, thread.channel_id) : null;
+    const channel = thread
+      ? (await readableChannel(req, thread.channel_id)) ?? (await hostReadableCopyChannel(req, thread.channel_id))
+      : null;
     if (!thread || !channel) {
       notFound(res);
       return;

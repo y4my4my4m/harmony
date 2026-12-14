@@ -923,6 +923,7 @@ import { namedDownloadUrl, saveFile } from '@/services/downloads';
 import { useLightbox } from '@/composables/useLightbox';
 import { chatLightboxEntries, chatMediaKey, type ChatLightboxHelpers } from '@/utils/messageLightboxMedia';
 import DriveGoneFile from '@/components/drive/DriveGoneFile.vue';
+import { refusedDriveLink } from '@/services/drive/remoteDriveFiles';
 import { musicEmbedFor } from '@/utils/musicEmbeds';
 import { messageMediaUploadState } from '@/services/messageMediaUpload';
 import {
@@ -1540,6 +1541,32 @@ export default defineComponent({
     // text-only readers.
     const roleMenu = computed(() => roleMenuPartOf(props.content));
 
+    // A Drive file of another instance whose url answers 403 or 404 (remoteDriveFiles) reads as
+    // its link, a plain link without preview, on a line of its own as the file stood; it is
+    // dropped when the message holds that link.
+    const withRefusedDriveFilesAsLinks = (parts: MessagePart[]): MessagePart[] => {
+      const links = parts.map((part) => refusedDriveLink(part));
+      if (!links.some(Boolean)) return parts;
+      const written = new Set(parts.flatMap((part) =>
+        part && typeof part === 'object' && part.type === 'url' ? [part.url] : []));
+      const out: MessagePart[] = [];
+      parts.forEach((part, i) => {
+        const link = links[i];
+        if (!link) {
+          out.push(part);
+          return;
+        }
+        if (written.has(link)) return;
+        const before = out[out.length - 1];
+        if (before && typeof before === 'object' && (before.type === 'text' || before.type === 'url')
+            && !(before.type === 'text' && /\n$/.test(before.text ?? ''))) {
+          out.push({ type: 'text', text: '\n' } as MessagePart);
+        }
+        out.push({ type: 'url', url: link, preview: false } as MessagePart);
+      });
+      return out;
+    };
+
     const displayContent = computed(() => {
       if (props.encrypted && !props.decrypted) return undecryptedDisplayParts(props.content);
       if (pollPartOf(props.content)) {
@@ -1549,8 +1576,9 @@ export default defineComponent({
       if (roleMenu.value) {
         return props.content.filter((part) => part && typeof part === 'object' && part.type === 'role_menu');
       }
-      const content = withUnmatchedMentionsAsText(withoutStickerFallbacks(withCardsDrawn(props.content, props.cards)));
-      if (props.mediaHidden) return withMediaHidden(content);
+      const drawn = withUnmatchedMentionsAsText(withoutStickerFallbacks(withCardsDrawn(props.content, props.cards)));
+      if (props.mediaHidden) return withMediaHidden(drawn);
+      const content = withRefusedDriveFilesAsLinks(drawn);
       return groupMediaGalleryParts(
         coalesceInlineContentForMarkdown(
           embedsSuppressed.value

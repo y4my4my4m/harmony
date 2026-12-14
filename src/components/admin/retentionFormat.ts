@@ -14,16 +14,16 @@ export interface RetentionMetric {
  * rate counts a suspended account.
  */
 export const RETENTION_METRICS: readonly RetentionMetric[] = [
-  { key: 'joinedServer', numerator: 'joined_server', denominator: 'not_suspended' },
-  { key: 'joinedOther', numerator: 'joined_other_server', denominator: 'not_suspended' },
+  { key: 'joinedServer', numerator: 'joined_server_not_suspended', denominator: 'not_suspended' },
+  { key: 'joinedOther', numerator: 'joined_other_server_not_suspended', denominator: 'not_suspended' },
   { key: 'wroteDay1', numerator: 'wrote_day1', denominator: 'day1_eligible' },
   { key: 'activeDays1to7', numerator: 'active_days1_7', denominator: 'days1_7_eligible' },
   { key: 'activeDays8to30', numerator: 'active_days8_30', denominator: 'days8_30_eligible' },
   { key: 'activeDays31to90', numerator: 'active_days31_90', denominator: 'days31_90_eligible' },
   { key: 'answered1h', numerator: 'answered_1h', denominator: 'first_message_eligible' },
   { key: 'answered24h', numerator: 'answered_24h', denominator: 'first_message_eligible' },
-  { key: 'push', numerator: 'has_push', denominator: 'not_suspended' },
-  { key: 'follows', numerator: 'follows_anyone', denominator: 'not_suspended' },
+  { key: 'push', numerator: 'has_push_not_suspended', denominator: 'not_suspended' },
+  { key: 'follows', numerator: 'follows_anyone_not_suspended', denominator: 'not_suspended' },
 ]
 
 const COUNT_KEYS: readonly CohortCountKey[] = [
@@ -31,6 +31,8 @@ const COUNT_KEYS: readonly CohortCountKey[] = [
   'day1_eligible', 'wrote_day1', 'days1_7_eligible', 'active_days1_7',
   'days8_30_eligible', 'active_days8_30', 'days31_90_eligible', 'active_days31_90',
   'first_message_eligible', 'answered_1h', 'answered_24h', 'has_push', 'follows_anyone',
+  'joined_server_not_suspended', 'joined_other_server_not_suspended', 'has_push_not_suspended',
+  'follows_anyone_not_suspended',
 ]
 
 /** Below this many accounts in a rate's denominator one account moves it by more than 10 points. */

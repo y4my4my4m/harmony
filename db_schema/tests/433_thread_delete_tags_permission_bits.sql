@@ -147,21 +147,24 @@ SELECT is((SELECT count(*)::int FROM public.threads WHERE id = current_setting('
           + (SELECT count(*)::int FROM public.messages WHERE id = 'd4330000-0000-0000-0000-000000000014'),
           0, 'the emptied thread and its deleted row are gone');
 
--- A message hard-deleted with the thread it started.
+-- A message hard-deleted with the thread it started: another member's reply stays in the channel.
 INSERT INTO public.messages (id, channel_id, user_id, content) VALUES
   ('d4330000-0000-0000-0000-000000000020', '66666666-0000-0000-0000-000000000006',
    '22222222-0000-0000-0000-000000000002', '[{"type":"text","text":"starter, removed"}]');
 SELECT tests.authenticate_as('bbbbbbbb-0000-0000-0000-000000000002');
 SELECT set_config('t.cascade', public.create_thread('d4330000-0000-0000-0000-000000000020', 'Cascade', 1440)::text, true);
+SELECT tests.authenticate_as('aaaaaaaa-0000-0000-0000-000000000001');
 INSERT INTO public.messages (id, channel_id, thread_id, user_id, content) VALUES
   ('d4330000-0000-0000-0000-000000000021', '66666666-0000-0000-0000-000000000006', current_setting('t.cascade')::uuid,
-   '22222222-0000-0000-0000-000000000002', '[{"type":"text","text":"reply under a removed starter"}]');
+   '11111111-0000-0000-0000-000000000001', '[{"type":"text","text":"reply under a removed starter"}]');
 SELECT tests.clear_authentication();
 SET LOCAL ROLE service_role;
 DELETE FROM public.messages WHERE id = 'd4330000-0000-0000-0000-000000000020';
 RESET ROLE;
-SELECT is((SELECT count(*)::int FROM public.messages WHERE id = 'd4330000-0000-0000-0000-000000000021'), 0,
-          'a thread that goes with its hard-deleted starter takes its replies');
+SELECT is((SELECT channel_id::text || '/' || COALESCE(thread_id::text, 'top level') || '/' || is_deleted::text
+             FROM public.messages WHERE id = 'd4330000-0000-0000-0000-000000000021'),
+          '66666666-0000-0000-0000-000000000006/top level/false',
+          'a thread that goes with its hard-deleted starter leaves its replies to the channel');
 
 -- A channel deleted with a thread that holds messages.
 INSERT INTO public.channels (id, server_id, name, type) VALUES
@@ -178,7 +181,7 @@ SELECT lives_ok(
 SELECT is(pg_temp.rows_in('d4330000-0000-0000-0000-0000000000d1'), 0, 'its messages go with it');
 
 -- ---------------------------------------------------------------------------
--- A federated host: each live message queues its Delete, then the thread's.
+-- A federated host: the thread's Delete stands for its messages.
 -- ---------------------------------------------------------------------------
 UPDATE public.servers SET federation_enabled = true WHERE id = '55555555-0000-0000-0000-000000000005';
 
@@ -209,21 +212,19 @@ SELECT tests.clear_authentication();
 SELECT is(pg_temp.rows_in('d4330000-0000-0000-0000-0000000000f1'), 0, 'every row of the post is gone');
 SELECT is(pg_temp.message_deletes(ARRAY[current_setting('t.fed_starter')::uuid,
                                         'd4330000-0000-0000-0000-000000000031']::uuid[]),
-          2, 'each live message queues one Delete');
+          0, 'a live message queues no Delete of its own');
 SELECT is(pg_temp.message_deletes(ARRAY['d4330000-0000-0000-0000-000000000032',
                                         'd4330000-0000-0000-0000-000000000033']::uuid[]),
           0, 'a message deleted before and a system row queue none');
 SELECT is((SELECT array_agg(name ORDER BY seq) FROM tests.fed_jobs WHERE name LIKE 'federate-%'),
-          ARRAY['federate-channel-message-delete', 'federate-channel-message-delete', 'federate-thread'],
-          'the messages'' Deletes are queued before the thread''s');
-SELECT is((SELECT data FROM tests.fed_jobs
-            WHERE name = 'federate-channel-message-delete'
-              AND data ->> 'message_id' = 'd4330000-0000-0000-0000-000000000031'),
-          jsonb_build_object('type', 'delete', 'message_id', 'd4330000-0000-0000-0000-000000000031',
+          ARRAY['federate-thread'],
+          'the thread''s Delete is the one federation job');
+SELECT is((SELECT data - 'ap_id' - 'created_by' FROM tests.fed_jobs WHERE name = 'federate-thread'),
+          jsonb_build_object('type', 'delete', 'thread_id', current_setting('t.fed'),
                              'channel_id', 'd4330000-0000-0000-0000-0000000000f1',
-                             'user_id', '22222222-0000-0000-0000-000000000002', 'ap_id', null,
-                             'server_id', '55555555-0000-0000-0000-000000000005', 'server_is_local', true),
-          'a message''s Delete is the one its own deletion queues');
+                             'server_id', '55555555-0000-0000-0000-000000000005', 'server_is_local', true,
+                             'keeps_messages', false),
+          'it names the post, its messages going with it');
 
 UPDATE public.servers SET federation_enabled = false WHERE id = '55555555-0000-0000-0000-000000000005';
 
@@ -300,7 +301,7 @@ UPDATE public.channel_permission_overrides SET allow_permissions = 4096, deny_pe
  WHERE id = 'd4330000-0000-0000-0000-0000000000b3';
 SELECT is((SELECT allow_permissions || '/' || deny_permissions FROM public.channel_permission_overrides
             WHERE id = 'd4330000-0000-0000-0000-0000000000b3'),
-          '4294971392/0', 'an override''s allow keeps MANAGE_THREADS');
+          '4096/0', 'an override''s allow that drops MANAGE_CHANNELS drops MANAGE_THREADS with it');
 UPDATE public.channel_permission_overrides SET allow_permissions = 0, deny_permissions = 4
  WHERE id = 'd4330000-0000-0000-0000-0000000000b4';
 SELECT is((SELECT allow_permissions || '/' || deny_permissions FROM public.channel_permission_overrides
@@ -327,13 +328,13 @@ UPDATE public.server_roles SET permissions = 4096 WHERE id = 'd4330000-0000-0000
 SELECT is((SELECT permissions FROM public.server_roles WHERE id = 'd4330000-0000-0000-0000-0000000000b2'),
           4294971396, 'a write naming one bit changes that bit');
 SELECT set_config('request.headers', '{"prefer": "harmony-permission-bits=all"}', true);
-UPDATE public.server_roles SET permissions = 0 WHERE id = 'd4330000-0000-0000-0000-0000000000b2';
+UPDATE public.server_roles SET permissions = 4 WHERE id = 'd4330000-0000-0000-0000-0000000000b2';
 SELECT is((SELECT permissions FROM public.server_roles WHERE id = 'd4330000-0000-0000-0000-0000000000b2'),
-          4294967296, 'a preference that is no mask names bits 0 to 31');
+          4294967300, 'a preference that is no mask names bits 0 to 31');
 SELECT set_config('request.headers', '', true);
 UPDATE public.server_roles SET color = '#112233' WHERE id = 'd4330000-0000-0000-0000-0000000000b2';
 SELECT is((SELECT permissions FROM public.server_roles WHERE id = 'd4330000-0000-0000-0000-0000000000b2'),
-          4294967296, 'a write that leaves permissions out leaves them');
+          4294967300, 'a write that leaves permissions out leaves them');
 
 SELECT tests.clear_authentication();
 

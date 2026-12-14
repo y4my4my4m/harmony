@@ -58,6 +58,7 @@ import {
   relayAllowed,
   serverOfChannel,
   threadNameSubjects,
+  threadNameWithheldAmong,
   threadNameWithheldFrom,
   withoutThreadName,
 } from '../bridge/memberConsent.js'
@@ -153,6 +154,22 @@ function concurrencyLimit(limit: number) {
 const bridgeDownloads = concurrencyLimit(3)
 
 export class BusyError extends Error {}
+
+/** A threads read failed: whether the thread exists is unknown. Answers 5xx and changes nothing. */
+class ThreadUnavailable extends Error {}
+
+// guard_message_room (20261110100001_room_and_broadcast_boundaries.sql): the thread is not one of
+// the channel. For a thread read in the channel before the insert, it went before the insert ran.
+const THREAD_OUT_OF_ROOM = /^A thread message is in the channel of its thread/
+
+/**
+ * The thread a message names went after it was read: before the insert ran (guard_message_room),
+ * or while it ran (messages_thread_id_fkey).
+ */
+function threadGone(error: { code?: string; message?: string } | null): boolean {
+  return (error?.code === '42501' && THREAD_OUT_OF_ROOM.test(error.message ?? ''))
+    || (error?.code === '23503' && /messages_thread_id_fkey/.test(error.message ?? ''))
+}
 
 /**
  * concurrencyLimit per key: at most `limit` tasks at once and `waitLimit` in line; one more is
@@ -663,6 +680,7 @@ export class BotRestAPI {
 
   // THREAD ENDPOINTS
 
+  /** Null for no such thread; throws ThreadUnavailable when the read fails. */
   private async loadThread(threadId: string): Promise<ThreadRow | null> {
     if (!UUID_PATTERN.test(threadId)) return null
     const { data, error } = await supabase
@@ -670,7 +688,11 @@ export class BotRestAPI {
       .select(`id, channel_id, parent_message_id, name, archived, locked, created_at, created_by, applied_tags, pinned, ${THREAD_IDLE_COLUMNS}`)
       .eq('id', threadId)
       .maybeSingle()
-    return error || !data ? null : (data as ThreadRow)
+    if (error) {
+      console.error(`threads read failed for ${threadId}:`, error.message)
+      throw new ThreadUnavailable('Thread unavailable')
+    }
+    return (data as ThreadRow | null) ?? null
   }
 
   /** The bot's Discord bridge on the channel's server, when the bot runs one. */
@@ -689,14 +711,16 @@ export class BotRestAPI {
   /**
    * The thread's name as this bot reads it: WITHHELD_THREAD_NAME for a bridge reader whose platform
    * a member the name speaks for opted out of (threadNameSubjects). The replies of others still
-   * reach the bridge. Throws when the starter message cannot be read.
+   * reach the bridge. Throws when a lookup fails: a bridge applies the name it reads here.
    */
   private async threadNameFor(thread: ThreadRow, botId: string): Promise<string> {
-    if ((await bridgeReaders([botId], thread.channel_id)).length === 0) return thread.name
-    const subjects = (await threadNameSubjects([thread])).get(thread.id)
+    const bridges = await bridgeReaders([botId], thread.channel_id, true)
+    if (bridges.length === 0) return thread.name
     const serverId = await serverOfChannel(thread.channel_id)
-    return subjects && serverId && await relayAllowed(botId, serverId, thread.channel_id, subjects)
-      ? thread.name : WITHHELD_THREAD_NAME
+    if (!serverId) throw new Error(`Channel ${thread.channel_id}: server unavailable`)
+    const subjects = (await threadNameSubjects([thread])).get(thread.id)
+    const withheld = await threadNameWithheldAmong(bridges, serverId, thread.channel_id, subjects, true)
+    return withheld.size === 0 ? thread.name : WITHHELD_THREAD_NAME
   }
 
   private async formatThread(thread: ThreadRow, botId: string) {
@@ -1106,7 +1130,8 @@ export class BotRestAPI {
 
   /**
    * writeBotMessage. A message that is not stored takes with it the forum post the bot opened for
-   * it, while that post holds no message (bot_discard_post_start).
+   * it, while that post holds no message (bot_discard_post_start); a thread that could not be read
+   * (ThreadUnavailable) keeps it.
    */
   private async createBotMessage(
     botId: string,
@@ -1114,13 +1139,16 @@ export class BotRestAPI {
     input: BotMessageInput,
     interaction?: Record<string, unknown>,
   ): Promise<WriteResult> {
-    let stored = false
+    let discard = true
     try {
       const result = await this.writeBotMessage(botId, channelId, input, interaction)
-      stored = result.ok
+      discard = !result.ok
       return result
+    } catch (error) {
+      if (error instanceof ThreadUnavailable) discard = false
+      throw error
     } finally {
-      if (!stored && typeof input.thread_id === 'string' && UUID_PATTERN.test(input.thread_id)) {
+      if (discard && typeof input.thread_id === 'string' && UUID_PATTERN.test(input.thread_id)) {
         await this.postStart('bot_discard_post_start', { p_bot_id: botId, p_thread_id: input.thread_id })
       }
     }
@@ -1152,6 +1180,18 @@ export class BotRestAPI {
     return thread?.channel_id === channelId ? thread : null
   }
 
+  /** The thread a bot's message goes to (threadForMessage), or why it goes to none. */
+  private async messageThread(botId: string, channelId: string, threadId: unknown): Promise<ThreadRow | WriteResult> {
+    const thread = await this.threadForMessage(botId, channelId, threadId)
+    if (!thread) {
+      return { ok: false, status: 400, body: { error: 'thread_id is not a thread of this channel' }, failure: 'failed' }
+    }
+    if (thread.locked && !(await this.managesThreads(botId, channelId))) {
+      return { ok: false, status: 403, body: { error: 'Thread is locked' }, failure: 'thread_locked' }
+    }
+    return thread
+  }
+
   /** MANAGE_THREADS in the channel (botManagesThreads). False on any failed lookup. */
   private async managesThreads(botId: string, channelId: string): Promise<boolean> {
     const serverId = await lookupChannelServerId(channelId)
@@ -1181,13 +1221,8 @@ export class BotRestAPI {
 
     let threadId: string | null = null
     if (thread_id !== undefined && thread_id !== null) {
-      const thread = await this.threadForMessage(botId, channelId, thread_id)
-      if (!thread) {
-        return { ok: false, status: 400, body: { error: 'thread_id is not a thread of this channel' }, failure: 'failed' }
-      }
-      if (thread.locked && !(await this.managesThreads(botId, channelId))) {
-        return { ok: false, status: 403, body: { error: 'Thread is locked' }, failure: 'thread_locked' }
-      }
+      const thread = await this.messageThread(botId, channelId, thread_id)
+      if ('ok' in thread) return thread
       threadId = thread.id
     }
 
@@ -1242,6 +1277,22 @@ export class BotRestAPI {
         ;({ data: rows, error } = await insertRow(null))
         replyOutOfScope = false
       }
+    }
+
+    // The post went (post_start_discard) between its read above and the insert: it opens again
+    // under its id (bot_reopen_post_start) and takes the message, once.
+    if (threadId !== null && threadGone(error)) {
+      const refused = error
+      const thread = await this.messageThread(botId, channelId, threadId).catch(async (thrown) => {
+        await discardMirroredParts(messageContent, refused)
+        throw thrown
+      })
+      if ('ok' in thread) {
+        await discardMirroredParts(messageContent, refused)
+        return thread
+      }
+      threadId = thread.id
+      ;({ data: rows, error } = await insertRow(replyUsed))
     }
 
     const discordMessageId = (messageMetadata as Record<string, unknown>).discord_message_id
@@ -1299,6 +1350,9 @@ export class BotRestAPI {
       }
       if (FORUM_TOP_LEVEL.test(error.message ?? '')) {
         return { ok: false, status: 400, body: { error: 'A forum takes messages in its posts: send with thread_id', code: 'FORUM_POST_REQUIRED' }, failure: 'failed' }
+      }
+      if (threadGone(error)) {
+        return { ok: false, status: 400, body: { error: 'thread_id is not a thread of this channel' }, failure: 'failed' }
       }
       if (replyOutOfScope) {
         return { ok: false, status: 400, body: { error: 'reply_to names a message in another channel', code: 'REPLY_OUT_OF_SCOPE' }, failure: 'failed' }

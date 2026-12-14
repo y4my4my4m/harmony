@@ -168,6 +168,7 @@
         :thread-id="props.threadId"
         :is-loading="loading"
         :hide-thread-actions="true"
+        :thread-has-older="hasMore"
         :enable-read-divider="false"
         @send-reaction="handleSendReaction"
         @toggle-emoji-list="handleToggleEmojiList"

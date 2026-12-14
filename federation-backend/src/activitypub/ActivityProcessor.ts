@@ -64,7 +64,7 @@ import {
   actorInConversation,
   logDenied,
 } from './channelWriteAuthz.js';
-import { dropEmptyStub, openStubThread, settleStub } from './threadStubs.js';
+import { dropEmptyStub, dropRefusedPost, openStubThread, settleStub } from './threadStubs.js';
 import {
   messageInServer,
   relayedActivity,
@@ -4223,7 +4223,7 @@ export class ActivityProcessor {
       const server = await this.groupServerOfChannel(actorUrl, channelId);
       if (server) {
         await settleStub(supabase, stub, {
-          serverId: server.id, hosted: false, forum: false, actorUrl, threadApId: threadRef, content,
+          serverId: server.id, channelId, hosted: false, forum: false, actorUrl, threadApId: threadRef, content,
         });
       }
     }
@@ -4409,17 +4409,21 @@ export class ActivityProcessor {
       return;
     }
 
+    if (stub && threadApIdValue) {
+      const kept = await settleStub(supabase, stub, {
+        serverId: authz.server.id, channelId, hosted, forum: authz.forum, actorUrl, threadApId: threadApIdValue, content,
+      });
+      if (!kept) {
+        await dropRefusedPost(supabase, stub, insertedMsg.id);
+        return;
+      }
+    }
+
     logger.info(`Created channel message ${messageId} in #${channelName} from ${author.username}`);
     if (pollIn) {
       await storeInboundPoll(supabase, insertedMsg.id, pollIn.pollId, pollIn.poll, {
         remote: authz.server.is_local_server === false,
         apId: object.id,
-      });
-    }
-
-    if (stub && threadApIdValue) {
-      await settleStub(supabase, stub, {
-        serverId: authz.server.id, hosted, forum: authz.forum, actorUrl, threadApId: threadApIdValue, content,
       });
     }
 

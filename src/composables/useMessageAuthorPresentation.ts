@@ -1,6 +1,7 @@
-import { computed, toValue, watch, type MaybeRefOrGetter, type Ref } from 'vue'
+import { computed, ref, toValue, watch, type MaybeRefOrGetter, type Ref } from 'vue'
 import { useUserData, DEFAULT_USER_COLOR } from '@/composables/useUserData'
 import { useNameColor } from '@/composables/useNameColor'
+import { useT } from '@/composables/useT'
 import { userDataService } from '@/services/userDataService'
 import { BOT_NAME_COLOR } from '@/utils/botUtils'
 import type { Message } from '@/types'
@@ -24,11 +25,41 @@ export function useMessageAuthorPresentation(
 ) {
   const { getUser, getUserDisplayName, getUserAvatarUrl } = useUserData()
   const { nameColor } = useNameColor()
+  const { t } = useT()
 
+  // A bot author is asked for when the message changes bot, and while its cache entry is absent
+  // again each time its retry time passes (userDataService.botRetryDelay). Its name is empty while
+  // the first read runs, "Unknown bot" once a read ended without a row.
+  const botReadEnded = ref<string | null>(null)
   watch(
-    () => botAuthorId(message.value),
-    (botId) => {
-      if (botId) void userDataService.ensureBotsLoaded([botId])
+    [
+      () => botAuthorId(message.value),
+      () => {
+        const botId = botAuthorId(message.value)
+        return !!botId && !!getUser(botId).value
+      },
+    ],
+    ([botId, cached], _previous, onCleanup) => {
+      if (!botId) return
+      if (cached) {
+        void userDataService.ensureBotsLoaded([botId])
+        return
+      }
+      let timer: ReturnType<typeof setTimeout> | undefined
+      let stopped = false
+      const ask = () => {
+        void userDataService.ensureBotsLoaded([botId]).then(() => {
+          if (stopped) return
+          botReadEnded.value = botId
+          const delay = userDataService.botRetryDelay(botId)
+          if (delay > 0) timer = setTimeout(ask, delay)
+        })
+      }
+      ask()
+      onCleanup(() => {
+        stopped = true
+        clearTimeout(timer)
+      })
     },
     { immediate: true },
   )
@@ -46,7 +77,10 @@ export function useMessageAuthorPresentation(
     if (webhook) return webhook.name
     const remote = getRemoteAuthor(msg)
     if (remote) return remote.name
-    if (msg.bot_id) return getUser(msg.bot_id).value?.displayName ?? ''
+    if (msg.bot_id) {
+      return getUser(msg.bot_id).value?.displayName
+        ?? (botReadEnded.value === msg.bot_id ? t('message.unknownBot') : '')
+    }
     if (msg.user_id) return getUserDisplayName(msg.user_id).value || 'Unknown User'
     return 'Unknown User'
   })

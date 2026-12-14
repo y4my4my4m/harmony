@@ -41,7 +41,8 @@ function urlHostname(value: string): string | null {
 
 /**
  * Delete of a thread of a server hosted here (trigger_queue_thread_delete_federation,
- * migration 20261106200001). The row is gone; the job carries its ids. The server's Group
+ * migration 20261214100002). The row is gone; the job carries its ids, and keeps_messages for a
+ * thread whose messages stayed in the channel (harmony:withMessages false). The server's Group
  * signs, as for a message Delete, and delivers to the instances of members who view the
  * channel.
  */
@@ -81,6 +82,7 @@ export async function handleThreadDeleteJob(data: FederationJobData): Promise<vo
     serverUrl,
     server.id,
     channel.id,
+    data.keeps_messages !== true,
   );
 
   for (const group of groups) {

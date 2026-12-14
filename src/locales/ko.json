@@ -9300,6 +9300,7 @@
       "tooManyRoles": "템플릿의 역할이 250개를 초과합니다.",
       "tooManyCategories": "템플릿의 카테고리가 25개를 초과합니다.",
       "tooManyChannels": "템플릿의 채널이 100개를 초과합니다.",
+      "forumsUnsupported": "이 템플릿에는 포럼 채널이 있지만, 이 인스턴스는 아직 지원하지 않습니다.",
       "invalid": "템플릿이 올바르지 않습니다: {detail}",
       "rejected": "서버가 이 템플릿을 거부했습니다: {detail}"
     }

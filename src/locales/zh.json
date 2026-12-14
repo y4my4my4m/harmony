@@ -9300,6 +9300,7 @@
       "tooManyRoles": "模板中的角色超过 250 个。",
       "tooManyCategories": "模板中的分类超过 25 个。",
       "tooManyChannels": "模板中的频道超过 100 个。",
+      "forumsUnsupported": "此模板包含论坛频道，你的实例尚不支持。",
       "invalid": "模板无效：{detail}",
       "rejected": "服务器拒绝了此模板：{detail}"
     }

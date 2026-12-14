@@ -1,7 +1,8 @@
 /**
  * Forum settings form: nothing is shown or saved until the forum's tags are read; a failed read
  * shows an error with a retry; a save deletes the tags removed in the form and no other
- * (save_forum_tags p_removed).
+ * (save_forum_tags p_removed); a save again after the settings write failed changes the tags the
+ * first save stored.
  */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -141,5 +142,29 @@ describe('ForumSettingsSection', () => {
     await wrapper.find('[data-testid="forum-settings-save"]').trigger('click')
     await flushPromises()
     expect(service.saveTags.mock.calls[1][2]).toEqual([])
+  })
+
+  it('a save again after the settings write failed changes the stored tags rather than adding them', async () => {
+    service.getForum.mockResolvedValue({ settings, tags: stored() })
+    // save_forum_tags: the listed tags at positions 0..n-1, the removed one gone.
+    service.saveTags.mockImplementation(async () => [tag('t1', 'question', 0), tag('t3', 'bug', 1), tag('t4', 'new one', 2)])
+    service.updateSettings.mockRejectedValueOnce(new Error('network'))
+    const wrapper = mount(ForumSettingsSection, { props: { channelId: 'f1' } })
+    await flushPromises()
+    await wrapper.find('[data-testid="forum-settings-add-tag"]').trigger('click')
+    await wrapper.findAll('[data-testid="forum-settings-tag-name"]')[3].setValue('new one')
+    await wrapper.findAll('[data-testid="forum-settings-tag-remove"]')[1].trigger('click')
+    await wrapper.find('[data-testid="forum-settings-save"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="forum-settings-error"]').text()).toBe('forum.settings.failed')
+
+    await wrapper.find('[data-testid="forum-settings-save"]').trigger('click')
+    await flushPromises()
+    expect(service.saveTags).toHaveBeenCalledTimes(2)
+    const [, list, removed] = service.saveTags.mock.calls[1]
+    expect(list.map((t: { id?: string; name: string }) => `${t.id}:${t.name}`)).toEqual(['t1:question', 't3:bug', 't4:new one'])
+    expect(removed).toEqual([])
+    expect(service.updateSettings).toHaveBeenCalledTimes(2)
+    expect(wrapper.findAll('[data-testid="forum-settings-error"]')).toHaveLength(0)
   })
 })

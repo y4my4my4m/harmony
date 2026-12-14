@@ -87,6 +87,10 @@
 // What a client or anonymous caller may name, under RLS and through the routes (cases/clientAuthority.ts).
 // A thread emptied by a deletion goes with its last message here and leaves as the Group's
 // Delete; a copy's thread waits for its Group's Delete (cases/emptyThread.ts).
+// A member's forum post settles with its first message, under the ChatThread read from its
+// creator's instance where a tag is required, or waits for it; no thread takes another's parent;
+// a thread's Delete takes its messages only with harmony:withMessages (cases/forumStubs.ts). A Drive link's file leaves for an author who may attach
+// it, once, never to the public audience by a server share, with its link (cases/driveLinkAuthors.ts).
 // The proxy authenticates its caller with a Supabase JWT; roundtrip.ts signs
 // those itself and gateway.conf answers /auth/v1/user (auth-user-shim.sql).
 //
@@ -177,6 +181,8 @@ import { caseInboundAuthority } from './cases/inboundAuthority.ts'
 import { caseClientAuthority } from './cases/clientAuthority.ts'
 import { caseClaimedFields } from './cases/claimedFields.ts'
 import { caseRoomBoundaries } from './cases/roomBoundaries.ts'
+import { caseForumStubs } from './cases/forumStubs.ts'
+import { caseDriveLinkAuthors } from './cases/driveLinkAuthors.ts'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const BACKEND_ROOT = process.env.HMFED_BACKEND_ROOT ?? path.resolve(__dirname, '../../federation-backend')
@@ -3089,6 +3095,13 @@ async function main() {
         hostedServer: PRIV_SERVER, hostedChannel: PRIV_GENERAL, remoteRef: REMOTE_REF, remoteChannel: REMOTE_CHANNEL,
       },
     })
+    await caseDriveLinkAuthors({
+      db, peer, localUrl, instanceDomain: INSTANCE_DOMAIN, backendRoot: BACKEND_ROOT, post, get, signedHeaders, assert, eq,
+      ids: {
+        alice: ALICE, bob: BOB, remote: REMOTE, hostedServer: PRIV_SERVER, hostedChannel: PRIV_GENERAL,
+        pubServer: PUB_SERVER, pubGeneral: PUB_GENERAL, remoteRef: REMOTE_REF, remoteChannel: REMOTE_CHANNEL,
+      },
+    })
     await caseMemberRemoval({
       db, peer, localUrl, instanceDomain: INSTANCE_DOMAIN, backendRoot: BACKEND_ROOT, post, signedHeaders, assert, eq,
       ids: { alice: ALICE, carol: CAROL, remote: REMOTE, hostedServer: PRIV_SERVER, remoteRef: REMOTE_REF },
@@ -3158,6 +3171,17 @@ async function main() {
         global: { headers: { Authorization: `Bearer ${userToken(auth, env.HMFED_JWT_SECRET)}` } },
       }),
       ids: { alice: ALICE, bob: BOB, bobAuth: BOB_AUTH, remote: REMOTE, hostedServer: PRIV_SERVER, remoteRef: REMOTE_REF },
+    })
+    await caseForumStubs({
+      db, peer, localUrl, instanceDomain: INSTANCE_DOMAIN, backendRoot: BACKEND_ROOT, post, get, signedHeaders, signedGetHeaders, assert, eq,
+      asUser: (auth) => createClient(env.HMFED_SUPABASE_URL, env.HMFED_SUPABASE_ANON_KEY, {
+        auth: { autoRefreshToken: false, persistSession: false },
+        global: { headers: { Authorization: `Bearer ${userToken(auth, env.HMFED_JWT_SECRET)}` } },
+      }),
+      ids: {
+        alice: ALICE, aliceAuth: ALICE_AUTH, bob: BOB, remote: REMOTE, hostedServer: PRIV_SERVER, hostedChannel: PRIV_GENERAL,
+        remoteRef: REMOTE_REF, remoteChannel: REMOTE_CHANNEL,
+      },
     })
     await caseDiscovery({
       db, peer, localUrl, instanceDomain: INSTANCE_DOMAIN, backendRoot: BACKEND_ROOT, env, get, signedGetHeaders, assert, eq,

@@ -4,10 +4,15 @@
  * A url part linking to /d/<token> or /drive/file/<id> on this instance (APP_URL or
  * INSTANCE_DOMAIN) names a Drive file; src/services/drive/driveLinks.ts reads the same two
  * forms. public.federation_drive_link_files (20261213100001) answers the files the message's
- * room reads: public ones, and in a channel those a live share admits the room through. Each
- * becomes a file part with the object's path, which federateContentParts and fileAttachmentsToAp
- * turn into the audience's capability URL; federation_media_access admits the audience while the
- * share stands.
+ * room reads: public ones, and in a channel those a live share admits the room through, when the
+ * message's author holds ATTACH_FILES there. Each becomes a file part with the object's path,
+ * which federateContentParts and fileAttachmentsToAp turn into the audience's capability URL;
+ * federation_media_access admits the audience while the share stands. A file a server share
+ * alone admits is not attached for the public audience, which federation_media_access refuses.
+ *
+ * The part carries `driveUrl`: the link on this instance, https://<INSTANCE_DOMAIN>/d/<token> or
+ * /drive/file/<id>, which a receiver shows once the file stops loading. A file linked under
+ * several spellings is attached once.
  *
  * A link that is the whole message gives way to its file, as the sender's own client draws it
  * (src/utils/driveLinkContent.ts soleDriveLinkPart); a link among other content keeps its text
@@ -16,6 +21,7 @@
 
 import config from '../config/index.js';
 import { logger } from '../utils/logger.js';
+import { PUBLIC_AUDIENCE } from '../utils/privateMedia.js';
 
 type DriveLinkRef = { kind: 'file'; id: string } | { kind: 'token'; token: string };
 
@@ -23,6 +29,8 @@ type DriveLinkRef = { kind: 'file'; id: string } | { kind: 'token'; token: strin
 export interface DriveLinkFile {
   url: string;
   part: Record<string, unknown>;
+  /** Admitted by a share with the room's server alone. */
+  serverShare?: boolean;
 }
 
 const FILE_PATH = /^\/drive\/file\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/?$/i;
@@ -59,6 +67,12 @@ export function driveLinkRef(href: unknown): DriveLinkRef | null {
   return null;
 }
 
+/** The link of a Drive file on this instance, as a receiver shows it. */
+function driveUrlOf(ref: DriveLinkRef): string {
+  const base = `https://${config.INSTANCE_DOMAIN}`;
+  return ref.kind === 'token' ? `${base}/d/${ref.token}` : `${base}/drive/file/${ref.id}`;
+}
+
 function isLinkPart(part: unknown): part is { type: 'url'; url: string; preview?: unknown } {
   return !!part && typeof part === 'object'
     && (part as { type?: unknown }).type === 'url'
@@ -90,8 +104,9 @@ function linksIn(content: unknown): Array<{ url: string; ref: DriveLinkRef }> {
 
 /**
  * Sets `drive_link_files` on rows whose content links to Drive files of this instance: one
- * federation_drive_link_files read per such row. A failed read leaves the row without files:
- * the message federates as it did before 1.9.10, its links as text.
+ * federation_drive_link_files read per such row, for the row's author (none for a bot or a
+ * webhook). A failed read leaves the row without files: the message federates as it did before
+ * 1.9.10, its links as text. Every spelling of a link to one file names the same part.
  */
 export async function withDriveLinkFiles(supabase: any, rows: any[]): Promise<void> {
   for (const row of rows) {
@@ -104,6 +119,7 @@ export async function withDriveLinkFiles(supabase: any, rows: any[]): Promise<vo
       p_conversation_id: row.channel_id ? null : row.conversation_id ?? null,
       p_tokens: tokens,
       p_file_ids: fileIds,
+      p_author: row.user_id ?? null,
     });
     if (error) {
       logger.warn(`Drive links of message ${row.id} not read: ${error.message}`);
@@ -114,9 +130,10 @@ export async function withDriveLinkFiles(supabase: any, rows: any[]): Promise<vo
       const file = (data ?? []).find((f: any) =>
         link.ref.kind === 'token' ? f.link_token === link.ref.token : f.file_id === link.ref.id);
       if (!file || files.some((f) => f.url === link.url)) continue;
+      const same = files.find((f) => f.part.path === file.path);
       files.push({
         url: link.url,
-        part: {
+        part: same?.part ?? {
           type: 'file',
           url: '',
           path: file.path,
@@ -125,7 +142,9 @@ export async function withDriveLinkFiles(supabase: any, rows: any[]): Promise<vo
           ...(typeof file.mime_type === 'string' && file.mime_type ? { mimeType: file.mime_type } : {}),
           ...(Number.isFinite(Number(file.size_bytes)) && Number(file.size_bytes) > 0
             ? { fileSize: Number(file.size_bytes) } : {}),
+          driveUrl: driveUrlOf(link.ref),
         },
+        ...(file.server_share === true ? { serverShare: true } : {}),
       });
     }
     if (files.length > 0) row.drive_link_files = files;
@@ -133,11 +152,16 @@ export async function withDriveLinkFiles(supabase: any, rows: any[]): Promise<vo
 }
 
 /**
- * Content with the files of its Drive links (withDriveLinkFiles). A link that is the whole
- * message, beside blank text, is replaced by its file; otherwise each file follows the content.
- * A file already in the content as a file part with the same path is not added twice.
+ * Content with the files of its Drive links (withDriveLinkFiles), for `audience`. A link that is
+ * the whole message, beside blank text, is replaced by its file; otherwise each file follows the
+ * content. A file already in the content as a file part with the same path is not added twice.
  */
-export function contentWithDriveFiles<T>(content: T, files: DriveLinkFile[] | null | undefined): T {
+export function contentWithDriveFiles<T>(
+  content: T,
+  linked: DriveLinkFile[] | null | undefined,
+  audience?: string,
+): T {
+  const files = audience === PUBLIC_AUDIENCE ? linked?.filter((f) => !f.serverShare) : linked;
   if (!Array.isArray(content) || !files || files.length === 0) return content;
   const byUrl = new Map(files.map((f) => [f.url, f.part]));
   const held = new Set(content.flatMap((p: any) => (p?.type === 'file' && typeof p.path === 'string' ? [p.path] : [])));
@@ -153,7 +177,7 @@ export function contentWithDriveFiles<T>(content: T, files: DriveLinkFile[] | nu
   for (const part of content) {
     if (!isLinkPart(part)) continue;
     const file = byUrl.get(part.url);
-    if (file && fresh(file) && !added.includes(file)) added.push(file);
+    if (file && fresh(file) && !added.some((a) => a.path === file.path)) added.push(file);
   }
   return (added.length > 0 ? [...content, ...added] : content) as T;
 }

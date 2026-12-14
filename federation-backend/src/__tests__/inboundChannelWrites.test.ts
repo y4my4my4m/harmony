@@ -1146,7 +1146,7 @@ describe('forum posts', () => {
     expect((await reply()).ok).toBe(true)
   })
 
-  it('takes a creator\'s rename, keeps the host\'s lock, pin and moderated tags', async () => {
+  it('takes a creator\'s rename, keeps the host\'s lock, pin and tags when a moderated tag would change', async () => {
     tables.threads!.push({
       id: POST, channel_id: F, ap_id: `https://peer.test/threads/${POST}`, created_by: 'eve', name: 'p',
       applied_tags: [MOD_TAG], pinned: false, locked: false,
@@ -1156,7 +1156,7 @@ describe('forum posts', () => {
       'harmony:pinned': true, 'harmony:appliedTags': [TAG],
     }))
     expect(r.success).toBe(true)
-    expect(thread(POST)).toMatchObject({ name: 'renamed', locked: false, pinned: false, applied_tags: [TAG, MOD_TAG] })
+    expect(thread(POST)).toMatchObject({ name: 'renamed', locked: false, pinned: false, applied_tags: [MOD_TAG] })
   })
 
   it('refuses a creator\'s change to a locked post', async () => {

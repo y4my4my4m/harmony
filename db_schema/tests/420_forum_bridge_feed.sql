@@ -168,9 +168,11 @@ SELECT throws_ok(
 INSERT INTO t420_at SELECT 'text-stamp', state_changed_at FROM public.threads WHERE id = pg_temp.v('text');
 SELECT public.bot_update_thread('f420b000-0000-0000-0000-000000000002', pg_temp.v('text'), '{"auto_archive_duration": 4320}');
 SELECT results_eq(
-    $q$SELECT auto_archive_duration, state_changed_at FROM public.threads WHERE id = pg_temp.v('text')$q$,
-    $q$SELECT 4320, at FROM t420_at WHERE k = 'text-stamp'$q$,
-    'bot_update_thread changes the duration, which feeds no THREAD_UPDATE');
+    $q$SELECT auto_archive_duration,
+              state_changed_at > COALESCE((SELECT at FROM t420_at WHERE k = 'text-stamp'), '-infinity')
+         FROM public.threads WHERE id = pg_temp.v('text')$q$,
+    $q$VALUES (4320, true)$q$,
+    'bot_update_thread changes the duration, which feeds THREAD_UPDATE');
 SELECT throws_ok(
     $q$SELECT public.bot_update_thread('f420b000-0000-0000-0000-000000000002', pg_temp.v('text'), '{"auto_archive_duration": "60"}')$q$,
     '22023', 'auto_archive_duration must be 60, 1440, 4320 or 10080', 'a duration is a number');

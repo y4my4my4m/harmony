@@ -4,7 +4,18 @@
  */
 
 import { describe, expect, it } from 'vitest'
-import { comparePosts, isPostClosed, isPostUnread, laterOf, mergeFirstPage, postSortTime, splitPosts } from '../forumPosts'
+import {
+  comparePosts,
+  freshPostFields,
+  isPostClosed,
+  isPostUnread,
+  laterOf,
+  livePostState,
+  mergeFirstPage,
+  pageCursor,
+  postSortTime,
+  splitPosts,
+} from '../forumPosts'
 
 const post = (id: string, extra: Record<string, unknown> = {}) => ({
   id,
@@ -125,5 +136,79 @@ describe('mergeFirstPage', () => {
 
   it('is the fresh page when nothing was loaded', () => {
     expect(mergeFirstPage([], [{ id: 'a' }])).toEqual([{ id: 'a' }])
+  })
+})
+
+describe('pageCursor', () => {
+  const row = (id: string, sortAt: string, pinned = false) => ({ id, sort_at: sortAt, pinned })
+
+  it('is the loaded row lowest in (sort_at, id), wherever a merge left it', () => {
+    // p3 was the oldest loaded row; a fresh first page bumped it in place.
+    const rows = [
+      row('p1', '2026-12-08T00:00:00Z'),
+      row('p2', '2026-12-07T00:00:00Z'),
+      row('p3', '2026-12-10T00:00:00Z'),
+    ]
+    expect(pageCursor(rows)?.id).toBe('p2')
+  })
+
+  it('leaves out the pinned post', () => {
+    expect(pageCursor([row('pin', '2026-01-01T00:00:00Z', true), row('p1', '2026-12-08T00:00:00Z')])?.id).toBe('p1')
+    expect(pageCursor([row('pin', '2026-01-01T00:00:00Z', true)])).toBeNull()
+    expect(pageCursor([])).toBeNull()
+  })
+
+  it('orders microseconds and breaks ties by id', () => {
+    expect(pageCursor([
+      row('a', '2026-12-08T00:00:00.000002+00:00'),
+      row('b', '2026-12-08T00:00:00.000001+00:00'),
+    ])?.id).toBe('b')
+    expect(pageCursor([
+      row('b', '2026-12-08T09:00:00+09:00'),
+      row('a', '2026-12-08T00:00:00Z'),
+    ])?.id).toBe('a')
+  })
+})
+
+describe('freshPostFields', () => {
+  const state = (extra: Record<string, unknown> = {}) => livePostState({
+    name: 'Post',
+    archived: false,
+    auto_archived: false,
+    locked: false,
+    pinned: false,
+    applied_tags: ['t1'],
+    message_count: 1,
+    last_message_at: '2026-12-01T00:00:00Z',
+    ...extra,
+  })
+
+  it('takes every field of the row that nothing wrote during the read', () => {
+    const held = state()
+    const row = state({ archived: true, message_count: 2, last_message_at: '2026-12-09T00:00:00Z', applied_tags: ['t2'] })
+    expect(freshPostFields(row, held, state())).toEqual({
+      archived: true,
+      auto_archived: false,
+      applied_tags: ['t2'],
+      message_count: 2,
+      last_message_at: '2026-12-09T00:00:00Z',
+    })
+  })
+
+  it('keeps a group a broadcast wrote during the read, with its partner field', () => {
+    const before = state()
+    const held = state({ archived: true, message_count: 3, last_message_at: '2026-12-10T00:00:00Z' })
+    const row = state({ auto_archived: true, archived: true, message_count: 2, last_message_at: '2026-12-09T00:00:00Z', name: 'Renamed' })
+    expect(freshPostFields(row, held, before)).toEqual({ name: 'Renamed' })
+  })
+
+  it('keeps an entry first held during the read', () => {
+    expect(freshPostFields(state({ archived: true }), state(), undefined)).toEqual({})
+  })
+
+  it('compares tags by value', () => {
+    const before = state()
+    const held = livePostState({ ...before })
+    expect(freshPostFields(state(), held, before)).toEqual({})
   })
 })

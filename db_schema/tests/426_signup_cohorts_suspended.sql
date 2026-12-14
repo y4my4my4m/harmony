@@ -1,5 +1,6 @@
 -- get_signup_cohorts after 20261204100002_signup_cohorts_suspended.sql: suspended accounts count
--- in signups and suspended, and in no other column.
+-- in signups and suspended, in the current-state columns a 1.9.9 client divides by signups
+-- (441_signup_cohorts_client_versions.sql), and in no other column.
 --
 -- Cohort M is the UTC month five months back; its accounts sign up on day 3 of M, so every
 -- window has ended. t0 is that signup time. Fixture accounts move to 2001.
@@ -10,8 +11,8 @@
 --   s4  is_suspended NULL; nothing
 --   s5  remote, suspended: not counted
 --
--- Expected for M: signups 4, suspended 2, joined 1, joined another's 1, day 1 1/2, days 1-7 1/2,
--- answered within 1 h 1/1, push 1, follows 1. With s3 unsuspended: suspended 1, day 1 1/3.
+-- Expected for M: signups 4, suspended 2, joined 2, joined another's 2, day 1 1/2, days 1-7 1/2,
+-- answered within 1 h 1/1, push 2, follows 2. With s3 unsuspended: suspended 1, day 1 1/3.
 
 BEGIN;
 SET LOCAL search_path = tests, public;
@@ -84,8 +85,8 @@ SELECT results_eq(
               first_message_eligible, answered_1h, answered_24h, has_push, follows_anyone
          FROM monthly
         WHERE cohort_start = (SELECT (t0 AT TIME ZONE 'UTC')::date - 2 FROM ctx)$q$,
-    $q$VALUES (4, 2, 1, 1, 2, 1, 2, 1, 1, 1, 1, 1, 1)$q$,
-    'signups and suspended count every local account; every other column counts the two not suspended');
+    $q$VALUES (4, 2, 2, 2, 2, 1, 2, 1, 1, 1, 1, 2, 2)$q$,
+    'signups, suspended and the current-state columns count every local account; the windows count the two not suspended');
 SELECT is((SELECT count(*)::integer FROM monthly WHERE signups = 0 AND suspended <> 0), 0,
           'a month without signups has no suspended accounts');
 SELECT is((SELECT sum(suspended)::integer FROM monthly), 2, 'a suspended remote account is not counted');

@@ -62,7 +62,8 @@ const { profileUserId, displayName, avatarUrl, usernameColor, bridgeSource } =
 const mediaHidden = useServerMediaHidden(() => props.mention.server?.id)
 
 const DEFAULT_AVATAR = '/default_avatar.webp'
-const UNRESOLVED = new Set(['Unknown User', 'Deleted User'])
+// useMessageAuthorPresentation's names for an author not read; '' is a bot whose read runs.
+const UNRESOLVED = new Set(['Unknown User', 'Deleted User', ''])
 // useMessageAuthorPresentation's fallbacks for a user without a color; white vanishes on a
 // light theme, so they defer to the theme's text color.
 const FALLBACK_COLORS = new Set(['#ffffff', '#dddddd'])
@@ -74,7 +75,8 @@ const authorColor = computed(() =>
 const authorName = computed(() => {
   const fromCache = displayName.value
   const author = props.mention.author
-  if (UNRESOLVED.has(fromCache) && author) return author.displayName || author.username || fromCache
+  const unresolved = UNRESOLVED.has(fromCache) || fromCache === t('message.unknownBot')
+  if (unresolved && author) return author.displayName || author.username || fromCache
   return fromCache
 })
 

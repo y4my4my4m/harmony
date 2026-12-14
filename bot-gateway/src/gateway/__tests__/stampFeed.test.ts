@@ -22,6 +22,30 @@ let items: Item[]
 let clock: number
 let reads: Array<{ p_after_at: string; p_after_id: string; p_limit: number }>
 let failReads: (read: number) => boolean
+// Transaction ids: the next one to be taken and those running.
+let nextXid: number
+let running: number[]
+let snapshots: number
+let failSnapshots: boolean
+
+// feed_snapshot (20261214100003) over nextXid and running: the call takes an id and commits.
+function feedSnapshot() {
+  snapshots++
+  if (failSnapshots) return { data: null, error: { message: 'connection reset' } }
+  const xmin = running.length > 0 ? Math.min(...running) : nextXid
+  return { data: { now: stamp(clock), xmin: String(xmin), next: String(nextXid++) }, error: null }
+}
+
+/** A transaction that writes `item` now, at `clock`, and commits it when the answer is called. */
+function writer(item: { id: string }): () => void {
+  const xid = nextXid++
+  running.push(xid)
+  const row: Item = { ...item, at: stamp(clock) }
+  return () => {
+    running = running.filter((x) => x !== xid)
+    items.push(row)
+  }
+}
 
 // item_changes over `items`, as thread_state_changes (20261203200001) over threads.
 function itemChanges(args: { p_after_at: string; p_after_id: string; p_limit: number }) {
@@ -39,8 +63,13 @@ beforeEach(() => {
   clock = 0
   reads = []
   failReads = () => false
+  nextXid = 700
+  running = []
+  snapshots = 0
+  failSnapshots = false
   mocks.rpc.mockReset()
   mocks.rpc.mockImplementation(async (fn: string, args: any) => {
+    if (fn === 'feed_snapshot') return feedSnapshot()
     if (fn !== 'item_changes') throw new Error(`test called unmocked rpc: ${fn}`)
     return itemChanges(args)
   })
@@ -206,6 +235,80 @@ describe('StampFeed', () => {
       `ITEM_UPDATE ${id(2)} failed; retried on the next polls: lookup failed`,
       `ITEM_UPDATE ${id(2)} dropped after 3 attempts: lookup failed`,
     ])
+  })
+
+  it('delivers a row whose transaction commits a minute after its stamp', async () => {
+    clock = 10 * SECOND
+    const f = feed()
+    expect(await poll(f)).toEqual([])
+    clock = 15 * SECOND
+    const commit = writer({ id: id(1) })
+    // Passes every 20 s while the row is written and not yet visible.
+    for (clock = 20 * SECOND; clock <= 80 * SECOND; clock += 20 * SECOND) expect(await poll(f)).toEqual([])
+    clock = 90 * SECOND
+    commit()
+    expect(await poll(f)).toEqual([id(1)])
+    expect(await poll(f)).toEqual([])
+    // Every transaction ended: the window moves up behind the clock again.
+    clock = 200 * SECOND
+    expect(await poll(f)).toEqual([])
+    expect(await poll(f)).toEqual([])
+    expect(reads[reads.length - 1].p_after_at).toBe(microsTimestamp(T0 + 170 * SECOND))
+  })
+
+  it('moves past rows of other transactions while one is open, and holds behind it', async () => {
+    clock = 10 * SECOND
+    const f = feed({ overlapMs: 1000 })
+    clock = 12 * SECOND
+    const slow = writer({ id: id(1) })
+    clock = 14 * SECOND
+    writer({ id: id(2) })()
+    expect(await poll(f)).toEqual([id(2)])
+    clock = 40 * SECOND
+    expect(await poll(f)).toEqual([])
+    // The window starts at the start clock while the slow transaction runs.
+    expect(reads[reads.length - 1].p_after_at).toBe(microsTimestamp(T0))
+    slow()
+    clock = 41 * SECOND
+    expect(await poll(f)).toEqual([id(1)])
+  })
+
+  it('stops holding the window for a transaction open past ten minutes, and says so once', async () => {
+    clock = 10 * SECOND
+    const f = feed()
+    expect(await poll(f)).toEqual([])
+    clock = 15 * SECOND
+    const stuck = writer({ id: id(1) })
+    for (clock = 20 * SECOND; clock <= 700 * SECOND; clock += 20 * SECOND) await poll(f)
+    expect(logged()).toEqual([
+      `ITEM_UPDATE feed: a transaction open over 10 minutes; rows it commits stamped before ${microsTimestamp(T0 + 20 * SECOND)} are not sent`,
+    ])
+    // The last pass, at 700 s, starts 10 minutes and the overlap behind the pass before it.
+    expect(reads[reads.length - 1].p_after_at).toBe(microsTimestamp(T0 + 50 * SECOND))
+    stuck()
+    expect(await poll(f)).toEqual([])
+  })
+
+  it('reads nothing when the snapshot cannot be taken, and starts the pass on the next poll', async () => {
+    items.push({ id: id(1), at: stamp(SECOND) })
+    clock = 2 * SECOND
+    failSnapshots = true
+    const f = feed()
+    expect(await poll(f)).toEqual([])
+    expect(reads).toEqual([])
+    expect(logged()).toEqual(['ITEM_UPDATE feed: connection reset'])
+    failSnapshots = false
+    expect(await poll(f)).toEqual([id(1)])
+  })
+
+  it('takes one snapshot a pass, at its first read', async () => {
+    for (let n = 1; n <= 6; n++) items.push({ id: id(n), at: stamp(SECOND) })
+    clock = 2 * SECOND
+    const f = feed({ pagesPerTick: 1 })
+    for (let tick = 0; tick < 4; tick++) await poll(f)
+    expect([reads.length, snapshots]).toEqual([4, 1])
+    await poll(f)
+    expect(snapshots).toBe(2)
   })
 
   it('keeps its position when a read fails', async () => {

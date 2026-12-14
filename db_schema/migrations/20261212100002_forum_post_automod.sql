@@ -15,7 +15,8 @@
 --                             (20261203100001) sets it for this alone.
 --
 -- harmony.forum_starter
---   Transaction-local. The thread id of the post whose starter create_forum_post inserts.
+--   Transaction-local. The thread id of the post whose starter create_forum_post or
+--   execute_channel_webhook (20261203100002_forum_bot_posts.sql) inserts.
 --   automod_message_guard     as 20261110900004_history_import_quiet.sql; that starter is judged
 --                             with its post's title: ahead of a readable starter's parts, in
 --                             place of an encrypted starter's.

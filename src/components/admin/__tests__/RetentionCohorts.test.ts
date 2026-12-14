@@ -101,11 +101,17 @@ describe('RetentionCohorts', () => {
   })
 
   it('shows suspended accounts and leaves them out of every rate', async () => {
+    // joined_server, has_push and the like count every account, as 1.9.9 clients read them; the
+    // rates read their *_not_suspended twins.
     const wave = row('2026-11-01', {
-      signups: 472, suspended: 400, joined_server: 50, joined_other_server: 36,
-      day1_eligible: 72, wrote_day1: 14, first_message_eligible: 10, answered_1h: 6, has_push: 3, follows_anyone: 4,
+      signups: 472, suspended: 400, joined_server: 450, joined_other_server: 436, has_push: 203, follows_anyone: 304,
+      joined_server_not_suspended: 50, joined_other_server_not_suspended: 36,
+      has_push_not_suspended: 3, follows_anyone_not_suspended: 4,
+      day1_eligible: 72, wrote_day1: 14, first_message_eligible: 10, answered_1h: 6,
     })
-    const mostlySuspended = row('2026-10-01', { signups: 30, suspended: 25, joined_server: 5, day1_eligible: 5 })
+    const mostlySuspended = row('2026-10-01', {
+      signups: 30, suspended: 25, joined_server: 30, joined_server_not_suspended: 5, day1_eligible: 5,
+    })
     rpc.mockResolvedValueOnce({ data: [mostlySuspended, wave], error: null })
     const wrapper = mount(RetentionCohorts)
     await flushPromises()
@@ -116,7 +122,9 @@ describe('RetentionCohorts', () => {
     expect(nov.findAll('td.col-count').map(td => td.text())).toEqual(['472', '400'])
     const cells = nov.findAll('td.cell')
     expect(cells[0].attributes('title')).toBe('50 of 72 (69%)')
+    expect(cells[1].attributes('title')).toBe('36 of 72 (50%)')
     expect(cells[8].attributes('title')).toBe('3 of 72 (4%)')
+    expect(cells[9].attributes('title')).toBe('4 of 72 (6%)')
     expect(nov.classes()).not.toContain('small')
     // 30 signups, 5 not suspended: the rates rest on 5 accounts.
     expect(oct.classes()).toContain('small')

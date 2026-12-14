@@ -25,6 +25,9 @@ export function useForumPostRead(
 ): void {
   const forumStore = useForumStore()
   let marked = ''
+  // The post on screen, and whether it is unread since it opened: each opening reads it once.
+  let shown: string | undefined
+  let opening = false
   let timer: ReturnType<typeof setTimeout> | null = null
 
   const send = () => {
@@ -33,16 +36,21 @@ export function useForumPostRead(
     if (!thread?.id || isOptimisticThreadId(thread.id)) return
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
     const key = `${thread.id}:${newest() ?? ''}`
-    if (key === marked) return
+    if (key === marked && !opening) return
     marked = key
+    opening = false
     void forumStore.markPostRead(thread.id, thread.last_message_at)
   }
 
   const mark = () => {
     const id = post()?.id
+    if (id !== shown) {
+      shown = id
+      opening = !!id
+    }
     if (!id) return
-    // A post newly opened is read at once; later arrivals wait for the delay.
-    if (!marked.startsWith(`${id}:`)) {
+    // A post is read at once when it opens; later arrivals wait for the delay.
+    if (opening) {
       if (timer) clearTimeout(timer)
       send()
     } else if (!timer) {

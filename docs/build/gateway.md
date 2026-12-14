@@ -134,7 +134,7 @@ Bridge bots additionally respect each native member's **Bridge privacy** setting
 | [`MESSAGE_DELETE`](#message-delete) | A message is deleted. | Readers of the channel |
 | [`MESSAGE_REACTION_ADD`](#message-reaction-add) | A reaction is added to a message. | Readers of the channel |
 | [`MESSAGE_REACTION_REMOVE`](#message-reaction-remove) | A reaction is removed. | Readers of the channel |
-| [`THREAD_UPDATE`](#thread-update) | A thread is renamed, closed or reopened, locked or unlocked, pinned or unpinned, or retagged. | Readers of the channel |
+| [`THREAD_UPDATE`](#thread-update) | A thread is renamed, closed or reopened, locked or unlocked, pinned or unpinned, retagged, or given another auto-archive duration. | Readers of the channel |
 | [`FORUM_UPDATE`](#forum-update) | A forum's settings or tags change. | Readers of the forum |
 | [`SERVER_MEMBER_ADD`](#member-events) | Someone becomes a member of the server. | Bots installed with `read_messages` |
 | [`SERVER_MEMBER_REMOVE`](#member-events) | A member leaves, is kicked or banned. | Bots installed with `read_messages` |
@@ -170,7 +170,7 @@ See [Identify](#identify).
 | `mention_everyone` | boolean | `true` when the message mentions @everyone or @here and its author may: a member holding Mention Everyone in the channel, or a bot whose installation has `mention_everyone`. |
 | `metadata` | object | Message metadata. Keys the server sets include `bot` and `created_via` (`bot_api` or `webhook`) on bot and webhook messages, `webhook` on webhook messages, and `embeds` once link previews are fetched. |
 
-In `content_raw`, a `file` part whose `path` names an attachment stored on the instance carries a `url` signed for this event, valid for seven days. An `image` part of a `.jpg`, `.jpeg` or `.png` attachment also carries `render_url`, a signed rendition at most 1600 × 1600 pixels with the same lifetime; it is absent when the rendition cannot be signed.
+In `content_raw`, a `file` part whose `path` names an attachment stored on the instance carries a signed `url`, valid for at least six days and 23 hours. An `image` part of a `.jpg`, `.jpeg` or `.png` attachment also carries `render_url`, a signed rendition at most 1600 × 1600 pixels with the same lifetime; it is absent when the rendition cannot be signed.
 
 ```json
 {
@@ -289,7 +289,7 @@ The gateway detects removals by checking a window of the 200 reactions it saw mo
 
 The [thread object](/build/rest#thread-object) after the change. `discord_thread_id` is set only for the bot whose Discord bridge paired the thread, and a bridge reads `Thread` as the `name` where [Get thread](/build/rest#get-thread) does. The gateway checks for changes every 2 seconds and sends each thread's latest state once; a change made through [`PATCH /threads/{id}`](/build/rest#update-a-bridged-thread) comes back to the bridge that made it.
 
-Threads are sent in the order they changed, up to 2,000 a check; a larger burst, such as a deleted tag leaving every post that carried it, continues on the following checks. An event the gateway cannot prepare is tried again on each of the next checks, ten times in all, and holds back the events behind it meanwhile.
+Threads are sent in the order they changed, up to 2,000 a check; a larger burst, such as a deleted tag leaving every post that carried it, continues on the following checks. An event the gateway cannot prepare is tried again on each of the next checks, ten times in all, and holds back the events behind it meanwhile. A thread whose name cannot be checked against its members' bridge privacy is such an event: a bridge never reads `Thread` for a name that was not checked.
 
 ### FORUM_UPDATE
 

@@ -205,19 +205,28 @@ export type CohortPeriod = 'month' | 'week';
 
 /**
  * One row of get_signup_cohorts: a signup period (UTC month or ISO week, 'YYYY-MM-DD') and
- * account counts. signups and suspended count every account of the cohort; every other count
- * leaves suspended accounts out. Each *_eligible is the number of those accounts whose window has
- * ended, the denominator of the count that follows it.
+ * account counts. signups, suspended, joined_server, joined_other_server, has_push and
+ * follows_anyone count every account of the cohort; every other count leaves suspended accounts
+ * out. Each *_eligible is the number of those accounts whose window has ended, the denominator of
+ * the count that follows it.
  */
 export interface SignupCohort {
   cohort_start: string;
   signups: number;
   /** Accounts suspended now; 0 from a server before 20261204100002, whose counts include them. */
   suspended: number;
-  /** signups - suspended: the denominator of the current-state counts. Derived, not returned. */
+  /** signups - suspended: the denominator of the *_not_suspended counts. Derived, not returned. */
   not_suspended: number;
   joined_server: number;
   joined_other_server: number;
+  /**
+   * The current-state counts without suspended accounts. From a server before 20261204100002,
+   * which returns none of them, the count of every account: it has no suspended column either.
+   */
+  joined_server_not_suspended: number;
+  joined_other_server_not_suspended: number;
+  has_push_not_suspended: number;
+  follows_anyone_not_suspended: number;
   day1_eligible: number;
   wrote_day1: number;
   days1_7_eligible: number;
@@ -427,9 +436,17 @@ class AdminService {
       p_period: period
     });
     if (error) throw error;
-    return ((data ?? []) as Omit<SignupCohort, 'not_suspended'>[]).map((row) => {
+    return ((data ?? []) as Array<Partial<SignupCohort> & Pick<SignupCohort, 'cohort_start' | 'signups'>>).map((row) => {
       const suspended = row.suspended ?? 0;
-      return { ...row, suspended, not_suspended: Math.max(0, row.signups - suspended) };
+      return {
+        ...row,
+        suspended,
+        not_suspended: Math.max(0, row.signups - suspended),
+        joined_server_not_suspended: row.joined_server_not_suspended ?? row.joined_server ?? 0,
+        joined_other_server_not_suspended: row.joined_other_server_not_suspended ?? row.joined_other_server ?? 0,
+        has_push_not_suspended: row.has_push_not_suspended ?? row.has_push ?? 0,
+        follows_anyone_not_suspended: row.follows_anyone_not_suspended ?? row.follows_anyone ?? 0,
+      } as SignupCohort;
     });
   }
 

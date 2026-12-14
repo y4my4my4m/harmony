@@ -24,15 +24,18 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - **Manage Threads permission.** Locks, pins, closes, renames and deletes other members' threads and
   forum posts, and applies moderated tags, as on Discord. Roles and channel overrides that held
   **Manage Channels** hold it too after the update. A thread's author renames, closes and reopens it
-  while it is unlocked, and deletes it.
+  while it is unlocked, and deletes it. An app older than 1.9.10 that takes **Manage Channels** from
+  a role, a channel override or a category takes **Manage Threads** with it.
 - **Webhooks and bots post in forums.** A webhook in a forum opens a post with `thread_name`, tagged
   with `applied_tags`, or posts in one with `?thread_id=`, as on Discord; `?thread_id=` also posts in
-  a thread of a text channel. A bot opens a post with `applied_tags` on `POST /channels/{id}/threads`.
+  a thread of a text channel. AutoMod judges a post's title with its first message, and a blocked one
+  opens no post. A bot opens a post with `applied_tags` on `POST /channels/{id}/threads`.
   The forum's **Edit channel** offers the **Webhooks** tab, and **Forum** copies a tag's ID. See
   [Webhooks API](https://docs.mony.lol/build/webhooks#threads-and-forum-posts).
 - **Server templates carry forums.** An exported template keeps each forum with its guidelines, tags
   and settings, and a server created from it has them. Custom emoji on tags are left out, as
-  templates carry no emoji.
+  templates carry no emoji. A template exported here opens on Harmony 1.9.9 too, and the app refuses
+  a template with forums on an instance without them.
 - **Discord forums cross the bridge.** With bridge 2.9.0, the Discord bridge page pairs a Discord
   forum with a Harmony forum: posts, replies, edits and reactions cross both ways, tags pair by name,
   and locking, closing and pinning a post cross too. A Discord forum paired with a text channel
@@ -70,12 +73,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   reactions, so a reaction there counts as the like. Videos of PeerTube accounts you follow play on
   the timeline the same way. A live stream shows its thumbnail and a link. See
   [Fediverse posts and PeerTube videos](https://docs.mony.lol/use/messages#fediverse-posts-and-peertube-videos).
-- **Drive links reach members on other instances.** A link to a Drive file posted in a channel
-  shows members on other Harmony instances the file itself, as it shows members here, while the file
-  is shared with the channel or its server or open to anyone with the link. Removing the share stops
-  it loading there too. A file shared with nobody still reaches them as its link. In a direct message
-  with someone on another instance, a file open to anyone with the link arrives as a file. See
-  [Drive](https://docs.mony.lol/use/drive).
+- **Drive links reach members on other instances.** A link to a Drive file posted in a channel shows
+  members on other Harmony instances the file itself, as it shows members here, while the file is
+  shared with the channel or its server or open to anyone with the link. Removing the share stops it
+  loading there too, and they see your link in its place. A file shared with nobody reaches them as
+  its link, as does a link from a member who may not attach files in that channel. In a direct
+  message with someone on another instance, a file open to anyone with the link arrives as a file.
+  See [Drive](https://docs.mony.lol/use/drive).
 
 ### Changed
 
@@ -83,10 +87,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   minutes without input, and a phone as soon as the app goes to the background; you show as away
   once all of them are idle. Before, one idle tab showed you away while you were using your phone,
   and fifteen idle minutes took you offline with the tab still open. A status you choose (away,
-  do not disturb, invisible) still applies everywhere.
+  do not disturb, invisible) applies everywhere, and your panel shows one picked on another device.
+  Away chosen before the update reads online once: choose it again. An app from before the update
+  sets the status it shows when it opens or that you change there.
 - **Signup retention leaves suspended accounts out of its rates.** Admin → **Retention** shows a
   **Suspended** column beside **Signups**, and every rate counts only the accounts not suspended,
-  so a wave of spam signups shows as signups without dragging down its month's rates.
+  so a wave of spam signups shows as signups without dragging down its month's rates. Admin apps
+  before 1.9.10 read the rates they read before.
 - **Admin Overview leads with local users.** The **Users** card counts accounts on this instance and
   their signups in the last 24 hours, names the federated accounts known here, and opens **Users**
   on its **Local** filter. **Chat servers** and **Federated instances** open their tabs.
@@ -149,7 +156,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   message headers, threads and pinned messages, the second and third names in "… are typing", the
   member list's bots and bridged people, autocomplete, the command bar, notifications, system lines,
   reactions, profile cards, link previews, Drive, moderation, settings and admin lists. Pinned
-  messages and thread headers now colour a member by role, as the channel does.
+  messages and thread headers now colour a member by role, as the channel does. A bot, bridged or
+  remote name draws standard emoji, never this instance's custom emoji of the same name.
 - **An answer only you can see stays where it arrived.** A private reply to a slash command was
   drawn after the newest message, so an earlier command's answer sat below a later public one. It now
   sits among the messages at its time, as on Discord, and scrolls up with them.
@@ -174,6 +182,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   the channel now open, until you left it. They now go to the channel they were sent in. Decrypting
   an encrypted channel or direct message after a key arrives no longer replaces the one opened in
   the meantime.
+- **Deleting thousands of messages at once.** Deleting a channel or a thread with thousands of
+  messages updates each author's message count once instead of once per message, and the reactions
+  removed with the messages send no updates, so the delete finishes within the request time limit.
 
 ## [1.9.9] - 2026-12-02
 

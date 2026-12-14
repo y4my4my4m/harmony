@@ -9,6 +9,7 @@ import { ref } from 'vue'
 import { userEventChannel } from '@/services/UserEventChannel'
 import { useChatStore } from '@/stores/useChat'
 import { userDataService } from '@/services/userDataService'
+import { serverClockOffset } from '@/services/activities/activityService'
 import {
   getMyBotInteractions,
   type BotCommandBot,
@@ -48,13 +49,26 @@ export interface BotInteractionEntry {
   at: number
 }
 
+// Database clock minus this client's clock, ms (serverClockOffset); 0 until read. Read once, when
+// the first row is added; a read that throws is tried again with the next row.
+const clockOffset = ref(0)
+let clockRead: Promise<void> | null = null
+
+function readClock(): void {
+  clockRead ??= serverClockOffset().then(
+    (offset) => { clockOffset.value = offset },
+    () => { clockRead = null },
+  )
+}
+
 /**
- * Where a row sits among a channel's messages, ms since the epoch: its first reply's time, as
- * Discord places an ephemeral reply, else the invocation's.
+ * Where a row sits among a channel's messages, ms since the epoch on the database clock, the
+ * clock of messages' created_at: its first reply's time, as Discord places an ephemeral reply,
+ * else the invocation's.
  */
 export function interactionTime(row: BotInteractionEntry): number {
   const first = row.replies[0] ? Date.parse(row.replies[0].created_at) : NaN
-  return Number.isFinite(first) ? first : row.at
+  return Number.isFinite(first) ? first : row.at + clockOffset.value
 }
 
 /** What the line says. */
@@ -240,6 +254,7 @@ export const useBotInteractionsStore = defineStore('botInteractions', () => {
       rows.value = { ...rows.value, [id]: row }
       row = rows.value[id]
       void userDataService.ensureBotsLoaded([row.botId])
+      readClock()
     }
     applyStatus(row, payload.status)
     if (payload.error !== undefined) row.error = payload.error
@@ -286,6 +301,7 @@ export const useBotInteractionsStore = defineStore('botInteractions', () => {
     commandName: string
   }) {
     listen()
+    readClock()
     const { result, bot } = params
     userDataService.primeBots([bot])
     const existing = rows.value[result.id]
@@ -325,6 +341,7 @@ export const useBotInteractionsStore = defineStore('botInteractions', () => {
     error: string
   }) {
     const id = `local:${++seq}`
+    readClock()
     userDataService.primeBots([params.bot])
     rows.value = {
       ...rows.value,

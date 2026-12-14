@@ -27,6 +27,14 @@ import {
   parsePinned,
   threadForumProperties,
 } from './forumFederation.js';
+import { dropUnsettledPost, parentFor } from './threadStubs.js';
+
+/**
+ * On a thread Delete's ChatThread (1.9.10): `true`, its messages go with it; `false`, they stay in
+ * the channel (a thread that went with its parent message). Absent from Harmony before 1.9.10,
+ * whose messages stay.
+ */
+export const HARMONY_WITH_MESSAGES = 'harmony:withMessages';
 
 /** A server's Group actor: https://<host>/servers/<uuid>. */
 const GROUP_ACTOR = /\/servers\/([a-f0-9-]{36})$/i;
@@ -200,10 +208,24 @@ function noticeOpener(author: GroupAuthor | null): Record<string, unknown> {
  * of a post not yet held is checked and answered `pending`, and applies when the message names
  * the post (threadStubs.ts heldThreadCreate). The message passes AutoMod as any other; a
  * refused one opens no post.
+ *
+ * An unsettled post (threadStubs.ts settleStub) whose creator's ChatThread is refused goes with
+ * its messages (dropUnsettledPost), unless `keepRefusedPost`: the caller removes it.
+ *
+ * A thread's parent is a message that may parent it (threadStubs.ts parentFor). A claimed stub
+ * keeps its parent in place of any other; a new thread naming another opens only standalone.
+ *
+ * A Delete of a thread on a copy takes its messages when its ChatThread carries
+ * harmony:withMessages true; with false, or without it (Harmony before 1.9.10), the messages stay
+ * in the channel, as on the host.
  */
 export async function handleThreadActivity(
   activity: ThreadActivity,
-  opts: { serverId?: string; ensureRemoteUser?: (actorUrl: string) => Promise<{ id: string } | null> } = {},
+  opts: {
+    serverId?: string;
+    ensureRemoteUser?: (actorUrl: string) => Promise<{ id: string } | null>;
+    keepRefusedPost?: boolean;
+  } = {},
 ): Promise<{ success: boolean; error?: string; pending?: boolean }> {
   const supabase = getSupabaseClient();
   const signerUrl: string | undefined =
@@ -359,7 +381,8 @@ export async function handleThreadActivity(
         const current = fresh ? [] : (existing?.applied_tags ?? []);
         const { tags, refusal } = creatorPostTags(rules, requested ?? [], current, moderator);
         if (refusal && fresh) return { ok: false, error: refusal };
-        if (!refusal || refusal !== 'this forum requires a tag') fields.applied_tags = tags;
+        // A refused change keeps the post's tags, as forum_post_tags_checked.
+        if (!refusal) fields.applied_tags = tags;
       }
       if (moderator && pinned !== undefined) fields.pinned = pinned;
       else if (fresh) fields.pinned = false;
@@ -549,6 +572,10 @@ export async function handleThreadActivity(
           const state = await threadState(channelId, asSent, moderator, existing, isStub);
           if (!state.ok) {
             logger.warn(`Rejecting thread Create from ${actorUrl}: ${state.error}`);
+            // A stub's state is refused for a forum's tags alone.
+            if (isStub && !asSent && !opts.keepRefusedPost && creatorUrl && SignatureService.verifyActorMatch(actorUrl, creatorUrl)) {
+              await dropUnsettledPost(supabase, existing.id);
+            }
             return { success: false, error: state.error };
           }
           const updateData: Record<string, any> = {
@@ -556,9 +583,12 @@ export async function handleThreadActivity(
             ...sentCounts(asSent, state.forum),
             ...(await lastMessageAt(existing.id)),
           };
+          // A stub carries a placeholder parent and the first message's author.
+          const claimedParent = isStub && parentMessageId && await parentFor(supabase, parentMessageId, existing.id)
+            ? parentMessageId
+            : null;
           if (isStub) {
-            // A stub carries a placeholder parent and the first message's author.
-            if (parentMessageId) updateData.parent_message_id = parentMessageId;
+            if (claimedParent) updateData.parent_message_id = claimedParent;
             updateData.created_by = authz.userId;
             updateData.ap_id = threadApId;
             updateData.federation_status = 'synced';
@@ -578,7 +608,7 @@ export async function handleThreadActivity(
 
           if (isStub) {
             const storedName = (storedRows as Array<{ name?: string }> | null)?.[0]?.name;
-            await settleStubNotice(supabase, existing, parentMessageId, {
+            await settleStubNotice(supabase, existing, claimedParent, {
               thread_name: storedName ?? threadObject.name,
               ...(authz.userId ? { actor_id: authz.userId } : noticeOpener(opener)),
             });
@@ -592,9 +622,14 @@ export async function handleThreadActivity(
           return writeExisting(existingThread);
         }
 
+        // Preserve original UUID across instances
+        const threadIdMatch = threadApId.match(/\/threads\/([a-f0-9-]{36})/i);
+        const threadId = threadIdMatch?.[1] ?? crypto.randomUUID();
+
         // A thread held here keeps its parent; a new one needs it. The document a host serves
         // at a thread's id (threadRoutes.ts) names the host's notice and no harmony:standalone.
-        if (!parentMessageId && !standalone) {
+        const parentId = parentMessageId && await parentFor(supabase, parentMessageId, threadId) ? parentMessageId : null;
+        if (!parentId && !standalone) {
           logger.warn(`Parent message not found in channel ${channelId}. inReplyTo=${threadObject.inReplyTo}`);
           return { success: false, error: 'Parent message not found' };
         }
@@ -618,12 +653,8 @@ export async function handleThreadActivity(
         }
 
         // --- Insert new thread ---
-        // Preserve original UUID across instances
-        const threadIdMatch = threadApId.match(/\/threads\/([a-f0-9-]{36})/i);
-        const threadId = threadIdMatch?.[1] ?? crypto.randomUUID();
-
         let noticeId: string | null = null;
-        if (!parentMessageId) {
+        if (!parentId) {
           const { data: notice, error: noticeError } = await supabase
             .from('messages')
             .insert({
@@ -647,7 +678,7 @@ export async function handleThreadActivity(
           noticeId = notice.id;
         }
 
-        const threadData = activityPubToThread(threadObject, channelId, (parentMessageId ?? noticeId)!, creatorId);
+        const threadData = activityPubToThread(threadObject, channelId, (parentId ?? noticeId)!, creatorId);
         threadData.id = threadId;
         Object.assign(threadData, state.fields);
         if (state.forum || !asSent) {
@@ -674,7 +705,8 @@ export async function handleThreadActivity(
               .select(THREAD_COLUMNS)
               .eq('id', threadData.id)
               .maybeSingle();
-            if (!raced || raced.ap_id !== threadApId || raced.channel_id !== channelId) {
+            const racedStub = !!relay && raced?.federation_status === THREAD_STUB_STATUS;
+            if (!raced || (raced.ap_id !== threadApId && !racedStub) || raced.channel_id !== channelId) {
               return { success: false, error: 'Thread id belongs to another thread' };
             }
             logger.info(`Thread ${threadData.id} inserted concurrently`);
@@ -751,7 +783,7 @@ export async function handleThreadActivity(
 
       case 'Delete': {
         const threadObject = object as ThreadObject;
-        const thread = await loadThread(threadObject.id);
+        const thread = await loadThread(threadObject.id) ?? (relay ? await loadStubByUuid(threadObject.id) : null);
         if (!thread) {
           logger.warn(`Rejecting thread Delete from ${actorUrl}: Thread not found`);
           return { success: false, error: 'Thread not found' };
@@ -768,6 +800,11 @@ export async function handleThreadActivity(
         if (!authz.ok) {
           logger.warn(`Rejecting thread Delete from ${actorUrl}: ${authz.error}`);
           return { success: false, error: authz.error };
+        }
+
+        if (!authz.hosted && object?.[HARMONY_WITH_MESSAGES] !== true) {
+          const { error: detachError } = await supabase.from('messages').update({ thread_id: null }).eq('thread_id', thread.id);
+          if (detachError) logger.warn(`Messages of thread ${thread.id} not kept: ${detachError.message}`);
         }
 
         const { error } = await supabase
@@ -1006,7 +1043,8 @@ export function createThreadActivity(
 
 /**
  * Delete of a thread, by `actorApId`: a server's Group for a thread of a server hosted here.
- * The object is the ChatThread by id; a receiver's processDelete routes on its type.
+ * The object is the ChatThread by id, with harmony:withMessages: whether the thread's messages
+ * were deleted with it (delete_thread_messages). A receiver's processDelete routes on its type.
  */
 export function createThreadDeleteActivity(
   threadApId: string,
@@ -1014,6 +1052,7 @@ export function createThreadDeleteActivity(
   actorApId: string,
   serverId: string,
   channelId: string,
+  withMessages = true,
 ): ThreadActivity {
   const baseUrl = `https://${config.INSTANCE_DOMAIN}`;
   return {
@@ -1024,6 +1063,7 @@ export function createThreadDeleteActivity(
         ChatThread: 'harmony:ChatThread',
         serverId: 'harmony:serverId',
         channelId: 'harmony:channelId',
+        withMessages: HARMONY_WITH_MESSAGES,
       },
     ],
     id: `${baseUrl}/activities/${crypto.randomUUID()}`,
@@ -1035,6 +1075,7 @@ export function createThreadDeleteActivity(
       context: channelApId,
       'harmony:serverId': serverId,
       'harmony:channelId': channelId,
+      [HARMONY_WITH_MESSAGES]: withMessages,
     } as unknown as ThreadObject,
     published: new Date().toISOString(),
     to: [`${channelApId}/followers`],

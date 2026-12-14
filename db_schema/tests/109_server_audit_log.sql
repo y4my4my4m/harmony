@@ -116,10 +116,12 @@ SELECT is(
     (SELECT changes #>> '{permissions,new}' FROM pg_temp.alice_rows('role.create')
       WHERE target_id = 'f1091000-0000-0000-0000-000000000003'),
     '16', 'a role creation is recorded with its permissions');
+-- Saved without the harmony-permission-bits preference: MANAGE_THREADS (4294967296) follows
+-- MANAGE_CHANNELS (20261203100001).
 SELECT is(
     (SELECT changes FROM pg_temp.alice_rows('role.update')
       WHERE target_id = 'f1091000-0000-0000-0000-000000000003'),
-    '{"color": {"new": "#ff0000"}, "permissions": {"old": 16, "new": 20}}'::jsonb,
+    '{"color": {"new": "#ff0000"}, "permissions": {"old": 16, "new": 4294967316}}'::jsonb,
     'a role edit records old and new permissions');
 SELECT is(
     (SELECT target_id || ' ' || (details ->> 'role_name') FROM pg_temp.alice_rows('member.role_add')),

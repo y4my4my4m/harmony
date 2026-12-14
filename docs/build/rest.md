@@ -153,7 +153,7 @@ REST routes return this object. It is a subset of the gateway's [message event o
 | `thread_id` | UUID or `null` | Thread the message is in. |
 | `author` | object or `null` | `id`, `username`, `display_name`, `avatar` (absolute URL, omitted when unset), `bot`. |
 | `content` | string | The `text` parts joined with single spaces. |
-| `content_raw` | array | The stored [message parts](#message-parts), as in the [event object](/build/gateway#message-create): attachments stored on the instance carry a `url` signed for seven days, and still images a `render_url`. Empty for soft-deleted and end-to-end encrypted messages. See below for where it appears. |
+| `content_raw` | array | The stored [message parts](#message-parts), as in the [event object](/build/gateway#message-create): attachments stored on the instance carry a signed `url`, valid for at least six days and 23 hours, and still images a `render_url`. Empty for soft-deleted and end-to-end encrypted messages. See below for where it appears. |
 | `reply_to` | UUID or `null` | |
 | `timestamp` | ISO 8601 | Creation time. |
 | `edited_timestamp` | ISO 8601 | Time of the last content edit; equal to `timestamp` until the content is edited. |
@@ -290,6 +290,7 @@ Returns `201` with the [message object](#message-object). The instance then fetc
 |---|---|---|
 | `400` | `Cannot send an empty message` | No part is left after the checks above. |
 | `400` | `thread_id is not a thread of this channel` | |
+| `500` | `Thread unavailable` | The thread could not be read. Nothing is stored, and a forum post the bot opened stays; send again. |
 | `400` | `A forum takes messages in its posts: send with thread_id` | `code` is `FORUM_POST_REQUIRED`. A message to a forum without `thread_id`. |
 | `400` | `reply_to names a message in another channel` | `code` is `REPLY_OUT_OF_SCOPE`. |
 | `409` | `That Discord message id is taken in this channel` | `code` is `DISCORD_MESSAGE_ID_TAKEN`: another bot's message holds `metadata.discord_message_id`. Final; do not retry. |
@@ -518,7 +519,7 @@ Returns `201` with the [thread object](#thread-object), also when an existing th
 
 `GET /threads/{thread.id}`
 
-Returns the [thread object](#thread-object). A thread that does not exist, or whose channel the bot cannot read, answers `404` `Thread not found`. A bridge reads `Thread` as the `name` of a thread whose creator, or the author of its starter message, [opted out](/build/bridges#member-opt-out) of its platform, on every route that answers a thread.
+Returns the [thread object](#thread-object). A thread that does not exist, or whose channel the bot cannot read, answers `404` `Thread not found`; one that cannot be read, `500` `Thread unavailable`. A bridge reads `Thread` as the `name` of a thread whose creator, or the author of its starter message, [opted out](/build/bridges#member-opt-out) of its platform, on every route that answers a thread. While those members' bridge privacy cannot be read, these routes answer a bridge `500`: it never reads `Thread` for a name that was not checked.
 
 ### Look up a bridged thread
 
@@ -554,7 +555,7 @@ Only the bridge bot of a channel its bridge relays. The first pair stands: the s
 | `locked` | boolean | A locked thread refuses replies except from members and bots that hold Manage Threads. |
 | `pinned` | boolean | Forum posts only. Pinning a post unpins the forum's other one. |
 | `applied_tags` | UUID[] | Forum posts only. Up to 5 of the forum's tag IDs; replaces the post's tags. Moderated tags are allowed, and a forum's `require_tag` does not apply: the other platform decided. |
-| `auto_archive_duration` | integer | `60`, `1440`, `4320` or `10080` minutes. Not reported as `THREAD_UPDATE`. |
+| `auto_archive_duration` | integer | `60`, `1440`, `4320` or `10080` minutes. |
 | `discord_user` | object | With `name`: the Discord member who started the thread, `{ "id" }`. |
 
 Send any of the fields. Only the Discord bridge that paired the thread changes it, and only on a server hosted by this instance: a copy's thread follows its host. Returns the [thread object](#thread-object). The change reaches the channel's readers as [`THREAD_UPDATE`](/build/gateway#thread-update), the calling bridge included.

@@ -170,8 +170,8 @@ SELECT is((SELECT data - 'thread_id' FROM tests.fed_jobs
               AND data ->> 'thread_id' = current_setting('t.fed')),
           jsonb_build_object('type', 'delete', 'ap_id', null, 'channel_id', '66666666-0000-0000-0000-000000000006',
                              'server_id', '55555555-0000-0000-0000-000000000005', 'server_is_local', true,
-                             'created_by', '22222222-0000-0000-0000-000000000002'),
-          'naming the thread, its channel, server and creator');
+                             'created_by', '22222222-0000-0000-0000-000000000002', 'keeps_messages', false),
+          'naming the thread, its channel, server and creator, and its messages as gone');
 SELECT is((SELECT count(*)::int FROM tests.fed_jobs
             WHERE name = 'federate-channel-message-delete' AND data ->> 'message_id' = 'e2320000-0000-0000-0000-000000000060'),
           1, 'beside the message''s own Delete');

@@ -9300,6 +9300,7 @@
       "tooManyRoles": "La plantilla tiene más de 250 roles.",
       "tooManyCategories": "La plantilla tiene más de 25 categorías.",
       "tooManyChannels": "La plantilla tiene más de 100 canales.",
+      "forumsUnsupported": "Esta plantilla tiene canales de foro, que tu instancia aún no admite.",
       "invalid": "La plantilla no es válida: {detail}",
       "rejected": "El servidor rechazó esta plantilla: {detail}"
     }

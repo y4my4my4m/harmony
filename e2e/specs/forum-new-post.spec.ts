@@ -519,7 +519,7 @@ test('AutoMod blocks a webhook post: 403, the event and the alert, and no post',
     expect(events).toHaveLength(1)
     expect(events![0]).toMatchObject({
       rule_name: 'Words', event_type: 'message', hits: 1, actions: ['alert', 'block'],
-      channel_id: forums.media, message_id: null, content_excerpt: 'Build failed: forbiddenword',
+      channel_id: forums.media, message_id: null, content_excerpt: 'Blocked build\nBuild failed: forbiddenword',
     })
     const { data: alerts } = await admin.from('messages').select('metadata').eq('channel_id', modLogId).eq('is_system', true)
     expect((alerts ?? []).filter((m) => m.metadata?.automod?.bot_id === events![0].bot_id)).toHaveLength(1)

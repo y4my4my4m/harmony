@@ -1,7 +1,7 @@
 -- Discord bridge forum pairs: change feeds the bot gateway polls, and the bridge's writes.
 --
--- threads.state_changed_at: when the thread's name, archive state, lock, pin or tags last changed,
---   or the cause of its close (threads.auto_archived) (THREAD_UPDATE). updated_at moves with every message of the thread
+-- threads.state_changed_at: when the thread's name, archive state, lock, pin, tags or archive
+--   duration last changed, or the cause of its close (threads.auto_archived) (THREAD_UPDATE). updated_at moves with every message of the thread
 --   (update_threads_updated_at), so it cannot tell these apart. Only the trigger writes it: an
 --   inserted row starts NULL and a supplied value is replaced. clock_timestamp(), not now(): a long
 --   transaction's change is stamped near its commit. A history import's writes are not stamped.
@@ -80,7 +80,8 @@ BEGIN
        OR NEW.locked IS DISTINCT FROM OLD.locked
        OR NEW.pinned IS DISTINCT FROM OLD.pinned
        OR NEW.applied_tags IS DISTINCT FROM OLD.applied_tags
-       OR NEW.auto_archived IS DISTINCT FROM OLD.auto_archived THEN
+       OR NEW.auto_archived IS DISTINCT FROM OLD.auto_archived
+       OR NEW.auto_archive_duration IS DISTINCT FROM OLD.auto_archive_duration THEN
         NEW.state_changed_at := clock_timestamp();
     ELSE
         NEW.state_changed_at := OLD.state_changed_at;

@@ -54,7 +54,7 @@ The body is JSON (`application/json`) or form-encoded (`application/x-www-form-u
 
 Add `?thread_id=<thread id>` to the URL to post in a thread of the webhook's channel, or in a post of its forum. The GitHub route takes it too.
 
-A webhook in a [forum](/use/forums) posts in posts only: each message carries `thread_name`, which opens a new post, or `?thread_id=`, which posts in an existing one, never both. `applied_tags` takes tag IDs (**Edit channel** → **Forum** → the copy button beside a tag); a moderated tag, an unknown tag or more than five are refused, and so is a post without a tag in a forum that requires one. The post is listed under the name the message was sent with. When the server's AutoMod blocks the first message, no post is opened.
+A webhook in a [forum](/use/forums) posts in posts only: each message carries `thread_name`, which opens a new post, or `?thread_id=`, which posts in an existing one, never both. `applied_tags` takes tag IDs (**Edit channel** → **Forum** → the copy button beside a tag); a moderated tag, an unknown tag or more than five are refused, and so is a post without a tag in a forum that requires one. The post is listed under the name the message was sent with. When the server's AutoMod blocks the first message or the post's title, no post is opened.
 
 A locked thread or post refuses webhook messages.
 

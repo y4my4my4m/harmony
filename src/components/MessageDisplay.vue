@@ -850,6 +850,11 @@ const props = defineProps({
     type: Object as PropType<{ loadingOlder: boolean; allLoaded: boolean } | null>,
     default: null
   },
+  // Older replies exist that a thread view has not loaded; thread views page their own list.
+  threadHasOlder: {
+    type: Boolean,
+    default: false
+  },
 });
 
 const emit = defineEmits(['loadMoreMessages', 'toggleEmojiList', 'sendReaction', 'replyingTo', 'update:isAtBottom', 'createThread', 'showAllThreads', 'mentionUser', 'retry-message', 'discard-message']);
@@ -1157,7 +1162,9 @@ watch(
 /**
  * The display items with the slash command lines among them, each before the first item newer
  * than its time (interactionTime). Lines newer than the newest shown message follow it only when
- * the list reaches the present: a list detached by a jump ends in the past.
+ * the list reaches the present: a list detached by a jump ends in the past. Lines older than the
+ * oldest shown message lead it only when the list reaches the channel's or thread's start;
+ * otherwise they appear once the page holding their time is loaded.
  */
 function withInteractions(items: DisplayItem[]): DisplayItem[] {
   const rows = interactionRows.value;
@@ -1176,6 +1183,7 @@ function withInteractions(items: DisplayItem[]): DisplayItem[] {
     interactionTime,
     (row): DisplayItem => ({ type: 'interaction', key: `interaction-${row.id}`, row }),
     !detached,
+    props.threadId ? !props.threadHasOlder : isAllMessagesLoaded.value,
   );
 }
 

@@ -28,7 +28,9 @@ test.afterAll(async () => {
   for (const user of [...joined, staff]) if (user) await deleteUser(admin, user)
 })
 
-interface CohortRow { cohort_start: string; signups: number; suspended: number; joined_server: number; has_push: number }
+interface CohortRow {
+  cohort_start: string; signups: number; suspended: number; joined_server_not_suspended: number; has_push_not_suspended: number
+}
 
 test('the current cohort shows its suspended accounts and rates over the rest', async ({ page }) => {
   test.setTimeout(120_000)
@@ -48,7 +50,7 @@ test('the current cohort shows its suspended accounts and rates over the rest', 
   await expect(page.locator('.cohort-table thead th').nth(2)).toHaveText('Suspended')
 
   const cells = row.locator('td.cell')
-  await expect(cells.nth(0)).toHaveAttribute('title', new RegExp(`^${n(current.joined_server)} of ${n(counted)} \\(`))
-  await expect(cells.nth(8)).toHaveAttribute('title', new RegExp(`^${n(current.has_push)} of ${n(counted)} \\(`))
+  await expect(cells.nth(0)).toHaveAttribute('title', new RegExp(`^${n(current.joined_server_not_suspended)} of ${n(counted)} \\(`))
+  await expect(cells.nth(8)).toHaveAttribute('title', new RegExp(`^${n(current.has_push_not_suspended)} of ${n(counted)} \\(`))
   await expect(page.getByText('every rate is over the accounts not suspended', { exact: false })).toBeVisible()
 })

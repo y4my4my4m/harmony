@@ -129,6 +129,9 @@ class UserDataService extends EventTarget {
   // bot id that read no row or failed is not asked again.
   private botIds = new Set<string>()
   private botRetryAt = new Map<string, number>()
+  // Advances at cleanup. A read that began under an earlier value writes nothing: its rows and
+  // retry times are the signed-out account's.
+  private session = 0
 
   private heartbeatTimer: NodeJS.Timeout | null = null
   // presence_offline sent for this tab, or in flight: its device row is gone until the next heartbeat.
@@ -838,7 +841,9 @@ class UserDataService extends EventTarget {
     }
     
     let release!: () => void
-    this.pendingSubscriptions.set(contextId, new Promise<void>(resolve => { release = resolve }))
+    const mine = new Promise<void>(resolve => { release = resolve })
+    this.pendingSubscriptions.set(contextId, mine)
+    const session = this.session
     
     try {
       debug.log(`Subscribing to ${type} context:`, contextId, `(${userIds.length} users)`)
@@ -862,6 +867,7 @@ class UserDataService extends EventTarget {
           // Small contexts (DMs, friends, small servers): load everyone.
           await this.loadUsersData(userIds)
         }
+        if (session !== this.session) return
 
         this.applyPresenceRows(userIds, presence)
       }
@@ -895,7 +901,7 @@ class UserDataService extends EventTarget {
 
       debug.log(`Subscribed to ${type} context:`, contextId)
     } finally {
-      this.pendingSubscriptions.delete(contextId)
+      if (this.pendingSubscriptions.get(contextId) === mine) this.pendingSubscriptions.delete(contextId)
       release()
     }
   }
@@ -907,12 +913,14 @@ class UserDataService extends EventTarget {
    * context is torn down mid-backfill.
    */
   private async backfillContextProfiles(contextId: string, userIds: string[], presence: Map<string, PresenceRow>): Promise<void> {
+    const session = this.session
+    const live = () => session === this.session && this.contexts.has(contextId)
     for (let i = 0; i < userIds.length; i += PROFILE_BACKFILL_CHUNK) {
-      if (!this.contexts.has(contextId)) return
+      if (!live()) return
       const chunk = userIds.slice(i, i + PROFILE_BACKFILL_CHUNK)
       try {
         const fetched = await this.loadUsersData(chunk)
-        if (!this.contexts.has(contextId)) return
+        if (!live()) return
         this.applyPresenceRows(chunk, presence)
         // A fully cached chunk is already in the list from the subscribe-time
         // notify; re-emitting re-sorts the member list once per chunk.
@@ -923,7 +931,7 @@ class UserDataService extends EventTarget {
     }
     // The snapshot is as old as the backfill is long, and a broadcast for a profile not yet
     // cached changed nothing: presence is read again for the profiles loaded here.
-    if (this.contexts.has(contextId)) await this.fetchPresence(userIds)
+    if (live()) await this.fetchPresence(userIds)
     debug.log(`Profile backfill complete for context ${contextId} (${userIds.length} users)`)
   }
   
@@ -1257,6 +1265,7 @@ class UserDataService extends EventTarget {
 
     const botIds = missingUserIds.filter(id => this.botIds.has(id))
     const profileIds = missingUserIds.filter(id => !this.botIds.has(id))
+    const session = this.session
 
     try {
       const [profileLoaded, botLoaded] = await Promise.all([
@@ -1268,6 +1277,7 @@ class UserDataService extends EventTarget {
       if (loadedIds.length > 0) {
         debug.log(`Loaded ${loadedIds.length} user profiles from database`)
         await this.enrichDisplayNameEmojis(profileLoaded)
+        if (session !== this.session) return
         this.pruneUserCache()
         this.emitEvent('data-refreshed', { userIds: loadedIds })
       }
@@ -1279,6 +1289,7 @@ class UserDataService extends EventTarget {
   /** profiles rows for these ids into the cache; returns the ids read. */
   private async loadProfileRows(ids: string[]): Promise<string[]> {
     const loaded: string[] = []
+    const session = this.session
     // The microtask batch coalescer merges dozens of single-id callers into
     // one id=in.(...) query. Requests are chunked so reverse proxies don't
     // 502, which surfaces in the browser as a bogus CORS error.
@@ -1288,6 +1299,7 @@ class UserDataService extends EventTarget {
         .from('profiles')
         .select(profileBulkSelect())
         .in('id', chunk)
+      if (session !== this.session) return []
 
       if (error) {
         debug.error('Failed to load user data chunk:', error)
@@ -1304,12 +1316,15 @@ class UserDataService extends EventTarget {
 
   /**
    * Bots for these ids into the cache: get_bot_authors, 100 ids per call. An instance without
-   * 'bot-authors' answers get_bot_profile per bot, which leaves out inactive bots and
-   * installations. An id that reads no row is not asked again for CACHE_TTL, a failed one for
-   * BOT_RETRY_MS: every load re-renders the rows that asked.
+   * 'bot-authors' is read in the 1.9.9 client's order: the bots table (public and owned bots,
+   * inactive ones included), then get_bot_profile for the ids it left out (bots installed in a
+   * server of the caller; inactive bots and installations excluded). An id that reads no row is
+   * not asked again for CACHE_TTL, a failed one for BOT_RETRY_MS: every load re-renders the rows
+   * that asked.
    */
   private async loadBotRows(ids: string[]): Promise<string[]> {
     if (ids.length === 0) return []
+    const session = this.session
     const rows: BotAuthorRow[] = []
     const failed = new Set<string>()
     if (hasCapability('bot-authors')) {
@@ -1324,12 +1339,30 @@ class UserDataService extends EventTarget {
         rows.push(...((data ?? []) as BotAuthorRow[]))
       }
     } else {
-      await Promise.all(ids.map(async (id) => {
+      const unread: string[] = []
+      for (let i = 0; i < ids.length; i += PROFILE_BACKFILL_CHUNK) {
+        const chunk = ids.slice(i, i + PROFILE_BACKFILL_CHUNK)
+        // eslint-disable-next-line no-restricted-syntax -- the user cache's own bot read, on an instance without get_bot_authors
+        const { data, error } = await supabase
+          .from('bots')
+          .select('id, username, display_name, avatar_url')
+          .in('id', chunk)
+        if (error) {
+          debug.error('Failed to load bots:', error)
+          chunk.forEach(id => failed.add(id))
+          continue
+        }
+        const read = new Set(((data ?? []) as BotAuthorRow[]).map(row => row.id))
+        rows.push(...((data ?? []) as BotAuthorRow[]))
+        unread.push(...chunk.filter(id => !read.has(id)))
+      }
+      await Promise.all(unread.map(async (id) => {
         const { data, error } = await supabase.rpc('get_bot_profile', { p_bot_id: id })
         if (error) failed.add(id)
         else if (data) rows.push(data as BotAuthorRow)
       }))
     }
+    if (session !== this.session) return []
     const now = Date.now()
     const found = new Set(rows.map(row => row.id))
     for (const row of rows) this.users.set(row.id, this.userFromBot(row))
@@ -1338,6 +1371,11 @@ class UserDataService extends EventTarget {
       else this.botRetryAt.set(id, now + (failed.has(id) ? BOT_RETRY_MS : this.CACHE_TTL))
     }
     return [...found]
+  }
+
+  /** ms until a bot id that read no row, or failed, is asked again; 0 when it may be asked now. */
+  botRetryDelay(botId: string): number {
+    return Math.max(0, (this.botRetryAt.get(botId) ?? 0) - Date.now())
   }
 
   /** Cache entry for a bot: the user shape with isBot set, presence off. */
@@ -1500,6 +1538,7 @@ class UserDataService extends EventTarget {
    * member-list hydration.
    */
   private async enrichDisplayNameEmojis(userIds: string[]): Promise<void> {
+    const session = this.session
     const needEnrich = userIds.filter(id => {
       const u = this.users.get(id)
       if (!u || u.isBot || u.displayNameEmojis?.length) return false
@@ -1517,6 +1556,7 @@ class UserDataService extends EventTarget {
         .from('profiles')
         .select('id, federation_metadata')
         .in('id', chunk)
+      if (session !== this.session) return
 
       if (error || !data?.length) continue
 
@@ -1987,9 +2027,16 @@ class UserDataService extends EventTarget {
   /**
    * Resolve display name shortcodes into structured parts.
    * Priority: pinnedEmojis (from federation_metadata) > emoji cache > unified emoji pack.
-   * Called once per profile load/update - not on every render.
+   * Called once per profile load/update - not on every render. `customEmoji: false` reads the
+   * unified pack alone: a name of unknown origin, whose shortcodes may name another instance's
+   * emoji, draws none of this instance's and looks none up.
    */
-  resolveDisplayNameParts(displayName: string | any[], pinnedEmojis?: Array<{ id: string; name: string; url: string }>): DisplayNamePart[] | undefined {
+  resolveDisplayNameParts(
+    displayName: string | any[],
+    pinnedEmojis?: Array<{ id: string; name: string; url: string }>,
+    options: { customEmoji?: boolean } = {},
+  ): DisplayNamePart[] | undefined {
+    const customEmoji = options.customEmoji !== false
     if (!displayName) return undefined
 
     if (typeof displayName !== 'string') {
@@ -2037,7 +2084,7 @@ class UserDataService extends EventTarget {
       if (pinned?.url) {
         emojiPart = { id: pinned.id || pinned.name || '', name: pinned.name, url: pinned.url }
       } else {
-        const fromCache = findCustomEmojiInCache(parsed.token) ?? getDbCachedEmoji(parsed.token)
+        const fromCache = customEmoji ? findCustomEmojiInCache(parsed.token) ?? getDbCachedEmoji(parsed.token) : null
         if (fromCache?.url) {
           emojiPart = { id: fromCache.id, name: fromCache.name, url: fromCache.url }
         } else {
@@ -2051,7 +2098,7 @@ class UserDataService extends EventTarget {
         parts.push({ type: 'text', text: match[0] })
         // Tokens already proven absent are not enqueued; otherwise
         // ensureCustomEmojisResolved → reResolveAllDisplayNames loops.
-        if (!parsed.isUuid && !isDbMissCached(parsed.token)) {
+        if (customEmoji && !parsed.isUuid && !isDbMissCached(parsed.token)) {
           pendingDbTokens.push(parsed.token)
         }
       }
@@ -2107,7 +2154,11 @@ class UserDataService extends EventTarget {
   
   async cleanup(): Promise<void> {
     debug.log('Cleaning up User Data Service')
-    
+    this.session++
+    this.userLoadQueue.clear()
+    this.loadsInFlight.clear()
+    this.pendingSubscriptions.clear()
+
     if (this.heartbeatTimer) {
       clearInterval(this.heartbeatTimer)
       this.heartbeatTimer = null

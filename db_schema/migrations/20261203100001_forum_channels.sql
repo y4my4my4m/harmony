@@ -29,11 +29,13 @@
 -- A client's write to server_roles.permissions, or to a channel override's allow and deny,
 -- changes the bits it names: the decimal mask of the harmony-permission-bits preference (Prefer
 -- request header, RFC 7240), else bits 0 to 31, the 32 permissions a client before 1.9.10
--- knows. Every other bit keeps its stored value (keep_unnamed_permission_bits).
+-- knows. Every other bit keeps its stored value (keep_unnamed_permission_bits), except
+-- MANAGE_THREADS in a write without the preference that changes MANAGE_CHANNELS: it follows
+-- MANAGE_CHANNELS.
 --
 -- A deleted thread's messages are deleted with it, in every channel, on a host and on a copy
--- (delete_thread_messages). messages_thread_id_fkey alone leaves them as top-level messages of
--- the channel.
+-- (delete_thread_messages), except outside a forum when the thread goes with its parent message:
+-- messages_thread_id_fkey then leaves them as top-level messages of the channel.
 --
 -- Sending (channel_send_permission): a top-level message needs SEND_MESSAGES, and a client sends
 -- none in a forum (refuse_forum_top_level_message); a thread reply
@@ -122,7 +124,11 @@ $$;
 -- A client's write changes the permission bits it names; the others keep their stored value.
 -- The named bits are the decimal mask of the harmony-permission-bits preference of the Prefer
 -- request header (RFC 7240; PostgREST ignores a preference it does not know), else bits 0 to 31.
--- A client before 1.9.10 builds each mask from the 32 names it knows and sends no preference.
+-- A client before 1.9.10 builds each mask from the 32 names it knows and sends no preference; in
+-- its write MANAGE_THREADS (bit 32) follows MANAGE_CHANNELS (bit 2) where the write changes
+-- MANAGE_CHANNELS, as the grant above: in a role's mask, and in an override's allow and deny each.
+-- In an override the mask whose MANAGE_CHANNELS changed decides MANAGE_THREADS: the other mask
+-- drops a kept bit 32 that would stand in both.
 -- request.headers is read inline: the trigger runs as the writer.
 CREATE OR REPLACE FUNCTION public.keep_unnamed_permission_bits()
 RETURNS trigger
@@ -130,22 +136,44 @@ LANGUAGE plpgsql
 SET search_path = public, pg_temp
 AS $$
 DECLARE
+    v_preferred bigint;
     v_named bigint;
+    v_old bigint[];
+    v_new bigint[];
+    v_followed boolean[] := ARRAY[false, false];
+    v_i integer;
 BEGIN
     IF current_user NOT IN ('authenticated', 'anon') OR pg_trigger_depth() > 1 THEN
         RETURN NEW;
     END IF;
-    v_named := COALESCE(
-        substring(NULLIF(current_setting('request.headers', true), '')::jsonb ->> 'prefer'
-                  FROM '(?:^|[,;[:space:]])harmony-permission-bits=([0-9]{1,18})(?:$|[,;[:space:]])')::bigint,
-        (1::bigint << 32) - 1);
+    v_preferred := substring(NULLIF(current_setting('request.headers', true), '')::jsonb ->> 'prefer'
+                             FROM '(?:^|[,;[:space:]])harmony-permission-bits=([0-9]{1,18})(?:$|[,;[:space:]])')::bigint;
+    v_named := COALESCE(v_preferred, (1::bigint << 32) - 1);
     IF TG_TABLE_NAME = 'server_roles' THEN
-        NEW.permissions := (COALESCE(NEW.permissions, 0) & v_named) | (COALESCE(OLD.permissions, 0) & ~v_named);
+        v_old := ARRAY[COALESCE(OLD.permissions, 0)];
+        v_new := ARRAY[COALESCE(NEW.permissions, 0)];
     ELSE
-        NEW.allow_permissions := (COALESCE(NEW.allow_permissions, 0) & v_named)
-                                 | (COALESCE(OLD.allow_permissions, 0) & ~v_named);
-        NEW.deny_permissions := (COALESCE(NEW.deny_permissions, 0) & v_named)
-                                | (COALESCE(OLD.deny_permissions, 0) & ~v_named);
+        v_old := ARRAY[COALESCE(OLD.allow_permissions, 0), COALESCE(OLD.deny_permissions, 0)];
+        v_new := ARRAY[COALESCE(NEW.allow_permissions, 0), COALESCE(NEW.deny_permissions, 0)];
+    END IF;
+    FOR v_i IN 1 .. cardinality(v_new) LOOP
+        IF v_preferred IS NULL AND ((v_new[v_i] # v_old[v_i]) & 4) <> 0 THEN
+            v_new[v_i] := (v_new[v_i] & v_named) | (v_old[v_i] & ~v_named & ~(1::bigint << 32))
+                          | ((v_new[v_i] & 4) << 30);
+            v_followed[v_i] := true;
+        ELSE
+            v_new[v_i] := (v_new[v_i] & v_named) | (v_old[v_i] & ~v_named);
+        END IF;
+    END LOOP;
+    IF TG_TABLE_NAME = 'server_roles' THEN
+        NEW.permissions := v_new[1];
+    ELSE
+        IF (v_new[1] & v_new[2] & (1::bigint << 32)) <> 0 AND v_followed[1] <> v_followed[2] THEN
+            v_i := CASE WHEN v_followed[1] THEN 2 ELSE 1 END;
+            v_new[v_i] := v_new[v_i] & ~(1::bigint << 32);
+        END IF;
+        NEW.allow_permissions := v_new[1];
+        NEW.deny_permissions := v_new[2];
     END IF;
     RETURN NEW;
 END;
@@ -313,8 +341,9 @@ DECLARE
 BEGIN
     SELECT c.type = 15 INTO v_forum FROM public.channels c WHERE c.id = NEW.channel_id;
 
+    -- Read inline: the trigger runs as the writer, who cannot execute is_history_import().
     IF TG_OP = 'INSERT' AND v_forum IS TRUE AND NEW.ap_id IS NULL
-       AND NOT public.is_history_import()
+       AND current_setting('harmony.history_import', true) IS DISTINCT FROM 'true'
        AND COALESCE(current_setting('harmony.forum_post_open', true), '') <> 'on'
        AND current_user <> 'service_role' THEN
         RAISE EXCEPTION 'a forum post opens through create_forum_post' USING ERRCODE = '42501';
@@ -436,14 +465,16 @@ BEGIN
 END;
 $$;
 
--- A deleted thread takes its messages, on a host and on a copy. messages_thread_id_fkey alone
--- sets their thread_id NULL, which leaves them at the top level of the channel. In a forum the
--- post's 'started a thread' notice goes too: a forum shows none.
+-- A deleted thread takes its messages, on a host and on a copy. In a forum the post's own
+-- 'started a thread' notice goes too (metadata thread_id names the post): a forum shows none.
+-- Outside a forum a thread that goes with its parent message (threads_parent_message_id_fkey: the
+-- parent row is gone when this runs) leaves its messages to messages_thread_id_fkey, which keeps
+-- them as top-level messages of the channel.
 --
--- On a federated host each live message is first deleted as a message deleted alone is
--- (is_deleted), so trigger_queue_channel_message_delete_federation queues its Delete: a copy on
--- a version before 1.9.10 keeps the messages of a deleted thread. thread_id is cleared in the
--- same write; guard_message_room refuses a row naming a thread that is gone.
+-- One DELETE under harmony.history_import: the rows broadcast and federate nothing
+-- (20261110900004). thread:delete (broadcast_thread_change) and the thread's Delete
+-- (trigger_queue_thread_delete_federation) stand for them; a copy on 1.9.10 deletes them by this
+-- trigger, a copy on an older version keeps them as messages of its channel.
 --
 -- AFTER DELETE: while the thread row is there, thread_message_delete_handler writes it and
 -- delete_emptied_thread deletes it, and the outer DELETE fails on the changed row.
@@ -455,36 +486,28 @@ SET search_path = public, pg_temp
 AS $$
 DECLARE
     v_forum boolean;
-    v_federates boolean;
-    v_live uuid[];
+    v_import text := current_setting('harmony.history_import', true);
 BEGIN
-    SELECT c.type = 15, s.is_local_server IS TRUE AND s.federation_enabled IS TRUE
-      INTO v_forum, v_federates
-      FROM public.channels c JOIN public.servers s ON s.id = c.server_id
-     WHERE c.id = OLD.channel_id;
+    SELECT c.type = 15 INTO v_forum FROM public.channels c WHERE c.id = OLD.channel_id;
     -- The channel is gone: its messages cascade from it.
     IF NOT FOUND THEN
         RETURN NULL;
     END IF;
-
-    IF v_federates THEN
-        WITH live AS (
-            UPDATE public.messages m
-               SET is_deleted = true, thread_id = NULL
-             WHERE m.thread_id = OLD.id AND m.is_deleted IS NOT TRUE AND m.is_system IS NOT TRUE
-            RETURNING m.id)
-        SELECT array_agg(live.id) INTO v_live FROM live;
-        DELETE FROM public.messages m WHERE m.id = ANY (v_live);
+    IF v_forum IS NOT TRUE
+       AND NOT EXISTS (SELECT 1 FROM public.messages m WHERE m.id = OLD.parent_message_id) THEN
+        RETURN NULL;
     END IF;
 
+    PERFORM set_config('harmony.history_import', 'true', true);
     DELETE FROM public.messages m WHERE m.thread_id = OLD.id;
-
     IF v_forum THEN
         DELETE FROM public.messages m
          WHERE m.id = OLD.parent_message_id
            AND m.is_system IS TRUE
-           AND m.metadata ->> 'type' = 'thread_created';
+           AND m.metadata ->> 'type' = 'thread_created'
+           AND m.metadata ->> 'thread_id' = OLD.id::text;
     END IF;
+    PERFORM set_config('harmony.history_import', COALESCE(v_import, ''), true);
     RETURN NULL;
 END;
 $$;

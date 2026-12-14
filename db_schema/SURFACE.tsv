@@ -596,7 +596,7 @@ federate_server_encryption		trigger	definer	public, pg_temp	service_role	trigger
 federation_category_recipients	p_category_id uuid	TABLE(instance text, member_ap_ids text[], member_count integer, shared_inbox text)	definer	public, extensions, pg_temp	service_role	client
 federation_channel_recipients	p_channel_id uuid	TABLE(instance text, member_ap_ids text[], member_count integer, shared_inbox text)	definer	public, extensions, pg_temp	service_role	client
 federation_conversation_access	p_conversation_id uuid, p_domain text	boolean	definer	public, pg_temp	service_role	client
-federation_drive_link_files	p_channel_id uuid, p_conversation_id uuid, p_tokens text[], p_file_ids uuid[]	TABLE(link_token text, file_id uuid, path text, name text, mime_type text, size_bytes bigint)	definer	public, pg_temp	service_role	client
+federation_drive_link_files	p_channel_id uuid, p_conversation_id uuid, p_tokens text[], p_file_ids uuid[], p_author uuid	TABLE(link_token text, file_id uuid, path text, name text, mime_type text, size_bytes bigint, server_share boolean)	definer	public, pg_temp	service_role	client
 federation_group_access	p_server_id uuid, p_actor_ap_id text	TABLE(is_public boolean, member_id uuid, everyone_channel_ids uuid[], member_channel_ids uuid[])	definer	public, extensions, pg_temp	service_role	client
 federation_history_cutoffs	p_server_id uuid, p_actor_ap_id text	jsonb	definer	public, pg_temp	service_role	client
 federation_media_access	p_name text, p_domain text	boolean	definer	public, pg_temp	service_role	client
@@ -604,6 +604,7 @@ federation_post_access	p_post_id uuid, p_domain text	boolean	definer	public, pg_
 federation_room_media_access	p_kind text, p_room uuid, p_domain text	boolean	definer	public, pg_temp	service_role	unreferenced
 federation_server_directory	p_limit integer, p_offset integer	TABLE(id uuid, slug text, name text, description text, icon text, banner text, category text, created_at timestamp with time zone, updated_at timestamp with time zone, member_count bigint, total_count bigint)	invoker	public, pg_temp	service_role	client
 federation_server_recipients	p_server_id uuid	TABLE(instance text, member_ap_ids text[], member_count integer, shared_inbox text)	definer	public, extensions, pg_temp	service_role	client
+feed_snapshot		jsonb	invoker	public, pg_temp	service_role	client
 fetch_link_preview	p_url text	jsonb	definer	public, pg_temp	service_role	client
 finalize_dm_call_message	p_message_id uuid, p_ended_at timestamp with time zone, p_duration_seconds integer, p_participants uuid[]	void	definer	public, pg_temp	anon+authenticated+service_role	client
 finish_following_import_item	p_item_id bigint, p_target_profile_id uuid, p_failure text, p_retry_seconds integer	text	definer	pg_catalog, public, pg_temp	service_role	client
@@ -713,7 +714,7 @@ get_server_role_member_counts	p_server_id uuid	jsonb	definer	public, pg_temp	aut
 get_server_voice_activities	p_server uuid	SETOF jsonb	definer	public, pg_temp	authenticated+service_role	client
 get_server_voice_moderation	p_server_id uuid	jsonb	definer	public, pg_temp	authenticated+service_role	client
 get_server_welcome	p_server_id uuid	jsonb	definer	public, pg_temp	authenticated+service_role	client
-get_signup_cohorts	p_months integer, p_period text	TABLE(cohort_start date, signups integer, suspended integer, joined_server integer, joined_other_server integer, day1_eligible integer, wrote_day1 integer, days1_7_eligible integer, active_days1_7 integer, days8_30_eligible integer, active_days8_30 integer, days31_90_eligible integer, active_days31_90 integer, first_message_eligible integer, answered_1h integer, answered_24h integer, has_push integer, follows_anyone integer)	definer	public, pg_temp	authenticated+service_role	client
+get_signup_cohorts	p_months integer, p_period text	TABLE(cohort_start date, signups integer, suspended integer, joined_server integer, joined_other_server integer, day1_eligible integer, wrote_day1 integer, days1_7_eligible integer, active_days1_7 integer, days8_30_eligible integer, active_days8_30 integer, days31_90_eligible integer, active_days31_90 integer, first_message_eligible integer, answered_1h integer, answered_24h integer, has_push integer, follows_anyone integer, joined_server_not_suspended integer, joined_other_server_not_suspended integer, has_push_not_suspended integer, follows_anyone_not_suspended integer)	definer	public, pg_temp	authenticated+service_role	client
 get_stripe_webhook_secret		text	definer	public, pg_temp	authenticated+service_role	client
 get_supporter_badge	p_user_id uuid	TABLE(tier_name text, badge_icon text, badge_color text, is_active boolean)	definer	public, pg_temp	service_role	unreferenced
 get_supporter_badges	p_user_ids uuid[]	TABLE(user_id uuid, tier_name text, badge_icon text, badge_color text, is_active boolean)	definer	public, pg_temp	authenticated+service_role	client
@@ -1198,6 +1199,7 @@ server_template_bool	p_value jsonb, p_path text, p_default boolean	boolean	invok
 server_template_canonical	p_template jsonb	jsonb	invoker	public, pg_temp	service_role	unreferenced
 server_template_int	p_value jsonb, p_path text, p_default integer, p_min integer, p_max integer, p_strict boolean	integer	invoker	public, pg_temp	service_role	unreferenced
 server_template_json	p_value jsonb, p_path text, p_type text, p_max integer	jsonb	invoker	public, pg_temp	service_role	unreferenced
+server_template_mask	p_object jsonb, p_key text, p_path text	bigint	invoker	public, pg_temp	service_role	unreferenced
 server_template_ref	p_value jsonb, p_path text	text	invoker	public, pg_temp	service_role	unreferenced
 server_template_text	p_value jsonb, p_path text, p_max integer, p_required boolean	text	invoker	public, pg_temp	service_role	unreferenced
 session_meets_aal		boolean	definer	pg_catalog, public, pg_temp	anon+authenticated+service_role	policy

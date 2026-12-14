@@ -34,7 +34,9 @@ vi.mock('../../config/supabase.js', () => ({
 
 import {
   BOT_MEDIA_URL_TTL_SECONDS,
+  forgetSignedMedia,
   messageMediaRoom,
+  signMessageMediaPaths,
   stripBotSuppliedPaths,
   withSignedMessageMedia,
   withSignedMessageMediaAll,
@@ -48,6 +50,7 @@ const BOT = '00000000-0000-4000-8000-0000000000b1'
 const env = { ...process.env }
 
 beforeEach(() => {
+  forgetSignedMedia()
   mocks.createSignedUrls.mockReset()
   mocks.createSignedUrl.mockReset()
   mocks.createSignedUrl.mockImplementation(async (path: string) => ({
@@ -149,6 +152,46 @@ describe('message media for bots', () => {
     expect(out[1][0].url).toBe(`https://db.harmony.test/storage/v1/object/sign/message_media/${b}?token=t`)
     expect(out[2]).toBe(plain)
     expect(out[3]).toBe('legacy')
+  })
+
+  it('hands the same signed URLs out again for an hour, without signing them again', async () => {
+    vi.useFakeTimers()
+    try {
+      const page = Array.from({ length: 100 }, (_, i) => ({
+        channel_id: CHANNEL, content: [{ type: 'file', fileType: 'image', url: 'old', path: `c/${CHANNEL}/u/${i}.png` }],
+      }))
+      const first = await withSignedMessageMediaAll(page) as any[][]
+      expect([mocks.createSignedUrls.mock.calls.length, mocks.createSignedUrl.mock.calls.length]).toEqual([1, 100])
+
+      vi.advanceTimersByTime(59 * 60 * 1000)
+      expect(await withSignedMessageMediaAll(page)).toEqual(first)
+      expect([mocks.createSignedUrls.mock.calls.length, mocks.createSignedUrl.mock.calls.length]).toEqual([1, 100])
+
+      // One new file on the page: only it is signed.
+      const added = [...page.slice(1), { channel_id: CHANNEL, content: [{ type: 'file', fileType: 'image', url: 'old', path: `c/${CHANNEL}/u/new.png` }] }]
+      await withSignedMessageMediaAll(added)
+      expect(mocks.createSignedUrls).toHaveBeenLastCalledWith([`c/${CHANNEL}/u/new.png`], BOT_MEDIA_URL_TTL_SECONDS)
+      expect(mocks.createSignedUrl.mock.calls.length).toBe(101)
+
+      vi.advanceTimersByTime(2 * 60 * 1000)
+      await withSignedMessageMediaAll(page)
+      expect([mocks.createSignedUrls.mock.calls.length, mocks.createSignedUrl.mock.calls.length]).toEqual([3, 201])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('signs a URL of another lifetime each time, and keeps none that failed', async () => {
+    const path = `c/${CHANNEL}/u/a.png`
+    await signMessageMediaPaths([path], 60)
+    await signMessageMediaPaths([path], 60)
+    expect(mocks.createSignedUrls).toHaveBeenCalledTimes(2)
+
+    mocks.createSignedUrls.mockResolvedValueOnce({ data: null, error: { message: 'storage down' } })
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    expect(await signMessageMediaPaths([path])).toEqual(new Map())
+    expect((await signMessageMediaPaths([path])).get(path)).toBe(`https://db.harmony.test/storage/v1/object/sign/message_media/${path}?token=t`)
+    expect(mocks.createSignedUrls).toHaveBeenCalledTimes(4)
   })
 
   it('signs at most eight renditions at once', async () => {

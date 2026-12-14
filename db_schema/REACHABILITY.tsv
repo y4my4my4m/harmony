@@ -596,7 +596,7 @@ federate_server_encryption	definer	trigger	service_role	trigger	trigger public.s
 federation_category_recipients	definer	TABLE(instance text, member_ap_ids text[], member_count integer, shared_inbox text)	service_role	client	rpc in federation-backend/src/utils/federationUtils.ts
 federation_channel_recipients	definer	TABLE(instance text, member_ap_ids text[], member_count integer, shared_inbox text)	service_role	client	rpc in federation-backend/src/utils/federationUtils.ts
 federation_conversation_access	definer	boolean	service_role	client	named in federation-backend/src/__tests__/messageObjectAccess.test.ts, federation-backend/src/activitypub/postAccess.ts
-federation_drive_link_files	definer	TABLE(link_token text, file_id uuid, path text, name text, mime_type text, size_bytes bigint)	service_role	client	rpc in federation-backend/src/activitypub/driveLinkFiles.ts
+federation_drive_link_files	definer	TABLE(link_token text, file_id uuid, path text, name text, mime_type text, size_bytes bigint, server_share boolean)	service_role	client	rpc in federation-backend/src/activitypub/driveLinkFiles.ts
 federation_group_access	definer	TABLE(is_public boolean, member_id uuid, everyone_channel_ids uuid[], member_channel_ids uuid[])	service_role	client	rpc in federation-backend/src/activitypub/groupAccess.ts
 federation_history_cutoffs	definer	jsonb	service_role	client	rpc in federation-backend/src/activitypub/groupAccess.ts
 federation_media_access	definer	boolean	service_role	client	rpc in federation-backend/src/routes/media.ts
@@ -604,6 +604,7 @@ federation_post_access	definer	boolean	service_role	client	named in federation-b
 federation_room_media_access	definer	boolean	service_role	client	called by federation_media_access
 federation_server_directory	invoker	TABLE(id uuid, slug text, name text, description text, icon text, banner text, category text, created_at timestamp with time zone, updated_at timestamp with time zone, member_count bigint, total_count bigint)	service_role	client	rpc in federation-backend/src/activitypub/serverDirectory.ts
 federation_server_recipients	definer	TABLE(instance text, member_ap_ids text[], member_count integer, shared_inbox text)	service_role	client	rpc in federation-backend/src/utils/federationUtils.ts
+feed_snapshot	invoker	jsonb	service_role	client	named in bot-gateway/src/gateway/__tests__/EventDispatcher.test.ts, bot-gateway/src/gateway/__tests__/stampFeed.test.ts, bot-gateway/src/gateway/stampFeed.ts
 fetch_link_preview	definer	jsonb	service_role	client, trigger	rpc in federation-backend/src/services/LinkPreviewService.ts
 finalize_dm_call_message	definer	void	anon+authenticated+service_role	client	rpc in src/services/DMCallSignaling.ts
 finish_following_import_item	definer	text	service_role	client	rpc in federation-backend/src/queue/handlers/followingImportHandler.ts
@@ -713,7 +714,7 @@ get_server_role_member_counts	definer	jsonb	authenticated+service_role	client	rp
 get_server_voice_activities	definer	SETOF jsonb	authenticated+service_role	client	rpc in src/services/activities/activityService.ts
 get_server_voice_moderation	definer	jsonb	authenticated+service_role	client	rpc in src/services/voice/voiceModerationApi.ts
 get_server_welcome	definer	jsonb	authenticated+service_role	client	rpc in src/services/ServerWelcomeService.ts
-get_signup_cohorts	definer	TABLE(cohort_start date, signups integer, suspended integer, joined_server integer, joined_other_server integer, day1_eligible integer, wrote_day1 integer, days1_7_eligible integer, active_days1_7 integer, days8_30_eligible integer, active_days8_30 integer, days31_90_eligible integer, active_days31_90 integer, first_message_eligible integer, answered_1h integer, answered_24h integer, has_push integer, follows_anyone integer)	authenticated+service_role	client	rpc in src/services/AdminService.ts
+get_signup_cohorts	definer	TABLE(cohort_start date, signups integer, suspended integer, joined_server integer, joined_other_server integer, day1_eligible integer, wrote_day1 integer, days1_7_eligible integer, active_days1_7 integer, days8_30_eligible integer, active_days8_30 integer, days31_90_eligible integer, active_days31_90 integer, first_message_eligible integer, answered_1h integer, answered_24h integer, has_push integer, follows_anyone integer, joined_server_not_suspended integer, joined_other_server_not_suspended integer, has_push_not_suspended integer, follows_anyone_not_suspended integer)	authenticated+service_role	client	rpc in src/services/AdminService.ts
 get_stripe_webhook_secret	definer	text	authenticated+service_role	client	rpc in src/services/FundingService.ts
 get_supporter_badge	definer	TABLE(tier_name text, badge_icon text, badge_color text, is_active boolean)	service_role	service key	nothing references it
 get_supporter_badges	definer	TABLE(user_id uuid, tier_name text, badge_icon text, badge_color text, is_active boolean)	authenticated+service_role	client	rpc in src/services/FundingService.ts
@@ -790,7 +791,7 @@ handle_member_leave_system_message	definer	trigger	anon+authenticated+service_ro
 handle_message_federation	definer	trigger	anon+authenticated+service_role	trigger	trigger public.messages AFTER INSERT (trg_handle_message_federation)
 handle_messages_updated_at	invoker	trigger	anon+authenticated+service_role	trigger	trigger public.messages BEFORE INSERT/UPDATE (handle_updated_at)
 handle_new_dm_unread	definer	trigger	service_role	trigger	trigger public.messages AFTER INSERT (trigger_new_dm_unread)
-handle_new_forum_post_unread	definer	trigger	service_role	trigger	trigger public.threads AFTER INSERT (trigger_new_forum_post_unread)
+handle_new_forum_post_unread	definer	trigger	service_role	trigger	trigger public.threads AFTER INSERT (trigger_new_forum_post_unread), public.threads AFTER UPDATE (trigger_settled_forum_post_unread)
 handle_new_message_unread	definer	trigger	service_role	trigger	trigger public.messages AFTER INSERT (trigger_new_message_unread)
 handle_newcomer_first_message	definer	trigger	service_role	trigger	trigger public.messages AFTER INSERT (trg_newcomer_first_message)
 handle_pinned_message_delete	invoker	trigger	anon+authenticated+service_role	trigger	trigger public.messages BEFORE UPDATE (trigger_unpin_on_delete)
@@ -998,7 +999,7 @@ outgoing_webhook_probes	definer	SETOF uuid	service_role	client	rpc in federation
 outgoing_webhook_routes	definer	TABLE(bot_id uuid, server_id uuid, events text[])	service_role	client	rpc in bot-gateway/src/gateway/outgoingWebhooks.ts
 outgoing_webhook_valid_url	invoker	boolean	service_role	client	called by outgoing_webhook_check_fields
 outgoing_webhooks_purge_secret	definer	trigger	service_role	trigger	trigger public.outgoing_webhooks AFTER DELETE (outgoing_webhooks_purge_secret)
-permission_bit_names	invoker	text[]	authenticated+service_role	client, policy, trigger	called by assert_grantable_bits, bot_command_caller_state, bot_interaction_event, +5
+permission_bit_names	invoker	text[]	authenticated+service_role	client, policy, trigger	called by assert_grantable_bits, bot_command_caller_state, bot_interaction_event, +6
 personal_emoji_limit	invoker	integer	authenticated+service_role	client, trigger	rpc in federation-backend/src/routes/gifs.ts
 pin_membership_join_time	invoker	trigger	service_role	trigger	trigger public.conversation_participants BEFORE INSERT/UPDATE (a_conversation_participants_pin_join_time), public.user_servers BEFORE INSERT/UPDATE (a_user_servers_pin_join_time)
 pin_message	definer	boolean	authenticated+service_role	client	rpc in src/services/MessageService.ts
@@ -1015,7 +1016,7 @@ presence_publish	definer	void	service_role	client, cron, trigger	called by prese
 presence_related_ids	definer	SETOF uuid	service_role	client	rpc in federation-backend/src/routes/realtime.ts
 presence_set_status	definer	void	authenticated+service_role	client	rpc in src/services/userDataService.ts
 presence_show_mobile_changed	definer	trigger	service_role	trigger	trigger public.profiles AFTER UPDATE (presence_show_mobile_changed)
-presence_state	definer	record	service_role	client, cron, trigger	called by presence_choose, presence_publish, presence_sweep
+presence_state	definer	record	service_role	client, cron, trigger	called by presence_choose, presence_publish
 presence_sweep	definer	integer	service_role	cron	cron * * * * * (presence-sweep)
 prevent_profile_moderation_self_update	definer	trigger	anon+authenticated+service_role	trigger	trigger public.profiles BEFORE UPDATE (prevent_profile_moderation_self_update_trigger)
 prevent_protected_role_deletion	invoker	trigger	anon+authenticated+service_role	trigger	trigger public.server_roles BEFORE DELETE (trigger_prevent_protected_role_deletion)
@@ -1193,11 +1194,12 @@ server_member_stats_on_update	definer	trigger	service_role	trigger	trigger publi
 server_newcomer_alerts_state	invoker	jsonb	service_role	client, trigger	called by get_server_newcomer_alerts, handle_newcomer_first_message, set_server_newcomer_alerts
 server_now	invoker	bigint	authenticated+service_role	client, trigger	rpc in src/services/activities/activityService.ts
 server_settings_system_channel_check	definer	trigger	-	trigger	trigger public.server_settings BEFORE INSERT/UPDATE (server_settings_system_channel_check)
-server_template_bits	invoker	bigint	service_role	client	called by server_template_canonical
+server_template_bits	invoker	bigint	service_role	client	called by server_template_mask
 server_template_bool	invoker	boolean	service_role	client	called by server_template_canonical
 server_template_canonical	invoker	jsonb	service_role	client	called by create_server_from_template
 server_template_int	invoker	integer	service_role	client	called by export_server_template, server_template_canonical
 server_template_json	invoker	jsonb	service_role	client	called by server_template_canonical
+server_template_mask	invoker	bigint	service_role	client	called by server_template_canonical
 server_template_ref	invoker	text	service_role	client	called by server_template_canonical
 server_template_text	invoker	text	service_role	client	called by server_template_canonical
 session_meets_aal	definer	boolean	anon+authenticated+service_role	client, policy	policy public.messages SELECT on messages_session_aal, realtime.messages ALL on realtime_messages_session_aal, storage.objects ALL on storage_objects_session_aal
@@ -1293,7 +1295,7 @@ sync_unread_category_mute	definer	void	service_role	trigger	called by track_unre
 sync_unread_mute	definer	void	service_role	trigger	called by sync_unread_category_mute, track_channel_category_mute, track_unread_mute
 sync_view_context_from_presence	definer	void	authenticated+service_role	client	rpc in src/composables/useViewContext.ts
 test_outgoing_webhook	definer	uuid	authenticated+service_role	client	named in src/components/__tests__/OutgoingWebhooksPanel.test.ts, src/services/outgoingWebhookService.ts
-tg_profile_message_counter	definer	trigger	anon+authenticated+service_role	trigger	trigger public.messages AFTER DELETE (trg_profile_message_counter_del), public.messages AFTER INSERT (trg_profile_message_counter_ins)
+tg_profile_message_counter	definer	trigger	anon+authenticated+service_role	trigger	trigger public.messages AFTER DELETE STATEMENT (trg_profile_message_counter_del), public.messages AFTER INSERT (trg_profile_message_counter_ins)
 tg_profile_voice_counter	definer	trigger	anon+authenticated+service_role	trigger	trigger public.voice_channel_participants AFTER DELETE (trg_profile_voice_counter_del)
 thread_member_joined	definer	trigger	service_role	trigger	trigger public.thread_members AFTER INSERT (z_thread_members_joined)
 thread_message_delete_handler	definer	trigger	anon+authenticated+service_role	trigger	trigger public.messages AFTER DELETE/UPDATE (trigger_thread_message_delete)

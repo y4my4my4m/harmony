@@ -9300,6 +9300,7 @@
       "tooManyRoles": "The template has more than 250 roles.",
       "tooManyCategories": "The template has more than 25 categories.",
       "tooManyChannels": "The template has more than 100 channels.",
+      "forumsUnsupported": "This template has forum channels, which your instance does not support yet.",
       "invalid": "The template is not valid: {detail}",
       "rejected": "The server refused this template: {detail}"
     }

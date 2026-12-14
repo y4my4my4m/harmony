@@ -37,7 +37,8 @@ const tagNames = async () => {
 
 /** The Forum tab of the forum's Edit channel dialog. */
 async function openForumSettings(page: Page): Promise<Locator> {
-  await channelRow(page, 'help').click({ button: 'right' })
+  // The forum's own row: the wrapper also holds the joined posts listed under it.
+  await channelRow(page, 'help').locator('.channel-item').first().click({ button: 'right' })
   await page.locator('.context-menu .context-menu-item').filter({ hasText: 'Edit channel' }).click()
   const dialog = page.getByRole('dialog').filter({ hasText: 'Edit channel' })
   await dialog.getByRole('tab', { name: 'Forum' }).click()

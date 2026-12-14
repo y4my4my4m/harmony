@@ -75,9 +75,12 @@ export interface ForumPost {
 export interface ForumPostPage {
   posts: ForumPost[]
   hasMore: boolean
+  /** The sort the page was read under: the one asked for, else as sortOfRows; null when unknown. */
+  sort: ForumSort | null
 }
 
 export interface ListForumPostsOptions {
+  /** The viewer's pick; without it list_forum_posts takes the forum's default sort. */
   sort?: ForumSort
   tagIds?: string[]
   query?: string
@@ -123,6 +126,19 @@ export interface NewForumTag {
   moderated?: boolean
 }
 
+/**
+ * The sort list_forum_posts read `rows` under, as their sort keys show: 'activity' when a key is not
+ * the creation time, 'creation' when it is the creation time of a post with a later message. Null
+ * when no row tells.
+ */
+export function sortOfRows(rows: ReadonlyArray<Pick<ForumPost, 'created_at' | 'last_message_at' | 'sort_at'>>): ForumSort | null {
+  for (const row of rows) {
+    if (row.sort_at !== row.created_at) return 'activity'
+    if (row.last_message_at && Date.parse(row.last_message_at) > Date.parse(row.created_at)) return 'creation'
+  }
+  return null
+}
+
 class ForumService {
   async getForum(channelId: string): Promise<{ settings: ForumSettings; tags: ForumTag[] }> {
     const [settings, tags] = await Promise.all([
@@ -142,7 +158,7 @@ class ForumService {
     const limit = options.limit ?? 30
     const { data, error } = await supabase.rpc('list_forum_posts', {
       p_channel_id: channelId,
-      p_sort: options.sort ?? 'activity',
+      ...(options.sort ? { p_sort: options.sort } : {}),
       p_tag_ids: options.tagIds?.length ? options.tagIds : null,
       p_query: options.query?.trim() || null,
       p_archived: options.archived ?? false,
@@ -167,6 +183,7 @@ class ForumService {
         starter: starters[i] ? (byId.get(starters[i]!.id) ?? starters[i]) : null,
       })),
       hasMore: rows.length > limit,
+      sort: options.sort ?? sortOfRows(rows),
     }
   }
 

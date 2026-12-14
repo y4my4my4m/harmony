@@ -9,8 +9,18 @@
 -- description. Absent fields take forum_settings' defaults; channels of other types carry
 -- forum null.
 --
--- server_template_canonical: as 20261011000001_server_templates.sql, with type 15 and forum.
--- export_server_template: as 20261027500001_staff_out_of_server_rpcs.sql, with forums.
+-- Permission masks: permissions, and an override's allow and deny, hold bits 0 to 31, which every
+-- version reads. permissions_high, allow_high and deny_high hold the bits from 32 up, in place
+-- (MANAGE_THREADS is 4294967296). A version before 1.9.10 reads none of the three and refuses a
+-- mask with a bit from 32 up. A mask without its _high field, as exported before 1.9.10, carries
+-- MANAGE_THREADS (bit 32) where it carries MANAGE_CHANNELS (bit 2), as 20261203100001 granted it
+-- to stored masks. Bits of a _high field this instance does not name are dropped.
+--
+-- server_template_mask: a mask with its _high field merged in.
+-- server_template_canonical: as 20261011000001_server_templates.sql, with type 15, forum and the
+--   _high fields.
+-- export_server_template: as 20261027500001_staff_out_of_server_rpcs.sql, with forums and the
+--   _high fields.
 -- create_server_from_template: as 20261030700001_channel_names_create_options_instance_branding.sql,
 --   writing a forum's settings and tags.
 --
@@ -19,6 +29,32 @@
 BEGIN;
 
 SET LOCAL lock_timeout = '3s';
+
+CREATE OR REPLACE FUNCTION public.server_template_mask(p_object jsonb, p_key text, p_path text)
+RETURNS bigint
+LANGUAGE plpgsql
+IMMUTABLE
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+    v_bits bigint := public.server_template_bits(p_object -> p_key, p_path || '.' || p_key);
+    v_high jsonb := p_object -> (p_key || '_high');
+    v numeric;
+BEGIN
+    IF v_high IS NULL OR jsonb_typeof(v_high) = 'null' THEN
+        RETURN v_bits | ((v_bits & 4) << 30);
+    END IF;
+    IF jsonb_typeof(v_high) = 'number'
+       OR (jsonb_typeof(v_high) = 'string' AND (v_high #>> '{}') ~ '^[0-9]{1,19}$') THEN
+        v := (v_high #>> '{}')::numeric;
+        IF v = trunc(v) AND v BETWEEN 0 AND 9223372036854775807 THEN
+            RETURN v_bits | (v::bigint & ~((1::bigint << 32) - 1)
+                                       & ((1::bigint << array_length(public.permission_bit_names(), 1)) - 1));
+        END IF;
+    END IF;
+    RAISE EXCEPTION 'TEMPLATE_INVALID: %.%_high is a permission mask', p_path, p_key USING ERRCODE = '22023';
+END;
+$$;
 
 CREATE OR REPLACE FUNCTION public.server_template_canonical(p_template jsonb)
 RETURNS jsonb
@@ -131,7 +167,7 @@ BEGIN
             'name', public.server_template_text(v_item -> 'name', v_path || '.name', 100, true),
             'color', v_color,
             'position', public.server_template_int(v_item -> 'position', v_path || '.position', 0, -2147483647, 2147483647),
-            'permissions', public.server_template_bits(v_item -> 'permissions', v_path || '.permissions')::text,
+            'permissions', public.server_template_mask(v_item, 'permissions', v_path)::text,
             'is_default', v_default,
             'is_admin', v_admin,
             'mentionable', public.server_template_bool(v_item -> 'mentionable', v_path || '.mentionable', true),
@@ -215,8 +251,8 @@ BEGIN
             v_seen := v_seen || jsonb_build_object(v_ref, true);
             v_overrides := v_overrides || jsonb_build_array(jsonb_build_object(
                 'role', v_ref,
-                'allow', public.server_template_bits(v_sub -> 'allow', format('%s.overrides[%s].allow', v_path, v_sidx))::text,
-                'deny', public.server_template_bits(v_sub -> 'deny', format('%s.overrides[%s].deny', v_path, v_sidx))::text));
+                'allow', public.server_template_mask(v_sub, 'allow', format('%s.overrides[%s]', v_path, v_sidx))::text,
+                'deny', public.server_template_mask(v_sub, 'deny', format('%s.overrides[%s]', v_path, v_sidx))::text));
         END LOOP;
 
         -- A forum's settings and tags; custom emoji are not part of a template.
@@ -467,6 +503,7 @@ DECLARE
     v_me uuid := public.get_current_profile_id();
     v_srv public.servers%ROWTYPE;
     v_mask bigint := (1::bigint << array_length(public.permission_bit_names(), 1)) - 1;
+    v_low CONSTANT bigint := (1::bigint << 32) - 1;
     v_admin uuid;
     v_everyone uuid;
     v_roles jsonb;
@@ -526,7 +563,8 @@ BEGIN
                'name', sr.name,
                'color', CASE WHEN sr.color ~ '^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$' THEN sr.color END,
                'position', COALESCE(sr.position, 0),
-               'permissions', (COALESCE(sr.permissions, 0) & v_mask)::text,
+               'permissions', (COALESCE(sr.permissions, 0) & v_low)::text,
+               'permissions_high', (COALESCE(sr.permissions, 0) & v_mask & ~v_low)::text,
                'is_default', COALESCE(sr.is_default, false),
                'is_admin', sr.id IS NOT DISTINCT FROM v_admin,
                'mentionable', COALESCE(sr.mentionable, true),
@@ -571,8 +609,10 @@ BEGIN
                                      AND (COALESCE(o.allow_permissions, 0) & 2) = 0),
                'overrides', (SELECT COALESCE(jsonb_agg(jsonb_build_object(
                                         'role', v_rows ->> o.role_id::text,
-                                        'allow', (COALESCE(o.allow_permissions, 0) & v_mask)::text,
-                                        'deny', (COALESCE(o.deny_permissions, 0) & v_mask)::text)
+                                        'allow', (COALESCE(o.allow_permissions, 0) & v_low)::text,
+                                        'deny', (COALESCE(o.deny_permissions, 0) & v_low)::text,
+                                        'allow_high', (COALESCE(o.allow_permissions, 0) & v_mask & ~v_low)::text,
+                                        'deny_high', (COALESCE(o.deny_permissions, 0) & v_mask & ~v_low)::text)
                                     ORDER BY COALESCE(r.position, 0), r.created_at, r.id), '[]'::jsonb)
                                FROM public.channel_permission_overrides o
                                JOIN public.server_roles r ON r.id = o.role_id AND r.server_id = p_server_id
@@ -872,6 +912,8 @@ BEGIN
 END;
 $$;
 
+REVOKE ALL ON FUNCTION public.server_template_mask(jsonb, text, text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.server_template_mask(jsonb, text, text) TO service_role;
 REVOKE ALL ON FUNCTION public.server_template_canonical(jsonb) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.server_template_canonical(jsonb) TO service_role;
 REVOKE ALL ON FUNCTION public.export_server_template(uuid) FROM PUBLIC, anon, authenticated;

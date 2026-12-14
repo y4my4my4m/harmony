@@ -138,6 +138,8 @@ beforeEach(() => {
     if (fn === 'channel_message_changes') return channelMessageChanges(args)
     if (fn === 'thread_state_changes') return stampChanges('threads', 'state_changed_at', 'id', args)
     if (fn === 'forum_setting_changes') return stampChanges('forum_settings', 'updated_at', 'channel_id', args)
+    // feed_snapshot (20261214100003) of an idle database: no transaction running.
+    if (fn === 'feed_snapshot') return { data: { now: at(dbClock), xmin: '1000', next: '1000' }, error: null }
     if (fn === 'outgoing_webhook_routes') return { data: routes, error: null }
     if (fn === 'enqueue_outgoing_webhook_event') {
       enqueued.push(args)
@@ -1579,6 +1581,89 @@ describe('THREAD_UPDATE and FORUM_UPDATE (20261203200001_forum_bridge_feed.sql)'
 
     const updates = sent.filter((s) => s.event.t === 'THREAD_UPDATE')
     expect(updates.map((u) => [u.botIds, u.event.d.name])).toEqual([[[OPEN_BOT], 'Secret plans'], [[SCOPED_BOT], 'Thread']])
+  })
+
+  describe('while whom the name speaks for cannot be read', () => {
+    const errors = () => (console.error as any).mock.calls.map((call: unknown[]) => call.join(' '))
+      .filter((line: string) => line.startsWith('THREAD_UPDATE'))
+
+    beforeEach(() => {
+      db.rows('messages').push({
+        ...message(BRIDGED, 'notice'), id: 'n-paired', user_id: null, is_system: true,
+        metadata: { type: 'thread_created', actor_id: OWNER_ID, thread_id: PAIRED, thread_name: 'Launch plans' },
+      })
+      db.rows('threads').push(thread(PAIRED, BRIDGED, dbClock + 1_000, { name: 'Launch plans', parent_message_id: 'n-paired' }))
+    })
+
+    it('sends the thread to no reader, and with its name on a later poll, when the starter message cannot be read', async () => {
+      const d = dispatcher as any
+      db.failures.messages = { message: 'upstream timed out' }
+      await d.pollThreadChanges()
+      expect(threadUpdates()).toEqual([])
+
+      delete db.failures.messages
+      await d.pollThreadChanges()
+      const updates = sent.filter((s) => s.event.t === 'THREAD_UPDATE')
+      expect(updates.map((u) => [u.botIds, u.event.d.name])).toEqual([[[OPEN_BOT], 'Launch plans'], [[SCOPED_BOT], 'Launch plans']])
+      expect(errors()).toEqual([`THREAD_UPDATE ${PAIRED} failed; retried on the next polls: upstream timed out`])
+    })
+
+    it.each([
+      ['opt-outs', 'bridge_member_optout_ids'],
+      ['bridge pairing', 'bridge_channel_platform'],
+    ])('sends the thread to no reader, and with its name on a later poll, when the %s cannot be read', async (_what, fn) => {
+      const original = mocks.rpc.getMockImplementation()!
+      let failing = true
+      mocks.rpc.mockImplementation(async (name: string, args: any) =>
+        name === fn && failing ? { data: null, error: { message: 'offline' } } : original(name, args))
+      const d = dispatcher as any
+      await d.pollThreadChanges()
+      expect(threadUpdates()).toEqual([])
+
+      failing = false
+      await d.pollThreadChanges()
+      expect(sent.filter((s) => s.event.t === 'THREAD_UPDATE').map((u) => [u.botIds, u.event.d.name]))
+        .toEqual([[[OPEN_BOT], 'Launch plans'], [[SCOPED_BOT], 'Launch plans']])
+      expect(errors()).toHaveLength(1)
+    })
+
+    it('still withholds the name of a member who opted out', async () => {
+      const original = mocks.rpc.getMockImplementation()!
+      mocks.rpc.mockImplementation(async (name: string, args: any) =>
+        name === 'bridge_member_optout_ids' ? { data: { user_ids: [OWNER_ID] }, error: null } : original(name, args))
+      await (dispatcher as any).pollThreadChanges()
+      expect(sent.filter((s) => s.event.t === 'THREAD_UPDATE').map((u) => [u.botIds, u.event.d.name]))
+        .toEqual([[[OPEN_BOT], 'Launch plans'], [[SCOPED_BOT], 'Thread']])
+    })
+  })
+
+  it('reads the starter messages of a page once, and none for a page no bridge reads', async () => {
+    const reads: Array<[string, number]> = []
+    const from = mocks.from.getMockImplementation()!
+    mocks.from.mockImplementation((table: string) => {
+      const query = from(table)
+      if (table === 'messages' || table === 'threads') {
+        const filter = query.in.bind(query)
+        query.in = (column: string, values: readonly unknown[]) => { reads.push([table, values.length]); return filter(column, values) }
+      }
+      return query
+    })
+    for (let n = 0; n < 3; n++) {
+      db.rows('messages').push({ ...message(BRIDGED, `starter-${n}`), id: `s-${n}` })
+      db.rows('threads').push(thread(`t-b${n}`, BRIDGED, dbClock + 1_000 + n, { parent_message_id: `s-${n}` }))
+    }
+    db.rows('threads').push(thread('t-general', GENERAL, dbClock + 1_100, { parent_message_id: 's-0' }))
+    const d = dispatcher as any
+    await d.pollThreadChanges()
+    expect(threadUpdates()).toEqual(['t-b0', 't-b1', 't-b2', 't-general'])
+    expect(reads).toEqual([['messages', 3]])
+
+    reads.length = 0
+    dbClock += 2_000
+    db.rows('threads').find((t) => t.id === 't-general')!.state_changed_at = stamp(dbClock + 500)
+    await d.pollThreadChanges()
+    expect(threadUpdates().slice(4)).toEqual(['t-general'])
+    expect(reads).toEqual([])
   })
 
   it('sends a thread again when it changes again', async () => {

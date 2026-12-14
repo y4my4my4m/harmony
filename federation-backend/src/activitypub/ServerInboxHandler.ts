@@ -33,7 +33,7 @@ import {
   notAfterNow,
   logDenied,
 } from './channelWriteAuthz.js';
-import { dropEmptyStub, openStubThread, settleStub } from './threadStubs.js';
+import { dropEmptyStub, dropRefusedPost, openStubThread, settleStub } from './threadStubs.js';
 import { HARMONY_CONTEXT } from './harmonyContext.js';
 import { parseChannelPosition } from './copyMirror.js';
 import { applyForumToCopy, FORUM_CHANNEL_TYPE, parseForum } from './forumFederation.js';
@@ -1064,24 +1064,26 @@ async function processCreateActivity(
     return;
   }
 
-  // Link preview enrichment is detached; failures do not affect the insert.
-  if (insertedMessage) {
-    const { enrichMessageLinkPreviews } = await import('../listeners/DatabaseListener.js');
-    enrichMessageLinkPreviews(insertedMessage).catch(err =>
-      logger.warn('Link preview enrichment failed for federated message:', err)
-    );
+  if (stub && threadApIdValue) {
+    const kept = await settleStub(supabase, stub, {
+      serverId, channelId: channel.id, hosted: authz.server.is_local_server !== false, forum: authz.forum, actorUrl,
+      threadApId: threadApIdValue, content: messageContent,
+    });
+    if (!kept) {
+      await dropRefusedPost(supabase, stub, insertedMessage.id);
+      return;
+    }
   }
-  
+
+  // Link preview enrichment is detached; failures do not affect the insert.
+  const { enrichMessageLinkPreviews } = await import('../listeners/DatabaseListener.js');
+  enrichMessageLinkPreviews(insertedMessage).catch(err =>
+    logger.warn('Link preview enrichment failed for federated message:', err)
+  );
+
   logger.info(`Inserted federated message in #${channel.name} from ${author.username}`);
   if (pollIn) {
     await storeInboundPoll(supabase, insertedMessage.id, pollIn.pollId, pollIn.poll, { remote: false, apId: object.id });
-  }
-
-  if (stub && threadApIdValue) {
-    await settleStub(supabase, stub, {
-      serverId, hosted: authz.server.is_local_server !== false, forum: authz.forum, actorUrl, threadApId: threadApIdValue,
-      content: messageContent,
-    });
   }
 
   await relayToChannelReaders(serverId, channel.id, activity, actorUrl, 'message');

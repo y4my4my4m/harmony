@@ -9300,6 +9300,7 @@
       "tooManyRoles": "Het sjabloon heeft meer dan 250 rollen.",
       "tooManyCategories": "Het sjabloon heeft meer dan 25 categorieën.",
       "tooManyChannels": "Het sjabloon heeft meer dan 100 kanalen.",
+      "forumsUnsupported": "Dit sjabloon bevat forumkanalen, die je instance nog niet ondersteunt.",
       "invalid": "Het sjabloon is ongeldig: {detail}",
       "rejected": "De server heeft dit sjabloon geweigerd: {detail}"
     }

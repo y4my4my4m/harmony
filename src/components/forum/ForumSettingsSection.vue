@@ -293,6 +293,12 @@ const save = async () => {
       moderated: tag.moderated,
     })), removedIds.value)
     forumStore.setTags(props.channelId, tags)
+    // The tags are stored: a save again after the settings below fail changes them. save_forum_tags
+    // gives the listed tags positions 0..n-1 in list order.
+    draftTags.value.forEach((tag, index) => {
+      tag.id = tags.find((stored) => stored.position === index)?.id ?? tag.id
+    })
+    removedIds.value = []
     const settings = await forumService.updateSettings(props.channelId, {
       default_sort: defaultSort.value,
       default_layout: defaultLayout.value,

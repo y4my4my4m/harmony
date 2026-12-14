@@ -9300,6 +9300,7 @@
       "tooManyRoles": "Le modèle contient plus de 250 rôles.",
       "tooManyCategories": "Le modèle contient plus de 25 catégories.",
       "tooManyChannels": "Le modèle contient plus de 100 canaux.",
+      "forumsUnsupported": "Ce modèle contient des salons forum, que ton instance ne prend pas encore en charge.",
       "invalid": "Le modèle n'est pas valide : {detail}",
       "rejected": "Le serveur a refusé ce modèle : {detail}"
     }

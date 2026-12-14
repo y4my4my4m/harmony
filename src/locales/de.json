@@ -9300,6 +9300,7 @@
       "tooManyRoles": "Die Vorlage hat mehr als 250 Rollen.",
       "tooManyCategories": "Die Vorlage hat mehr als 25 Kategorien.",
       "tooManyChannels": "Die Vorlage hat mehr als 100 Kanäle.",
+      "forumsUnsupported": "Diese Vorlage enthält Forumkanäle, die deine Instanz noch nicht unterstützt.",
       "invalid": "Die Vorlage ist ungültig: {detail}",
       "rejected": "Der Server hat diese Vorlage abgelehnt: {detail}"
     }

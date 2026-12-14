@@ -47,6 +47,7 @@ const THREAD_IN: Record<string, string> = {
   [PRIV_RESTRICTED]: uuid(0xe004),
 }
 const REMOTE_THREAD = uuid(0xe005)
+const COPY_POST = uuid(0xe008) // in REMOTE_CHANNEL, opened here by alice
 const FOREIGN_THREAD = uuid(0xe006) // in PUB_OPEN, opened on another instance
 
 const ACTORS = {
@@ -55,6 +56,9 @@ const ACTORS = {
   nop: 'https://remote.test/users/nop',
   vip: 'https://remote.test/users/vip',
   blocked: 'https://blocked.test/users/vip',
+  host: 'https://host.test/users/instance.actor',
+  hostUser: 'https://host.test/users/carol',
+  hostGroup: `https://host.test/servers/${REMOTE}`,
 } as const
 type Caller = 'unsigned' | 'badsig' | keyof typeof ACTORS
 const CALLERS: Caller[] = ['unsigned', 'badsig', 'stranger', 'instance', 'blocked', 'nop', 'vip']
@@ -91,7 +95,7 @@ const db: Record<string, any[]> = {
   servers: [
     { id: PUB, public: true, is_local_server: true, federation_enabled: true },
     { id: PRIV, public: false, is_local_server: true, federation_enabled: true },
-    { id: REMOTE, public: true, is_local_server: false },
+    { id: REMOTE, public: true, is_local_server: false, ap_id: `https://host.test/servers/${REMOTE}`, host_domain: 'host.test', federation_domain: 'host.test' },
     { id: CLOSED, public: true, is_local_server: true, federation_enabled: false },
   ],
   channels: [
@@ -105,12 +109,14 @@ const db: Record<string, any[]> = {
   threads: [
     ...Object.entries(THREAD_IN).map(([channelId, id]) => threadRow(id, channelId)),
     threadRow(REMOTE_THREAD, REMOTE_CHANNEL, { ap_id: `https://host.test/threads/${REMOTE_THREAD}` }),
+    threadRow(COPY_POST, REMOTE_CHANNEL, { applied_tags: ['tag-1'] }),
     threadRow(CLOSED_THREAD, CLOSED_OPEN),
     threadRow(FOREIGN_THREAD, PUB_OPEN, { ap_id: `https://remote.test/threads/${FOREIGN_THREAD}`, created_by: 'profile-vip' }),
   ],
   messages: [
     ...Object.values(THREAD_IN).map((id) => ({ id: `parent-${id}`, metadata: {} })),
     { id: `parent-${FOREIGN_THREAD}`, metadata: { ap_id: 'https://remote.test/messages/p' } },
+    { id: `parent-${COPY_POST}`, metadata: {} },
   ],
   profiles: [
     { id: 'alice', username: 'alice', federated_id: 'https://harmony.test/users/alice', is_local: true },
@@ -270,6 +276,24 @@ describe('GET /threads/:id', () => {
       expectHidden(await get(`/threads/${CLOSED_THREAD}`, caller))
       expectHidden(await get(`/channels/${CLOSED_OPEN}/threads`, caller))
     }
+  })
+
+  it('serves a thread opened here in a remote server\'s copy to a signer on that server\'s host, and to nobody else', async () => {
+    const res = await get(`/threads/${COPY_POST}`, 'host')
+    expect(res.status).toBe(200)
+    expect(res.headers['cache-control']).toBe('private, no-store')
+    expect(res.body).toMatchObject({
+      type: 'ChatThread',
+      id: `https://harmony.test/threads/${COPY_POST}`,
+      context: `https://host.test/servers/${REMOTE}/channels/${REMOTE_CHANNEL}`,
+      attributedTo: 'https://harmony.test/users/alice',
+      'harmony:appliedTags': ['tag-1'],
+    })
+    for (const caller of ['unsigned', 'badsig', 'stranger', 'instance', 'vip', 'hostUser'] as const) {
+      expectHidden(await get(`/threads/${COPY_POST}`, caller))
+    }
+    expectHidden(await get(`/threads/${REMOTE_THREAD}`, 'host'))
+    expect((await get(`/threads/${COPY_POST}`, 'hostGroup')).status).toBe(200)
   })
 
   it('serves ActivityPub only', async () => {

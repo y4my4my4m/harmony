@@ -250,3 +250,41 @@ describe('templateRejection', () => {
     expect(templateRejection(null)).toBeNull()
   })
 })
+
+describe('permission masks from bit 32 up', () => {
+  it('reads permissions_high, allow_high and deny_high as masks', () => {
+    const doc = exported()
+    doc.roles![3].permissions_high = '4294967296'
+    doc.channels![2].overrides![1].allow_high = 4294967296
+    doc.channels![2].overrides![1].deny_high = '0'
+    expect(parse(doc).ok).toBe(true)
+  })
+
+  it('refuses a malformed one', () => {
+    const doc = exported()
+    doc.roles![3].permissions_high = '-1'
+    expect(errorOf(doc).detail).toBe('roles[3].permissions_high is a permission mask')
+    const big = exported()
+    big.channels![2].overrides![0].deny_high = '9223372036854775808'
+    expect(errorOf(big).detail).toBe('channels[2].overrides[0].deny_high is a permission mask')
+  })
+})
+
+describe('forums on an instance without them', () => {
+  const withForum = () => {
+    const doc = exported()
+    doc.channels!.push({ ref: 'ch5', name: 'help', type: 15, forum: { tags: [{ name: 'question' }] } })
+    return doc
+  }
+
+  it('refuses a template holding a forum', () => {
+    const result = parseServerTemplate(JSON.stringify(withForum()), { forums: false })
+    expect(result.ok || result.error.code).toBe('forumsUnsupported')
+  })
+
+  it('takes one without forums, and forums where the instance has them', () => {
+    expect(parseServerTemplate(JSON.stringify(exported()), { forums: false }).ok).toBe(true)
+    expect(parseServerTemplate(JSON.stringify(withForum()), { forums: true }).ok).toBe(true)
+    expect(parse(withForum()).ok).toBe(true)
+  })
+})

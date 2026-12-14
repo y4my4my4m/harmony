@@ -214,6 +214,113 @@ describe('POST /channels/:id/messages with thread_id', () => {
   })
 })
 
+describe.each([
+  ['before the insert runs', { code: '42501', message: 'A thread message is in the channel of its thread' }],
+  ['while the insert runs', { code: '23503', message: 'insert or update on table "messages" violates foreign key constraint "messages_thread_id_fkey"' }],
+])('a forum post that goes %s', (_when, refusal) => {
+  const POST = '00000000-0000-0000-0000-0000000000f6'
+
+  // POST awaits its first message. `race` runs at the first insert into POST, before the
+  // database checks the thread: what another request or the sweep did meanwhile.
+  function seedPost(race: () => void) {
+    seed()
+    db.rows('threads').push({ id: POST, channel_id: PAIRED, parent_message_id: STARTER, name: 'Fresh', archived: false, locked: false, created_at: '2026-12-03T00:00:00Z' })
+    awaiting.add(POST)
+    let raced = false
+    const from = mocks.from.getMockImplementation()!
+    mocks.from.mockImplementation((table: string) => {
+      const query = from(table)
+      if (table !== 'messages') return query
+      const insert = query.insert.bind(query)
+      query.insert = ((values: Row) => {
+        if (!raced && values.thread_id === POST) {
+          raced = true
+          race()
+        }
+        if (values.thread_id && !db.rows('threads').some((t) => t.id === values.thread_id)) {
+          return { select: async () => ({ data: null, error: { ...refusal } }) }
+        }
+        return insert(values)
+      }) as any
+      return query
+    })
+  }
+  const send = () => supertest(app()).post(`/api/v1/channels/${PAIRED}/messages`).send({ content: 'first words', thread_id: POST })
+
+  it('lands in the post opened again under its id when a refused message of the bot discarded it', async () => {
+    seedPost(() => {
+      awaiting.delete(POST)
+      discarded.add(POST)
+      db.tables.threads = db.rows('threads').filter((t) => t.id !== POST)
+    })
+    const res = await send()
+    expect([res.status, res.body.thread_id]).toEqual([201, POST])
+    expect(db.rows('messages').filter((m) => m.thread_id === POST)).toHaveLength(1)
+    expect(mocks.rpc).toHaveBeenCalledWith('bot_reopen_post_start', { p_bot_id: BOT_ID, p_channel_id: PAIRED, p_thread_id: POST })
+  })
+
+  it('answers that the thread is gone, without the database text, when the post cannot be opened again', async () => {
+    seedPost(() => {
+      awaiting.delete(POST)
+      db.tables.threads = db.rows('threads').filter((t) => t.id !== POST)
+    })
+    const res = await send()
+    expect([res.status, res.body]).toEqual([400, { error: 'thread_id is not a thread of this channel' }])
+    expect(db.rows('messages').some((m) => m.thread_id === POST)).toBe(false)
+  })
+})
+
+describe('a thread that cannot be read', () => {
+  const POST = '00000000-0000-0000-0000-0000000000f5'
+
+  it('answers 500 to a message sent to it and keeps the post the bot opened', async () => {
+    seed()
+    db.rows('threads').push({ id: POST, channel_id: PAIRED, parent_message_id: STARTER, name: 'Fresh', archived: false, locked: false, created_at: '2026-12-03T00:00:00Z' })
+    awaiting.add(POST)
+    db.failures.threads = { message: 'upstream timed out' }
+    const res = await supertest(app()).post(`/api/v1/channels/${PAIRED}/messages`).send({ content: 'first words', thread_id: POST })
+    expect([res.status, res.body]).toEqual([500, { error: 'Thread unavailable' }])
+    expect(mocks.rpc).not.toHaveBeenCalledWith('bot_discard_post_start', expect.anything())
+    expect(mocks.rpc).not.toHaveBeenCalledWith('bot_reopen_post_start', expect.anything())
+    expect(awaiting.has(POST)).toBe(true)
+
+    delete db.failures.threads
+    const sent = await supertest(app()).post(`/api/v1/channels/${PAIRED}/messages`).send({ content: 'first words', thread_id: POST })
+    expect([sent.status, sent.body.thread_id]).toEqual([201, POST])
+  })
+
+  it('answers 500 to a forum post opened with its message, and keeps the post', async () => {
+    seed()
+    const FORUM = '00000000-0000-0000-0000-0000000000c5'
+    db.rows('channels').push({ id: FORUM, server_id: SERVER_ID, name: 'help', type: 15 })
+    rpcs(async (fn, args) => {
+      expect(fn).toBe('bot_create_thread')
+      db.rows('threads').push({ id: POST, channel_id: FORUM, parent_message_id: STARTER, name: args.p_name,
+        archived: false, locked: false, created_at: '2026-12-03T00:00:00Z', applied_tags: [] })
+      awaiting.add(POST)
+      db.failures.threads = { message: 'upstream timed out' }
+      return { data: POST, error: null }
+    })
+    const res = await supertest(app()).post(`/api/v1/channels/${FORUM}/threads`).send({ name: 'Crash on start', message: { content: 'It crashes' } })
+    expect([res.status, res.body]).toEqual([500, { error: 'Thread unavailable' }])
+    expect(mocks.rpc).not.toHaveBeenCalledWith('bot_discard_post_start', expect.anything())
+    expect(awaiting.has(POST)).toBe(true)
+  })
+
+  it('answers 500 on the routes that read a thread', async () => {
+    seed()
+    db.failures.threads = { message: 'upstream timed out' }
+    db.rows('discord_bridge_threads').push({ thread_id: THREAD, bridge_id: BRIDGE_ID, discord_thread_id: '555' })
+    const answers = await Promise.all([
+      supertest(app()).get(`/api/v1/threads/${THREAD}`),
+      supertest(app()).get(`/api/v1/channels/${PAIRED}/threads/lookup?discord_thread_id=555`),
+      supertest(app()).put(`/api/v1/threads/${THREAD}/discord`).send({ discord_thread_id: '555' }),
+      supertest(app()).patch(`/api/v1/threads/${THREAD}`).send({ locked: true }),
+    ])
+    expect(answers.map((res) => [res.status, res.body])).toEqual(Array(4).fill([500, { error: 'Thread unavailable' }]))
+  })
+})
+
 describe('POST /channels/:id/threads', () => {
   it('creates a thread on a message, paired with a Discord thread, through bot_create_thread', async () => {
     seed()
@@ -484,6 +591,20 @@ describe('a thread title and its members\' opt-outs', () => {
     delete db.failures.messages
     db.rows('messages').splice(0)
     expect((await read()).body.name).toBe('Thread')
+  })
+
+  it('answers 500 without a title while the opt-outs or the pairing cannot be read', async () => {
+    seed()
+    for (const fn of ['bridge_member_optout_ids', 'bridge_channel_platform']) {
+      forgetBridgeConsent()
+      rpcs(async (name) => { throw new Error(`test called unmocked rpc: ${name}`) })
+      const original = mocks.rpc.getMockImplementation()!
+      mocks.rpc.mockImplementation(async (name: string, args: any) =>
+        name === fn ? { data: null, error: { message: 'offline' } } : original(name, args))
+      const failed = await read()
+      expect(failed.status).toBe(500)
+      expect(failed.body).not.toHaveProperty('name')
+    }
   })
 
   it('reaches an ordinary bot, without reading the starter message', async () => {

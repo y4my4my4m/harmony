@@ -5,10 +5,15 @@
 -- message's room reads it: the same capability URL an upload carries, so another instance shows
 -- it to its members as the sender's instance shows it to its own.
 --
--- federation_drive_link_files(channel, conversation, tokens, file ids)
+-- federation_drive_link_files(channel, conversation, tokens, file ids, author)
 --   The linked files a message of the room carries: message_media files in Drive whose general
 --   access is "Anyone with the link" (drive_link_public_file), and, in a channel, those a live
 --   share admits the room through (scope channel on the channel, scope server on its server).
+--   In a channel, none when the author lacks ATTACH_FILES there (has_permission, on a server
+--   hosted here or a copy): the host refuses a member's message carrying a file without it, and
+--   the link leaves as a link. A message with no author (a bot, a webhook) is not checked, as
+--   enforce_message_attach_files checks clients alone. server_share: a share with the server
+--   alone admits the file, which federation_media_access refuses to the public audience '*'.
 --   A conversation carries public files only: a share with a person admits accounts of this
 --   instance alone (drive_share_file). At most 10 files.
 --
@@ -22,12 +27,16 @@
 
 BEGIN;
 
+DROP FUNCTION IF EXISTS public.federation_drive_link_files(uuid, uuid, text[], uuid[]);
+
 CREATE OR REPLACE FUNCTION public.federation_drive_link_files(
     p_channel_id uuid,
     p_conversation_id uuid,
     p_tokens text[],
-    p_file_ids uuid[])
-RETURNS TABLE (link_token text, file_id uuid, path text, name text, mime_type text, size_bytes bigint)
+    p_file_ids uuid[],
+    p_author uuid DEFAULT NULL)
+RETURNS TABLE (link_token text, file_id uuid, path text, name text, mime_type text, size_bytes bigint,
+               server_share boolean)
 LANGUAGE plpgsql
 STABLE
 SECURITY DEFINER
@@ -44,31 +53,40 @@ BEGIN
     END IF;
     IF p_channel_id IS NOT NULL THEN
         SELECT c.server_id INTO v_server FROM public.channels c WHERE c.id = p_channel_id;
+        IF p_author IS NOT NULL
+           AND NOT public.has_permission(p_author, v_server, 'ATTACH_FILES', p_channel_id) THEN
+            RETURN;
+        END IF;
     END IF;
 
     RETURN QUERY
-    SELECT f.link_token, f.id, f.path, f.name, f.mime_type, f.size_bytes
+    SELECT f.link_token, f.id, f.path, f.name, f.mime_type, f.size_bytes,
+           NOT (a.anyone OR a.by_channel)
       FROM public.drive_files f
+     CROSS JOIN LATERAL (
+         SELECT EXISTS (SELECT 1 FROM public.drive_link_public_file(f.link_token)) AS anyone,
+                p_channel_id IS NOT NULL AND EXISTS (
+                    SELECT 1 FROM public.drive_shares s
+                     WHERE s.file_id = f.id AND s.scope = 'channel' AND s.target_id = p_channel_id
+                       AND (s.expires_at IS NULL OR s.expires_at > now())) AS by_channel,
+                p_channel_id IS NOT NULL AND EXISTS (
+                    SELECT 1 FROM public.drive_shares s
+                     WHERE s.file_id = f.id AND s.scope = 'server' AND s.target_id = v_server
+                       AND (s.expires_at IS NULL OR s.expires_at > now())) AS by_server) a
      WHERE (f.link_token = ANY (COALESCE(p_tokens, '{}'::text[]))
             OR f.id = ANY (COALESCE(p_file_ids, '{}'::uuid[])))
        AND f.bucket = 'message_media'
        AND f.state IN ('drive', 'ephemeral')
-       AND (EXISTS (SELECT 1 FROM public.drive_link_public_file(f.link_token))
-            OR (p_channel_id IS NOT NULL AND EXISTS (
-                SELECT 1 FROM public.drive_shares s
-                 WHERE s.file_id = f.id
-                   AND (s.expires_at IS NULL OR s.expires_at > now())
-                   AND ((s.scope = 'channel' AND s.target_id = p_channel_id)
-                        OR (s.scope = 'server' AND s.target_id = v_server)))))
+       AND (a.anyone OR a.by_channel OR a.by_server)
      ORDER BY f.created_at, f.id
      LIMIT 10;
 END;
 $$;
 
-COMMENT ON FUNCTION public.federation_drive_link_files(uuid, uuid, text[], uuid[]) IS
-    'Drive files a message of the room links to and carries over federation: public, or shared with the room (federation-backend, service role).';
-REVOKE ALL ON FUNCTION public.federation_drive_link_files(uuid, uuid, text[], uuid[]) FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.federation_drive_link_files(uuid, uuid, text[], uuid[]) TO service_role;
+COMMENT ON FUNCTION public.federation_drive_link_files(uuid, uuid, text[], uuid[], uuid) IS
+    'Drive files a message of the room links to and carries over federation: public, or shared with the room, for an author who may attach files there (federation-backend, service role).';
+REVOKE ALL ON FUNCTION public.federation_drive_link_files(uuid, uuid, text[], uuid[], uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.federation_drive_link_files(uuid, uuid, text[], uuid[], uuid) TO service_role;
 
 CREATE OR REPLACE FUNCTION public.federation_media_access(p_name text, p_domain text)
  RETURNS boolean

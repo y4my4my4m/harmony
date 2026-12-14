@@ -443,6 +443,7 @@ class ThreadService {
    */
   async updateThread(threadId: string, params: UpdateThreadParams): Promise<Thread | null> {
     try {
+      const previousName = typeof params.name === 'string' ? await this.heldName(threadId) : undefined
       const updateData: any = { ...params }
       
       // If archiving, set archived_at
@@ -465,8 +466,10 @@ class ThreadService {
         debug.error('Thread update returned no data - insufficient permissions or thread not found')
         return null
       }
-      // AutoMod keeps the old name in place of a blocked one (automod_thread_name_guard).
-      if (typeof params.name === 'string' && (data as Thread).name !== params.name.trim()) {
+      // AutoMod keeps the old name in place of a blocked one (automod_thread_name_guard). Any
+      // other stored name is the asked one as sanitize_entity_name normalises it.
+      const stored = (data as Thread).name
+      if (typeof params.name === 'string' && stored === previousName && stored !== params.name.trim()) {
         await notifyBlockedRename((data as Thread).channel_id)
       }
 
@@ -478,6 +481,25 @@ class ThreadService {
       debug.error('Failed to update thread:', error)
       return null
     }
+  }
+
+  /**
+   * The thread's name before a rename: the threads store's entry, else the cached thread, else
+   * the row. Undefined when none can be read. The store is imported late: it imports this service.
+   */
+  private async heldName(threadId: string): Promise<string | undefined> {
+    try {
+      const { useThreadsStore } = await import('@/stores/useThreads')
+      const held = useThreadsStore().byId[threadId]?.name
+      if (typeof held === 'string') return held
+    } catch (error) {
+      debug.warn('Threads store unavailable for a rename:', error)
+    }
+    const cached = this.threadCache.get(threadId)?.name
+    if (typeof cached === 'string') return cached
+    const { data, error } = await supabase.from('threads').select('name').eq('id', threadId).maybeSingle()
+    if (error) debug.warn('Failed to read the thread name before a rename:', error)
+    return (data as { name?: string } | null)?.name
   }
 
   /**

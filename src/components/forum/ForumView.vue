@@ -16,7 +16,7 @@
         <div class="forum-toolbar-controls">
           <label class="forum-select">
             <span class="sr-only">{{ t('forum.sort.label') }}</span>
-            <select v-model="sort" data-testid="forum-sort" :aria-label="t('forum.sort.label')" @change="writeView('sort')">
+            <select v-model="sort" data-testid="forum-sort" :aria-label="t('forum.sort.label')" @change="pickSort">
               <option value="activity">{{ t('forum.sort.activity') }}</option>
               <option value="creation">{{ t('forum.sort.creation') }}</option>
             </select>
@@ -47,6 +47,7 @@
             v-if="canPost"
             type="button"
             class="forum-new-btn"
+            :disabled="!forumReady"
             data-testid="forum-new-post-btn"
             @click="startPost(query)"
           >
@@ -75,9 +76,16 @@
         <MarkdownContent :content="guidelines" />
       </details>
 
+      <div v-if="settingsFailed" class="forum-error forum-settings-failed" role="alert">
+        <span data-testid="forum-settings-load-error">{{ t('forum.settings.loadFailed') }}</span>
+        <button type="button" class="forum-retry" data-testid="forum-settings-retry" @click="readSettings(true)">
+          {{ t('common.retry') }}
+        </button>
+      </div>
+
       <ForumNewPost
         v-if="composing"
-        :key="composeKey"
+        ref="composer"
         :channel-id="channelId"
         :channel-name="channel?.name"
         :server-id="serverId"
@@ -194,7 +202,15 @@ import { useUnreadCounts } from '@/composables/useUnreadCounts'
 import { markChannelRead } from '@/services/readState'
 import { threadService } from '@/services/ThreadService'
 import { userEventChannel } from '@/services/UserEventChannel'
-import { isPostUnread, mergeFirstPage, splitPosts } from '@/utils/forumPosts'
+import {
+  freshPostFields,
+  isPostUnread,
+  livePostState,
+  mergeFirstPage,
+  pageCursor,
+  splitPosts,
+  type LivePostState,
+} from '@/utils/forumPosts'
 import { userStorage } from '@/utils/userScopedStorage'
 import { debug } from '@/utils/debug'
 import type { Emoji } from '@/types'
@@ -215,6 +231,8 @@ const guidelines = computed(() => (channel.value?.description ?? '').trim())
 const mediaHidden = useServerMediaHidden(() => serverId.value)
 const { canManageThreads, canSendMessages } = useChannelMessagePermissions(serverId, () => props.channelId)
 const canPost = computed(() => canSendMessages.value)
+// A new post needs the forum's tags and whether one is required.
+const forumReady = computed(() => forumStore.isLoaded(props.channelId))
 
 const defaultReaction = computed(() => {
   const s = settings.value
@@ -224,7 +242,10 @@ const defaultReaction = computed(() => {
 })
 
 // The viewer's sort and layout, per forum on this device; the forum's defaults otherwise.
+// `picked` is the viewer's sort, sent with each list read; without it list_forum_posts takes the
+// forum's default. `sort` is the sort the list is drawn in.
 const viewKey = computed(() => `forum-view:${props.channelId}`)
+const picked = ref<ForumSort | null>(null)
 const sort = ref<ForumSort>('activity')
 const layout = ref<ForumLayout>('list')
 const readView = () => {
@@ -232,7 +253,8 @@ const readView = () => {
   try {
     saved = JSON.parse(userStorage.getItem(viewKey.value) || '{}')
   } catch { /* storage unavailable */ }
-  sort.value = saved.sort === 'activity' || saved.sort === 'creation' ? saved.sort : settings.value.default_sort
+  picked.value = saved.sort === 'activity' || saved.sort === 'creation' ? saved.sort : null
+  sort.value = picked.value ?? settings.value.default_sort
   layout.value = saved.layout === 'list' || saved.layout === 'gallery' ? saved.layout : settings.value.default_layout
 }
 // Written when the viewer picks, so a forum default changed later still reaches viewers who never did.
@@ -246,6 +268,10 @@ const writeView = (picked: 'sort' | 'layout') => {
 const setLayout = (value: ForumLayout) => {
   layout.value = value
   writeView('layout')
+}
+const pickSort = () => {
+  picked.value = sort.value
+  writeView('sort')
 }
 
 const query = ref('')
@@ -261,7 +287,8 @@ const closedLoading = ref(false)
 const openPostId = ref<string | null>(null)
 const composing = ref(false)
 const composeTitle = ref('')
-const composeKey = ref(0)
+const composer = ref<InstanceType<typeof ForumNewPost> | null>(null)
+const settingsFailed = ref(false)
 const sentinel = ref<HTMLElement | null>(null)
 const guidelinesOpen = ref(false)
 
@@ -313,22 +340,41 @@ const emptyDescription = computed(() => (query.value.trim() || filterTags.value.
 
 let seq = 0
 const listOptions = (archived: boolean) => ({
-  sort: sort.value,
+  sort: picked.value ?? undefined,
   tagIds: filterTags.value,
   query: query.value,
   archived,
 })
+// The forum and options of the last list read started. A change of sort, filter or search reads
+// again; a change back to them before the read starts reads nothing.
+const listKey = () => JSON.stringify([props.channelId, picked.value, filterTags.value, query.value.trim()])
+let listed = ''
+// The settings read of the forum on screen. A list read draws once both have answered: without
+// the viewer's pick, the page's own sort, else the forum's default, is the sort it is drawn in.
+let settingsRead: Promise<boolean> = Promise.resolve(true)
+
+// Live fields of this forum's held thread entries, when a list read starts.
+const heldNow = () => {
+  const held = new Map<string, LivePostState>()
+  for (const thread of Object.values(threadsStore.byId)) {
+    if (thread.channel_id === props.channelId) held.set(thread.id, livePostState(thread))
+  }
+  return held
+}
 
 const load = async () => {
   const current = ++seq
+  const key = listed = listKey()
+  const since = heldNow()
   loading.value = true
   loadError.value = false
   try {
-    const page = await forumService.listPosts(props.channelId, listOptions(false))
-    if (current !== seq) return
+    const [page] = await Promise.all([forumService.listPosts(props.channelId, listOptions(false)), settingsRead])
+    if (current !== seq || key !== listKey()) return
+    if (!picked.value) sort.value = page.sort ?? settings.value.default_sort
     posts.value = page.posts
     hasMore.value = page.hasMore
-    prime(page.posts)
+    prime(page.posts, since)
   } catch (error) {
     if (current !== seq) return
     debug.error('Failed to list forum posts:', error)
@@ -341,16 +387,16 @@ const load = async () => {
 
 const loadMore = async () => {
   if (loading.value || !hasMore.value) return
-  const last = posts.value[posts.value.length - 1]
   const current = seq
+  const since = heldNow()
   loading.value = true
   try {
-    const page = await forumService.listPosts(props.channelId, { ...listOptions(false), after: last })
+    const page = await forumService.listPosts(props.channelId, { ...listOptions(false), after: pageCursor(posts.value) })
     if (current !== seq) return
     const known = new Set(posts.value.map((p) => p.id))
     posts.value.push(...page.posts.filter((p) => !known.has(p.id)))
     hasMore.value = page.hasMore
-    prime(page.posts)
+    prime(page.posts, since)
   } catch (error) {
     debug.error('Failed to list more forum posts:', error)
   } finally {
@@ -361,13 +407,14 @@ const loadMore = async () => {
 const loadClosed = async (more: boolean) => {
   closedLoading.value = true
   const current = seq
+  const since = heldNow()
   try {
-    const after = more ? closedPosts.value[closedPosts.value.length - 1] : null
+    const after = more ? pageCursor(closedPosts.value) : null
     const page = await forumService.listPosts(props.channelId, { ...listOptions(true), after })
     if (current !== seq) return
     closedPosts.value = more ? [...closedPosts.value, ...page.posts] : page.posts
     closedHasMore.value = page.hasMore
-    prime(page.posts)
+    prime(page.posts, since)
   } catch (error) {
     debug.error('Failed to list closed forum posts:', error)
   } finally {
@@ -381,14 +428,16 @@ const toggleClosed = () => {
 }
 
 // Posts enter the thread index, so thread:* broadcasts reach them; their read markers enter the store.
-const prime = (list: ForumPost[]) => {
+// A held entry takes the row's fields that nothing wrote while the read ran (`since`).
+const prime = (list: ForumPost[], since: Map<string, LivePostState>) => {
   forumStore.primeReads(list)
   for (const post of list) {
     const held = threadsStore.byId[post.id]
     if (held) {
-      // The entry keeps what broadcasts gave it. A close or reopen made in this session wrote
-      // archived alone, so where the row agrees on archived its auto_archived is the newer one.
-      if (!!held.archived === post.archived) held.auto_archived = post.auto_archived
+      const fresh = freshPostFields(livePostState(post), livePostState(held), since.get(post.id))
+      // A reply of this session not yet confirmed holds the activity at its local value.
+      if ((held.pending_replies ?? 0) > 0) delete fresh.last_message_at
+      if (Object.keys(fresh).length) threadsStore.upsert({ id: post.id, ...fresh } as never)
       continue
     }
     threadsStore.upsert({
@@ -418,11 +467,12 @@ const refreshHead = async () => {
     return
   }
   const current = seq
+  const since = heldNow()
   try {
     const page = await forumService.listPosts(props.channelId, listOptions(false))
     if (current !== seq) return
     posts.value = mergeFirstPage(posts.value, page.posts)
-    prime(page.posts)
+    prime(page.posts, since)
   } catch (error) {
     debug.error('Failed to refresh forum posts:', error)
   }
@@ -443,10 +493,14 @@ const toggleFilter = (id: string) => {
     : [...filterTags.value, id]
 }
 
+// An open form keeps its title, tags, text and picks.
 const startPost = (title = '') => {
-  if (!canPost.value) return
+  if (!canPost.value || !forumReady.value) return
+  if (composing.value) {
+    composer.value?.focus()
+    return
+  }
   composeTitle.value = title.trim()
-  composeKey.value += 1
   composing.value = true
 }
 
@@ -503,15 +557,29 @@ watch(channelThreadIds, (ids, previous) => {
 let queryTimer: ReturnType<typeof setTimeout> | null = null
 watch(query, () => {
   if (queryTimer) clearTimeout(queryTimer)
-  queryTimer = setTimeout(() => { queryTimer = null; void load() }, 250)
+  queryTimer = setTimeout(() => {
+    queryTimer = null
+    if (listKey() !== listed) void load()
+  }, 250)
 })
-watch([sort, () => filterTags.value.join(',')], () => void load())
+watch([picked, () => filterTags.value.join(',')], () => {
+  if (listKey() !== listed) void load()
+})
 
-watch(() => props.channelId, async (id) => {
-  // A list read of the forum being left is still in flight; its answer belongs to no list here.
-  seq += 1
-  loading.value = false
-  loadError.value = false
+// The forum's settings: tags, whether a post needs one, and the default sort and layout, which
+// apply where the viewer picked none.
+const readSettings = async (force: boolean) => {
+  const id = props.channelId
+  settingsFailed.value = false
+  settingsRead = forumStore.load(id, force)
+  const read = await settingsRead
+  if (props.channelId !== id) return
+  settingsFailed.value = !read
+  readView()
+  if (listKey() !== listed) void load()
+}
+
+watch(() => props.channelId, () => {
   openPostId.value = null
   composing.value = false
   query.value = ''
@@ -521,9 +589,10 @@ watch(() => props.channelId, async (id) => {
   closedPosts.value = []
   closedHasMore.value = false
   showClosed.value = false
-  await forumStore.load(id)
-  if (props.channelId !== id) return
+  // The list is read beside the settings, under the viewer's pick or the forum's default sort.
   readView()
+  void readSettings(false)
+  // A list read of the forum being left is still in flight; its answer belongs to no list here.
   void load()
 }, { immediate: true })
 
@@ -696,6 +765,11 @@ defineExpose({ startPost, reload: load })
   white-space: nowrap;
 }
 
+.forum-new-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
 .forum-filter {
   display: flex;
   flex-wrap: wrap;
@@ -755,6 +829,21 @@ defineExpose({ startPost, reload: load })
 
 .forum-error {
   color: var(--text-danger);
+}
+
+.forum-settings-failed {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.forum-retry {
+  border: none;
+  background: none;
+  padding: 0;
+  color: var(--text-link);
+  font: inherit;
+  cursor: pointer;
 }
 
 .forum-sentinel {

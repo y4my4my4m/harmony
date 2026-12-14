@@ -24,10 +24,14 @@
 --   archived as Discord shows it, where an archived post stays in the forum's list.
 --   The triggers sort after a_threads_client_write_guard, which refuses a client's own value.
 --
--- handle_new_forum_post_unread()  (trigger_new_forum_post_unread, AFTER INSERT ON threads)
+-- handle_new_forum_post_unread()  (trigger_new_forum_post_unread, AFTER INSERT ON threads;
+--                                   trigger_settled_forum_post_unread, AFTER UPDATE ON threads)
 --   A new post in a forum counts toward the forum's unread state as a top-level message counts
 --   toward a text channel's: message_heads.message_seq + 1, last_message_id the post's notice, the
 --   author advanced past it, and unread:change to the members whose count goes from 0 to 1.
+--   A stub (federation_status 'stub', a post a federated message opened before its ChatThread)
+--   counts when it leaves 'stub' holding a message: a post refused with its first message, or
+--   dropped before it settles, counts nothing.
 --   mark_channel_as_read and get_unread_counts read a forum as any channel. Replies in a post do
 --   not count toward the forum, as thread replies do not count toward a text channel
 --   (20261011100001); a post's own unread state is thread_read_state (20261203100002).
@@ -138,6 +142,9 @@ DECLARE
     v_seq      bigint;
     v_origin   timestamptz;
 BEGIN
+    IF TG_OP = 'INSERT' AND NEW.federation_status = 'stub' THEN
+        RETURN NEW;
+    END IF;
     SELECT c.server_id, c.category, c.created_at, c.type INTO v_server, v_category, v_created, v_type
       FROM public.channels c WHERE c.id = NEW.channel_id;
     IF v_server IS NULL OR v_type IS DISTINCT FROM 15 OR public.is_history_import() THEN
@@ -252,6 +259,14 @@ DROP TRIGGER IF EXISTS trigger_new_forum_post_unread ON public.threads;
 CREATE TRIGGER trigger_new_forum_post_unread
     AFTER INSERT ON public.threads
     FOR EACH ROW EXECUTE FUNCTION public.handle_new_forum_post_unread();
+
+DROP TRIGGER IF EXISTS trigger_settled_forum_post_unread ON public.threads;
+CREATE TRIGGER trigger_settled_forum_post_unread
+    AFTER UPDATE OF federation_status ON public.threads
+    FOR EACH ROW
+    WHEN (OLD.federation_status = 'stub' AND NEW.federation_status IS DISTINCT FROM 'stub'
+          AND NEW.message_count > 0)
+    EXECUTE FUNCTION public.handle_new_forum_post_unread();
 
 COMMIT;
 

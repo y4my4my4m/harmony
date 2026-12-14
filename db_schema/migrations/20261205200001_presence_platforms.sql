@@ -14,12 +14,14 @@
 --
 -- The chosen status changes through presence_set_status. presence_heartbeat answers it, and
 -- takes a choice only from a client that sends the status it holds on every beat (p_status): a
--- status that differs from the one the same device sent before. A device's first beat and a
--- repeated status choose nothing.
+-- status that differs from the one the same device sent before. A repeated status chooses
+-- nothing, nor does a five-argument client's first beat.
 --
 -- presence_heartbeat keeps its three-argument call: p_is_mobile without p_platform is mobile or
--- web. Such a client sends no p_idle and reports an idle device as status 2: after online, or on
--- the device's first beat, 2 marks the device idle and chooses nothing.
+-- web. Such a client (1.9.9) shows the status it sends and reads none back: a status from a
+-- device that holds none, its first beat or a row from before this migration, is a choice. It
+-- sends no p_idle and reports an idle device as status 2: after online, or on the device's
+-- first beat, 2 marks the device idle and chooses nothing.
 --
 -- Two transactions, profiles first. Each waits for one table's ACCESS EXCLUSIVE lock holding
 -- none on the other: presence_heartbeat locks profiles before presence_devices and
@@ -287,7 +289,7 @@ BEGIN
     DO UPDATE SET is_mobile = EXCLUDED.is_mobile, platform = EXCLUDED.platform,
                   idle = EXCLUDED.idle, status = EXCLUDED.status, last_seen_at = EXCLUDED.last_seen_at;
 
-    IF v_sent <> v_prev THEN
+    IF v_sent <> v_prev OR (p_platform IS NULL AND v_prev IS NULL AND v_sent IS NOT NULL) THEN
         PERFORM public.presence_choose(v_me, v_sent);
     ELSE
         INSERT INTO public.user_presence (profile_id, status)
@@ -303,7 +305,10 @@ END;
 $$;
 
 -- Drops dead devices and publishes every profile whose published state is stale, idle and
--- phone changes held back by the once-a-second limit included.
+-- phone changes held back by the once-a-second limit included. The state is presence_state's,
+-- read for every row at once. Measured at 100,000 user_presence rows, 2,000 to 10,000 of them
+-- online (supabase/postgres 15.8.1.060): a presence_state call per row 1 s a sweep, this read
+-- 12 ms.
 CREATE OR REPLACE FUNCTION public.presence_sweep()
 RETURNS integer
 LANGUAGE plpgsql
@@ -316,12 +321,24 @@ DECLARE
 BEGIN
     DELETE FROM public.presence_devices WHERE last_seen_at <= now() - interval '150 seconds';
     FOR v_profile IN
+        WITH d AS (
+            SELECT x.profile_id,
+                   bool_and(x.idle) AS all_idle,
+                   COALESCE(bool_and(x.platform = 'mobile') FILTER (WHERE NOT x.idle), false) AS active_mobile
+              FROM public.presence_devices x
+             WHERE x.last_seen_at > now() - interval '150 seconds'
+             GROUP BY x.profile_id)
         SELECT up.profile_id
           FROM public.user_presence up
-         CROSS JOIN LATERAL public.presence_state(up.profile_id) s
-         WHERE up.published_status <> s.status
-            OR up.published_mobile <> s.mobile
-            OR up.online <> s.online
+          LEFT JOIN d ON d.profile_id = up.profile_id
+         WHERE up.online <> (d.profile_id IS NOT NULL)
+            OR up.published_status <> CASE WHEN d.profile_id IS NULL OR up.status = 4 THEN 0
+                                           WHEN up.status = 1 AND d.all_idle THEN 2
+                                           ELSE up.status END
+            OR up.published_mobile <> (d.profile_id IS NOT NULL AND up.status = 1 AND NOT d.all_idle
+                                       AND d.active_mobile
+                                       AND COALESCE((SELECT p.presence_show_mobile FROM public.profiles p
+                                                      WHERE p.id = up.profile_id), true))
     LOOP
         PERFORM public.presence_publish(v_profile);
         v_count := v_count + 1;

@@ -20,6 +20,7 @@ vi.mock('../utils/logger.js', () => ({
 
 const { driveLinkRef, withDriveLinkFiles, contentWithDriveFiles } = await import('../activitypub/driveLinkFiles.js')
 const { channelMessageActivity } = await import('../activitypub/channelMessageActivity.js')
+const { inboundRawContent } = await import('../utils/inboundContent.js')
 
 const TOKEN = 'AbCdEfGhIjKlMnOpQrStUvWx'
 const FILE_ID = '00000000-0000-4000-8000-0000000000f1'
@@ -60,11 +61,14 @@ describe('withDriveLinkFiles', () => {
     await withDriveLinkFiles(supabase, [row])
     expect(supabase.rpc).toHaveBeenCalledTimes(1)
     expect(supabase.rpc).toHaveBeenCalledWith('federation_drive_link_files', {
-      p_channel_id: CHANNEL, p_conversation_id: null, p_tokens: [TOKEN], p_file_ids: [],
+      p_channel_id: CHANNEL, p_conversation_id: null, p_tokens: [TOKEN], p_file_ids: [], p_author: null,
     })
     expect(row.drive_link_files).toEqual([{
       url: link,
-      part: { type: 'file', url: '', path: PATH, fileType: 'image', fileName: 'cat.png', mimeType: 'image/png', fileSize: 70 },
+      part: {
+        type: 'file', url: '', path: PATH, fileType: 'image', fileName: 'cat.png', mimeType: 'image/png', fileSize: 70,
+        driveUrl: link,
+      },
     }])
   })
 
@@ -143,5 +147,68 @@ describe('channelMessageActivity with drive_link_files', () => {
     const { object } = channelMessageActivity(message(), hosted, CHANNEL, 'general', 'Create', 'peer.test')
     expect(object['harmony:rawContent']).toEqual([{ type: 'url', url: link }])
     expect((object.attachment ?? []).filter((a: any) => a.type === 'Document')).toEqual([])
+  })
+})
+
+describe('the author, spellings, audiences and driveUrl of a linked file', () => {
+  const hosted = { id: S, name: 'S', ap_id: null, is_local_server: true }
+
+  it('asks for the files the message\'s author may attach', async () => {
+    const supabase = fakeSupabase([])
+    await withDriveLinkFiles(supabase, [{ id: 'm1', channel_id: CHANNEL, user_id: 'ann', content: [{ type: 'url', url: link }] }])
+    expect(supabase.rpc.mock.calls[0][1]).toMatchObject({ p_author: 'ann' })
+  })
+
+  it('a file linked under several spellings leaves once', async () => {
+    const supabase = fakeSupabase([fileRow])
+    const spellings = [
+      link, `${link}/`, `http://harmony.test/d/${TOKEN}`, `https://app.harmony.test/d/${TOKEN}`,
+      `https://harmony.test/drive/file/${FILE_ID}`,
+    ]
+    const row: any = {
+      id: 'm1', channel_id: CHANNEL, user_id: 'ann',
+      content: [{ type: 'text', text: 'see ' }, ...spellings.map((url) => ({ type: 'url', url }))],
+    }
+    await withDriveLinkFiles(supabase, [row])
+    const sent = contentWithDriveFiles(row.content, row.drive_link_files, 'peer.test') as any[]
+    expect(sent.filter((p) => p.type === 'file')).toHaveLength(1)
+    expect(sent.filter((p) => p.type === 'url')).toHaveLength(spellings.length)
+  })
+
+  it('carries driveUrl, the https link on this instance\'s domain, however the link was written', async () => {
+    const supabase = fakeSupabase([fileRow])
+    const row: any = { id: 'm1', channel_id: CHANNEL, content: [{ type: 'url', url: `http://app.harmony.test/drive/file/${FILE_ID}/` }] }
+    await withDriveLinkFiles(supabase, [row])
+    expect(row.drive_link_files[0].part.driveUrl).toBe(`https://harmony.test/drive/file/${FILE_ID}`)
+    const { object } = channelMessageActivity({
+      id: 'row-1', author: { username: 'ann', federated_id: 'https://harmony.test/users/ann' }, content: row.content,
+      drive_link_files: row.drive_link_files, created_at: '2026-12-13T00:00:00Z', updated_at: '2026-12-13T00:00:00Z', metadata: {},
+    }, hosted, CHANNEL, 'general', 'Create', 'peer.test')
+    expect(object['harmony:rawContent'][0]).toMatchObject({ type: 'file', driveUrl: `https://harmony.test/drive/file/${FILE_ID}` })
+  })
+
+  it('a file a server share alone admits is not attached for the public audience; its link stays', async () => {
+    const supabase = fakeSupabase([{ ...fileRow, server_share: true }])
+    const row: any = { id: 'm1', channel_id: CHANNEL, content: [{ type: 'url', url: link }] }
+    await withDriveLinkFiles(supabase, [row])
+    expect(contentWithDriveFiles(row.content, row.drive_link_files, '*')).toEqual([{ type: 'url', url: link }])
+    expect((contentWithDriveFiles(row.content, row.drive_link_files, 'peer.test') as any[])[0]).toMatchObject({ type: 'file', path: PATH })
+
+    const open: any = { id: 'm2', channel_id: CHANNEL, content: [{ type: 'url', url: link }] }
+    await withDriveLinkFiles(fakeSupabase([{ ...fileRow, server_share: false }]), [open])
+    expect((contentWithDriveFiles(open.content, open.drive_link_files, '*') as any[])[0]).toMatchObject({ type: 'file' })
+  })
+
+  it('arriving, a file part keeps driveUrl only as a Drive link of its sender over https', () => {
+    const part = (driveUrl: unknown) => ({ type: 'file', url: 'https://peer.test/api/federation/media/x?sig=1', driveUrl })
+    const kept = (driveUrl: unknown) => 'driveUrl' in inboundRawContent([part(driveUrl)], 'peer.test')[0]
+    expect(kept(`https://peer.test/d/${TOKEN}`)).toBe(true)
+    expect(kept(`https://peer.test/drive/file/${FILE_ID}`)).toBe(true)
+    expect(kept(`https://elsewhere.test/d/${TOKEN}`)).toBe(false)
+    expect(kept(`http://peer.test/d/${TOKEN}`)).toBe(false)
+    expect(kept('https://peer.test/admin')).toBe(false)
+    expect(kept(`https://peer.test/d/${TOKEN}?next=/x`)).toBe(false)
+    expect(kept(42)).toBe(false)
+    expect('driveUrl' in inboundRawContent([part(`https://peer.test/d/${TOKEN}`)], null)[0]).toBe(false)
   })
 })

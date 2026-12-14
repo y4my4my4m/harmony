@@ -88,7 +88,7 @@ export function channelMessageActivity(
   const contentHtml = convertContentToHTML(message.content);
   const tags = extractActivityPubTags(message.content);
   // The files of its Drive links (message.drive_link_files, driveLinkFiles.ts withDriveLinkFiles).
-  const content = contentWithDriveFiles(message.content, message.drive_link_files);
+  const content = contentWithDriveFiles(message.content, message.drive_link_files, audience);
   const attachments = [
     ...extractAttachments(content),
     ...fileAttachmentsToAp(content, audience),
