@@ -355,7 +355,8 @@ test('a GIF pick waits in the draft and the form has no microphone', async ({ pa
     await form(page).getByTestId('composer-gif').click()
     const popup = page.getByTestId('media-picker')
     await expect(popup.locator('.gif-item').first()).toBeVisible({ timeout: 15000 })
-    await popup.locator('.gif-item').nth(1).click()
+    // Picked by caption: masonry columns put the second GIF anywhere in DOM order.
+    await popup.locator('.gif-item').filter({ has: page.getByAltText('caption 1', { exact: true }) }).click()
 
     await expect(popup).toHaveCount(0)
     await expect(picks(page)).toHaveCount(2)
