@@ -4,14 +4,14 @@
 //     picture on b.test, loaded from a.test under the capability URL the message carried;
 //   - a picture shared with nobody: Bob sees its link and no picture.
 //
-// Bob's browser reaches a.test's media route as a browser on the internet would: here a route
+// Bob's browser reaches a.test's media route as a browser on the internet would: routeMediaOf
 // stands in for DNS and sends https://a.test/api/federation/media/... to a.test's backend.
 //
 // Runs when e2e/pair/pair.sh is up with E2E_PAIR_JOBS=1, as forum-federated.spec.ts.
 
 import { test, expect, type Page } from '@playwright/test'
 import { deleteUser, dismissAnnouncements, type SpecUser } from './harness'
-import { createUserOn, eventually, openOn, pairInstances, pairJobs, remoteProfileOn, type Instance } from './pair'
+import { createUserOn, eventually, openOn, pairInstances, pairJobs, remoteProfileOn, routeMediaOf, type Instance } from './pair'
 
 test.use({ serviceWorkers: 'block' })
 test.describe.configure({ mode: 'serial' })
@@ -127,17 +127,7 @@ test('a picture shared with #general reaches Bob on b.test as a picture', async 
 
   const { context, page } = await openOn(browser, b, bob)
   try {
-    await page.route('https://a.test/api/federation/media/**', async (route) => {
-      const answer = await route.fetch({ url: mediaOnA(route.request().url()), maxRedirects: 0 })
-      const location = answer.headers()['location']
-      if (answer.status() !== 302 || !location) {
-        await route.fulfill({ response: answer })
-        return
-      }
-      // The pair's backends name storage by the stack's internal host; the browser reaches it at supabaseUrl.
-      const stored = new URL(location)
-      await route.fulfill({ response: await route.fetch({ url: `${a.supabaseUrl}${stored.pathname}${stored.search}` }) })
-    })
+    await routeMediaOf(page, a)
     await openGeneral(page)
     const image = page.locator('[data-testid="message-list"] img[src*="a.test/api/federation/media/u/"]')
     await expect(image).toHaveCount(1, { timeout: 30_000 })

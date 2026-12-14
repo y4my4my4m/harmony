@@ -9,7 +9,7 @@
 
 import { test, expect } from '@playwright/test'
 import { composer, deleteUser, dismissAnnouncements, type SpecUser } from './harness'
-import { createUserOn, eventually, openOn, pairInstances, pairJobs, remoteProfileOn, type Instance } from './pair'
+import { createUserOn, eventually, openOn, pairInstances, pairJobs, remoteProfileOn, routeMediaOf, type Instance } from './pair'
 
 test.use({ serviceWorkers: 'block' })
 test.describe.configure({ mode: 'serial' })
@@ -117,9 +117,12 @@ test('Bob\'s link to a public picture reaches a.test as the picture when he may 
 
   const atA = await openOn(browser, a, alice)
   try {
+    await routeMediaOf(atA.page, b)
     await atA.page.goto(`/chat/${serverId}/${channelId}`)
     await dismissAnnouncements(atA.page)
-    await expect(atA.page.locator('[data-testid="message-list"] img[src*="b.test/api/federation/media/u/"]')).toHaveCount(1, { timeout: 30_000 })
+    const image = atA.page.locator('[data-testid="message-list"] img[src*="b.test/api/federation/media/u/"]')
+    await expect(image).toHaveCount(1, { timeout: 30_000 })
+    await expect.poll(() => image.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth), { timeout: 30_000 }).toBe(1)
   } finally {
     await atA.context.close()
   }
