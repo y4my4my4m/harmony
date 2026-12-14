@@ -17,6 +17,7 @@ import { userEventChannel } from '@/services/UserEventChannel'
 import { fetchUnreadCounts, markConversationRead } from '@/services/readState'
 import { getRandomId, createTempMessageId, findOptimisticMatchIndex } from '@/stores/shared/optimisticMessages'
 import { routeMessageEvent } from '@/stores/shared/realtimeMessageEvent'
+import { hasUndecrypted, withDecryptedRows } from '@/stores/shared/decryptedRows'
 import { insertMessageSorted, evictOldestCacheEntry, placeStoredRow, trimCachedMessages, waitForPendingReplyFetch } from '@/stores/shared/messageCacheUtils'
 import { inSendOrder, sendKeyForConversation, takeSendTurn, type SendTurn } from '@/stores/shared/sendOrder'
 import { findStalledRowMessage, insertWithDeadline, isSendUnresolved, resendRow, type StalledSendHandlers } from '@/stores/shared/stalledSends'
@@ -350,34 +351,19 @@ export const useDMStore = defineStore('dm', () => {
   // roomId '*' (unlock, pairing) re-decrypts every loaded conversation.
   const reprocessEncryptedDMMessages = async (roomId?: string) => {
     try {
-      if (roomId && roomId !== '*') {
-        if (currentConversationId.value === roomId && currentDMMessages.value.length > 0) {
-          const hasEncrypted = currentDMMessages.value.some((m: Message) => m.encrypted && !m.decrypted)
-          if (hasEncrypted) {
-            currentDMMessages.value = await processMessageDecryption(currentDMMessages.value)
-          }
-        }
-        const cache = messageCache.value.get(roomId)
-        if (cache?.messages?.length) {
-          const hasCacheEncrypted = cache.messages.some((m: Message) => m.encrypted && !m.decrypted)
-          if (hasCacheEncrypted) {
-            cache.messages = await processMessageDecryption(cache.messages)
-          }
-        }
-        return
+      const every = !roomId || roomId === '*'
+      if ((every || currentConversationId.value === roomId) && hasUndecrypted(currentDMMessages.value)) {
+        const snapshot = currentDMMessages.value
+        const decrypted = await processMessageDecryption(snapshot)
+        currentDMMessages.value = withDecryptedRows(currentDMMessages.value, snapshot, decrypted)
       }
-
-      const hasEncrypted = currentDMMessages.value.some((m: Message) => m.encrypted && !m.decrypted)
-      if (hasEncrypted) {
-        currentDMMessages.value = await processMessageDecryption(currentDMMessages.value)
-      }
-      for (const cache of messageCache.value.values()) {
-        if (cache.messages?.length) {
-          const hasCacheEncrypted = cache.messages.some((m: Message) => m.encrypted && !m.decrypted)
-          if (hasCacheEncrypted) {
-            cache.messages = await processMessageDecryption(cache.messages)
-          }
-        }
+      const rooms = every ? [...messageCache.value.keys()] : [roomId]
+      for (const id of rooms) {
+        const snapshot = messageCache.value.get(id)?.messages
+        if (!snapshot?.length || !hasUndecrypted(snapshot)) continue
+        const decrypted = await processMessageDecryption(snapshot)
+        const entry = messageCache.value.get(id)
+        if (entry) entry.messages = withDecryptedRows(entry.messages, snapshot, decrypted)
       }
     } catch (error) {
       debug.warn('Failed to reprocess encrypted DM messages:', error)

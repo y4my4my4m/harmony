@@ -162,6 +162,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - **Create channel** names the category it creates in under its title ("In Text Channels"), as on
   Discord, instead of a "Will be added to category" badge with neither the name nor a readable icon.
   A private category's note sits with the **Private channel** switch.
+- **Messages stay in their own channel.** After the connection dropped and came back, the open
+  channel read the messages it missed; opening another channel before that read returned put them in
+  the channel now open, until you left it. They now go to the channel they were sent in. Decrypting
+  an encrypted channel or direct message after a key arrives no longer replaces the one opened in
+  the meantime.
 
 ## [1.9.9] - 2026-12-02
 

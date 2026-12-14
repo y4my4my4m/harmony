@@ -18,6 +18,7 @@ import { insertMessageSorted, evictOldestCacheEntry, placeStoredRow, trimCachedM
 import { inSendOrder, sendKeyForChannel, takeSendTurn, type SendTurn } from '@/stores/shared/sendOrder';
 import { findStalledRowMessage, insertWithDeadline, isSendUnresolved, resendRow, type StalledSendHandlers } from '@/stores/shared/stalledSends';
 import { keepPendingEdit, saveEditOptimistically } from '@/stores/shared/optimisticEdit';
+import { hasUndecrypted, withDecryptedRows } from '@/stores/shared/decryptedRows';
 import { isModerationRejectionCode } from '@/services/AutoModService';
 import { releaseFloatingVideo } from '@/composables/useFloatingVideo';
 import { clearHistoryCutoffs } from '@/services/channelHistoryCutoff';
@@ -692,36 +693,19 @@ export const useChatStore = defineStore('chat', {
     // roomId '*' (unlock, pairing) re-decrypts every loaded channel.
     async reprocessEncryptedMessages(roomId?: string) {
       try {
-        if (roomId && roomId !== '*') {
-          if (this.currentChannelId === roomId && this.messages.length > 0) {
-            const hasEncrypted = this.messages.some((m: Message) => m.encrypted && !m.decrypted);
-            if (hasEncrypted) {
-              this.messages = await processMessageDecryption(this.messages);
-            }
-          }
-          const cache = this.messageCache.get(roomId);
-          if (cache?.messages?.length) {
-            const hasEncrypted = cache.messages.some((m: Message) => m.encrypted && !m.decrypted);
-            if (hasEncrypted) {
-              cache.messages = await processMessageDecryption(cache.messages);
-            }
-          }
-          return;
+        const every = !roomId || roomId === '*';
+        if ((every || this.currentChannelId === roomId) && hasUndecrypted(this.messages)) {
+          const snapshot = this.messages;
+          const decrypted = await processMessageDecryption(snapshot);
+          this.messages = withDecryptedRows(this.messages, snapshot, decrypted);
         }
-
-        if (this.messages.length > 0) {
-          const hasEncrypted = this.messages.some((m: Message) => m.encrypted && !m.decrypted);
-          if (hasEncrypted) {
-            this.messages = await processMessageDecryption(this.messages);
-          }
-        }
-        for (const cache of this.messageCache.values()) {
-          if (cache.messages?.length) {
-            const hasEncrypted = cache.messages.some((m: Message) => m.encrypted && !m.decrypted);
-            if (hasEncrypted) {
-              cache.messages = await processMessageDecryption(cache.messages);
-            }
-          }
+        const rooms = every ? [...this.messageCache.keys()] : [roomId];
+        for (const id of rooms) {
+          const snapshot = this.messageCache.get(id)?.messages;
+          if (!snapshot?.length || !hasUndecrypted(snapshot)) continue;
+          const decrypted = await processMessageDecryption(snapshot);
+          const entry = this.messageCache.get(id);
+          if (entry) entry.messages = withDecryptedRows(entry.messages, snapshot, decrypted);
         }
       } catch (error) {
         debug.warn('Failed to reprocess encrypted messages:', error);
@@ -1380,10 +1364,14 @@ export const useChatStore = defineStore('chat', {
           store.connectionStatus = status;
         },
         
-        // Gap-fill: covers messages sent during the disconnect window.
+        // Gap-fill: covers messages sent during the disconnect window. The read starts after the
+        // newest row on screen, so it runs while the list is this channel's. A channel switch
+        // during the read replaces the list: rows land through addMessageToCache, which puts
+        // them in this channel's cache and on screen only while the list is still this channel's.
         onReconnected: async () => {
           debug.log('Channel reconnected, gap-filling missed messages for:', channelId);
           try {
+            if (store.currentChannelId !== channelId) return;
             // A detached list holds history; pages toward the present fill it.
             if (store.messages.length > 0 && !store.hasNewerMessages) {
               const newestMsg = store.messages[store.messages.length - 1];
@@ -1398,17 +1386,10 @@ export const useChatStore = defineStore('chat', {
                 await store.reloadNewestPage(channelId);
                 return;
               }
-              let added = 0;
-              for (const msg of recent) {
-                if (!store.messages.some((m: any) => m.id === msg.id)) {
-                  store._insertMessageSorted(store.messages, msg);
-                  added++;
-                }
-              }
-              if (added > 0) {
-                debug.log(`Gap-fill: added ${added} missed messages`);
-              }
+              for (const msg of recent) store.addMessageToCache(msg);
+              if (recent.length > 0) debug.log(`Gap-fill: read ${recent.length} missed messages`);
             }
+            if (store.currentChannelId !== channelId) return;
             // Reaction events sent during the gap are not replayed: held rows reload theirs.
             const held = store.messages.map((m: any) => m.id as string).filter(id => !id.startsWith('temp-'));
             if (held.length) void useReactionsStore().fetchMultipleMessageReactions(held, true).catch(() => {});
