@@ -126,6 +126,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- **Message someone from another instance from their profile.** The profile card and the member
+  menu offered **Send message** to accounts of this instance only, though direct messages reach
+  other instances. Both offer it to remote accounts now, while the instance federates outbound; an
+  account that moved does not get it. The member menu offers **Call** to accounts of this instance
+  only, and offers neither to a person relayed by a bridge.
 - **`harmony doctor` behind a Cloudflare Tunnel or proxy.** With Caddy's own certificates the
   checks went through the server's own port only, so an instance whose tunnel or proxy looped
   (browsers: too many redirects) reported no failure. A domain behind a proxy or tunnel is now

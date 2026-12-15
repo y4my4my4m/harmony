@@ -350,11 +350,11 @@
 
           <!-- Other User Actions -->
           <template v-else>
-            <!-- Local Users: Send DM (local users can DM each other, hide if blocked) -->
-            <button 
-              v-if="getUserIsLocal(user) && !isBlocked"
+            <button
+              v-if="canMessage"
               @click="sendDirectMessage"
               class="primary-action-btn"
+              data-testid="profile-send-message"
             >
               <Icon name="message" :size="16" />
               {{ t('user.sendMessage') }}
@@ -470,6 +470,8 @@ import { pickableRoleGroups } from '@/utils/selfAssignableRoles'
 import KickBanModal from './moderation/KickBanModal.vue'
 import BridgeSourceBadge from './messages/BridgeSourceBadge.vue'
 import { bridgedProfilePlatform } from '@/services/bridgedChannelUsersService'
+import { canStartDirectMessage } from '@/utils/directMessageTarget'
+import { useInstanceSettingsStore } from '@/stores/useInstanceSettings'
 import { bridgedAuthorHandle, bridgedAuthorName, bridgePlatformLabel } from '@/utils/messageAuthor'
 import type { User, FederatedUser } from '../types'
 import Avatar from './common/Avatar.vue'
@@ -1276,6 +1278,17 @@ const isBlocked = computed(() => {
   return blocked
 })
 
+const instanceSettings = useInstanceSettingsStore()
+
+/** A moved remote account receives nothing at its old address. */
+const canMessage = computed(() => {
+  const user = props.user
+  if (!user || isBlocked.value) return false
+  const remote = isFederatedUser(user)
+  if (remote && isMoved.value) return false
+  return canStartDirectMessage(user, remote, instanceSettings.canFollowRemoteUsers)
+})
+
 const toggleBlock = async () => {
   if (!props.user) return
   
@@ -1431,10 +1444,6 @@ const profileStaffBadgeText = computed(() => {
 
 const getUserBio = (user: any) => {
   return user?.bio || user?.profile?.bio || user?.about
-}
-
-const getUserIsLocal = (user: any) => {
-  return user?.is_local ?? true // Default to local if not specified
 }
 
 const isFollowingUser = computed(() => {

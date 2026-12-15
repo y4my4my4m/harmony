@@ -39,12 +39,12 @@
         <span class="menu-item-label">{{ t('chatNav.user.mention') }}</span>
       </button>
 
-      <!-- Send Message (local users only, not self, not blocked) -->
       <button
         type="button"
         v-if="canMessage"
         class="menu-item"
         role="menuitem"
+        data-testid="user-menu-message"
         @click="emitAction('message')"
       >
         <span class="menu-item-label">{{ t('chatNav.user.message') }}</span>
@@ -56,6 +56,7 @@
         v-if="canCall"
         class="menu-item"
         role="menuitem"
+        data-testid="user-menu-call"
         @click="emitAction('call')"
       >
         <span class="menu-item-label">{{ t('chatNav.user.call') }}</span>
@@ -198,6 +199,8 @@ import { useRoute } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import { useMenu } from '@/composables/useMenu';
 import { useActivityPubStore } from '@/stores/useActivityPub';
+import { useInstanceSettingsStore } from '@/stores/useInstanceSettings';
+import { canStartDirectMessage } from '@/utils/directMessageTarget';
 import { useServerChannelStore } from '@/stores/useServerChannel';
 import { useUserData } from '@/composables/useUserData';
 import { roleService, Permission } from '@/services/RoleService';
@@ -245,8 +248,9 @@ const emit = defineEmits<{
 const route = useRoute();
 const { t } = useI18n();
 const activityPubStore = useActivityPubStore();
+const instanceSettings = useInstanceSettingsStore();
 const serverChannelStore = useServerChannelStore();
-const { getCurrentUser, getUserDisplayName } = useUserData();
+const { getCurrentUser, getUserDisplayName, isUserLocal } = useUserData();
 
 const menuRef = ref<HTMLElement | null>(null);
 const adjustedPosition = ref({ x: 0, y: 0 });
@@ -280,11 +284,12 @@ const displayName = computed(() => {
   return getUserDisplayName(props.user.id).value || props.user.display_name || props.user.username || t('chatNav.user.fallbackName');
 });
 
-// Absent `is_local` counts as local - same rule as UserProfileModal.
-// DM/Call require a local conversation target.
+// A member row carries no `is_local`; the user cache knows the profile. Unknown counts as local.
 const isLocalUser = computed(() => {
   const u: any = props.user;
-  return u?.is_local ?? true;
+  if (!u?.id) return true;
+  if (u.is_local === false) return false;
+  return isUserLocal(u.id).value;
 });
 
 const isBlocked = computed(() => {
@@ -303,15 +308,12 @@ const canMention = computed(() => {
 });
 
 const canMessage = computed(() => {
-  // DMs are local-only and disallowed for blocked users - mirrors
-  // UserProfileModal.sendDirectMessage.
-  return !isSelf.value && isLocalUser.value && !isBlocked.value;
+  if (isSelf.value || isBlocked.value) return false;
+  return canStartDirectMessage(props.user, !isLocalUser.value, instanceSettings.canFollowRemoteUsers);
 });
 
-const canCall = computed(() => {
-  // Calls route through the DM flow, so same rules as Message.
-  return canMessage.value;
-});
+// Calls to remote accounts depend on the instance's federated voice switch; the menu offers local ones.
+const canCall = computed(() => canMessage.value && isLocalUser.value);
 
 // Nicknames are scoped per server in `user_servers`, so this applies only
 // to the current user inside a server context.

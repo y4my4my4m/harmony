@@ -97,6 +97,7 @@ vi.mock('@/components/messages/BridgeSourceBadge.vue', () => stub('BridgeSourceB
 vi.mock('@/components/activitypub/MovedAccountNotice.vue', () => stub('MovedAccountNotice'))
 
 import { supabase } from '@/supabase'
+vi.mock('@/stores/useInstanceSettings', () => ({ useInstanceSettingsStore: () => ({ canFollowRemoteUsers: true }) }))
 import UserProfileModal from '../UserProfileModal.vue'
 
 const PLACEHOLDER = '–'
