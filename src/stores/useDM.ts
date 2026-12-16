@@ -30,8 +30,8 @@ import { useProfileStore } from '@/stores/useProfile'
 import { useToast } from 'vue-toastification'
 import { i18n } from '@/i18n'
 import { isMatrixMention } from '@/utils/matrixMentions'
-import { NEWER_PAGE, acceptsLiveRow, appendNewer, cursorOf, isPendingRow, mergeTail, newestPersisted } from '@/utils/messageWindow'
-import { gapCursor, joinUnderWay, leavesHole, noteAnswered, noteDelivered, pollIdsOf, rereadHeldRows } from '@/stores/shared/gapFill'
+import { NEWER_PAGE, acceptsLiveRow, appendNewer, cursorOf, isPendingRow, mergeTail, newestPersisted, rowTime } from '@/utils/messageWindow'
+import { gapCursor, joinUnderWay, leavesHole, noteAnswered, noteDelivered, pageCursor, pollIdsOf, rereadHeldRows } from '@/stores/shared/gapFill'
 
 /** Rows a catch-up after the newest loaded message reads at once. */
 const CATCH_UP_LIMIT = 50
@@ -293,6 +293,10 @@ export const useDMStore = defineStore('dm', () => {
   let catchUpAtJoin: string | null = null
   // Conversation whose topic joined while its newest page was read: reconciled once it answers.
   let reconcileAfterPage: string | null = null
+  // Conversation shown from its cache entry before its topic joined: the join re-reads the held
+  // rows, as a rejoin does. Edits, deletes, pins, reactions and votes made while the conversation
+  // was not joined reach no transport.
+  let rereadAtJoin: string | null = null
 
   /**
    * The catch-up of a list shown from the cache. A join of the conversation's topic under way
@@ -300,6 +304,9 @@ export const useDMStore = defineStore('dm', () => {
    * between its snapshot and the join.
    */
   const catchUpCached = (conversationId: string) => {
+    if (realtimeConnectionManager.getSubscriptionStatus(`dm-conversation-${conversationId}`) !== 'connected') {
+      rereadAtJoin = conversationId
+    }
     if (
       currentConversationId.value === conversationId
       && currentDMMessages.value.length > 0
@@ -1793,7 +1800,9 @@ export const useDMStore = defineStore('dm', () => {
     }
 
     loadingMessages.value = true
-    
+    // The reconcile a join during the read leaves to its answer starts here.
+    let reconcileFrom: Pick<Message, 'id' | 'created_at'> | undefined
+
     const fetchPromise = (async () => {
     try {
       debug.log('Loading DM messages via MessageService:', { conversationId, beforeMessageId })
@@ -1866,6 +1875,7 @@ export const useDMStore = defineStore('dm', () => {
         const merged = hasNewerMessages.value
           ? formattedMessages
           : mergeTail(formattedMessages, currentDMMessages.value.filter(m => m.conversation_id === conversationId))
+        reconcileFrom = pageCursor(formattedMessages)
         currentDMMessages.value = merged
         allMessagesLoaded.value = allLoaded
         resetDetached()
@@ -1912,7 +1922,7 @@ export const useDMStore = defineStore('dm', () => {
       pendingMessagesFetch.value.delete(fetchKey)
       if (beforeMessageId === undefined && reconcileAfterPage === conversationId) {
         reconcileAfterPage = null
-        if (currentConversationId.value === conversationId) void reconcileConversationMessages(conversationId)
+        if (currentConversationId.value === conversationId) void reconcileConversationMessages(conversationId, reconcileFrom)
       }
     }
   }
@@ -2404,7 +2414,8 @@ export const useDMStore = defineStore('dm', () => {
     const subscription = dmSubscriptions.value.get(channelName)
     if (catchUpAtJoin === conversationId) catchUpAtJoin = null
     if (reconcileAfterPage === conversationId) reconcileAfterPage = null
-    
+    if (rereadAtJoin === conversationId) rereadAtJoin = null
+
     if (subscription) {
       debug.log(`Cleaning up conversation subscription: ${channelName}`)
       if (typeof subscription === 'function') {
@@ -2465,35 +2476,44 @@ export const useDMStore = defineStore('dm', () => {
   // reporting SUBSCRIBED; `user:{profileId}` broadcast keeps working, so an
   // `unread:change` for the open conversation signals a missed row.
   // A request arriving while one runs for the same conversation reruns it once
-  // after: its row may postdate the running query.
+  // after: its row may postdate the running query. `from` replaces the newest
+  // delivered row as the cursor; a rerun takes the oldest one requested.
   let _reconcileInFlight: string | null = null
   let _reconcileRerun = false
-  const reconcileConversationMessages = async (conversationId: string): Promise<number> => {
+  let _reconcileRerunFrom: Pick<Message, 'id' | 'created_at'> | undefined
+  const reconcileConversationMessages = async (
+    conversationId: string,
+    from?: Pick<Message, 'id' | 'created_at'>,
+  ): Promise<number> => {
     if (!conversationId) return 0
     if (_reconcileInFlight === conversationId) {
       _reconcileRerun = true
+      if (from && (!_reconcileRerunFrom || rowTime(from) < rowTime(_reconcileRerunFrom))) _reconcileRerunFrom = from
       return 0
     }
     _reconcileInFlight = conversationId
     _reconcileRerun = false
+    _reconcileRerunFrom = undefined
     let added = 0
     try {
-      added = await reconcileOnce(conversationId)
+      added = await reconcileOnce(conversationId, from)
     } finally {
       _reconcileInFlight = null
     }
     if (_reconcileRerun && currentConversationId.value === conversationId) {
+      const rerunFrom = _reconcileRerunFrom
       _reconcileRerun = false
-      added += await reconcileConversationMessages(conversationId)
+      _reconcileRerunFrom = undefined
+      added += await reconcileConversationMessages(conversationId, rerunFrom)
     }
     return added
   }
 
-  const reconcileOnce = async (conversationId: string): Promise<number> => {
+  const reconcileOnce = async (conversationId: string, from?: Pick<Message, 'id' | 'created_at'>): Promise<number> => {
     // A detached list holds history; pages toward the present fill it.
     if (hasNewerMessages.value) return 0
     try {
-      const after = cursorOf(gapCursor(currentDMMessages.value))
+      const after = cursorOf(from ?? gapCursor(currentDMMessages.value))
       let query = supabase
         .from('messages')
         .select('*')
@@ -2774,9 +2794,12 @@ export const useDMStore = defineStore('dm', () => {
           if (status !== 'connected') return
           const rejoin = joinedOnce
           joinedOnce = true
-          // Edits, deletes, pins, reactions and votes sent during the gap are not replayed
-          // either: held rows are read again, with their reactions and polls.
-          if (rejoin && currentConversationId.value === conversationId) {
+          const reread = rejoin || rereadAtJoin === conversationId
+          if (rereadAtJoin === conversationId) rereadAtJoin = null
+          // Edits, deletes, pins, reactions and votes sent during the gap, or while a list shown
+          // from the cache was not joined, are not replayed either: held rows are read again, with
+          // their reactions and polls.
+          if (reread && currentConversationId.value === conversationId) {
             const held = currentDMMessages.value.filter(m => !isPendingRow(m))
             if (held.length) void reactionsStore.fetchMultipleMessageReactions(held.map(m => m.id), true).catch(() => {})
             const polls = useMessagePollsStore()
@@ -3055,6 +3078,7 @@ export const useDMStore = defineStore('dm', () => {
     currentConversationId.value = null
     catchUpAtJoin = null
     reconcileAfterPage = null
+    rereadAtJoin = null
     replyMessageCache.value.clear()
     fetchingReplyMessages.value.clear()
 

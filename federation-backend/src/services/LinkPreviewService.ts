@@ -11,7 +11,7 @@ import { fetchSocialPreview, socialPlatformOf, type EmbedMedia, type EmbedSocial
 import { resolveRemoteInvite, type RemoteInviteCard } from './remoteInvitePreview.js';
 import { actorImageUrl, asNoteObject, attachmentUrl, noteUrl } from '../activitypub/converters/fromActivityPub.js';
 import { authorActorUrl } from '../activitypub/audience.js';
-import { sameOrigin } from '../utils/apOrigin.js';
+import { fetchAuthoritativeDocument, sameOrigin, type FetchedDocument } from '../utils/apOrigin.js';
 
 export type EmbedProvider =
   | 'harmony-post' | 'harmony-profile' | 'harmony-remote-invite' | 'fediverse-post' | 'youtube' | 'spotify' | 'reddit' | 'generic'
@@ -736,19 +736,35 @@ class LinkPreviewService {
     return 'fediverse';
   }
 
-  private async buildFediverseEmbed(url: string, prefetchedNote?: any, bypassCircuitBreaker = false): Promise<EmbedPayload> {
+  /**
+   * The post `first` names by its id, as served from that id: `first` itself, else the document
+   * its id serves there, read once (fetchAuthoritativeDocument). Null when neither is a post.
+   */
+  private async postAtOwnId(first: FetchedDocument, bypassCircuitBreaker: boolean): Promise<any | null> {
+    let prefetched: FetchedDocument | null = first;
+    const doc = await fetchAuthoritativeDocument(first.finalUrl, async (url) => {
+      const served = prefetched;
+      prefetched = null;
+      return served ?? this.fetchApDocument(url, false, bypassCircuitBreaker).catch(() => null);
+    });
+    return doc && POST_CARD_TYPES.has(doc.type) ? doc : null;
+  }
+
+  private async buildFediverseEmbed(url: string, prefetched?: FetchedDocument, bypassCircuitBreaker = false): Promise<EmbedPayload> {
     try {
-      const fetched = prefetchedNote ?? await this.fetchActivityPubObject(url, false, bypassCircuitBreaker);
-      if (!fetched || !POST_CARD_TYPES.has(fetched.type)) {
+      const first = prefetched ?? await this.fetchApDocument(url, false, bypassCircuitBreaker);
+      if (!first.doc || !POST_CARD_TYPES.has(first.doc.type)) {
         return this.buildMinimalGenericPayload(url, 'Not a recognized AP Note type');
       }
+      // Only a post served from its own id names its author.
+      const own = await this.postAtOwnId(first, bypassCircuitBreaker);
       // Read as the post stored for it (asNoteObject): a Video is its title, description and
       // one Video attachment.
-      const note = asNoteObject(fetched);
+      const note = asNoteObject(own ?? first.doc);
 
       // PeerTube attributes a Video to its account and its channel; the account is the author.
       // An object speaks for accounts of its own host only: an author elsewhere is shown as none.
-      const namedAuthor = authorActorUrl(note);
+      const namedAuthor = own ? authorActorUrl(note) : null;
       const actorUrl = namedAuthor && sameOrigin(namedAuthor, note.id) ? namedAuthor : null;
 
       let authorName = 'Unknown';
@@ -855,12 +871,18 @@ class LinkPreviewService {
     return stats;
   }
 
-  /**
-   * A document at `url`, signed as the instance actor. An AP object read (not `acceptJson`, which
-   * NodeInfo reads use) that fails skips the host name's AP reads for AP_DOMAIN_FAIL_TTL; one
-   * that succeeds lifts that. A NodeInfo read neither sets nor lifts it.
-   */
+  /** The document at `url` (fetchApDocument). */
   private async fetchActivityPubObject(url: string, acceptJson = false, bypassCircuitBreaker = false): Promise<any> {
+    return (await this.fetchApDocument(url, acceptJson, bypassCircuitBreaker)).doc;
+  }
+
+  /**
+   * A document at `url` and the URL it was served from after redirects, signed as the instance
+   * actor. An AP object read (not `acceptJson`, which NodeInfo reads use) that fails skips the
+   * host name's AP reads for AP_DOMAIN_FAIL_TTL; one that succeeds lifts that. A NodeInfo read
+   * neither sets nor lifts it.
+   */
+  private async fetchApDocument(url: string, acceptJson = false, bypassCircuitBreaker = false): Promise<FetchedDocument> {
     const domain = new URL(url).hostname;
     const objectRead = !acceptJson;
     if (!bypassCircuitBreaker) {
@@ -899,7 +921,7 @@ class LinkPreviewService {
       }
 
       if (objectRead) this.apFailedDomains.delete(domain);
-      return await response.json();
+      return { doc: await response.json(), finalUrl: response.url || url };
     } catch (err) {
       if (objectRead) this.apFailedDomains.set(domain, Date.now());
       throw err;
@@ -985,11 +1007,12 @@ class LinkPreviewService {
     // Step 1: Try AP content negotiation first (unless domain is known non-AP)
     if (!isNonApDomain(hostname)) {
       try {
-        const apObj = await this.fetchActivityPubObject(url);
+        const apDocument = await this.fetchApDocument(url);
+        const apObj = apDocument.doc;
         if (isActivityPubObject(apObj)) {
           if (POST_CARD_TYPES.has(apObj.type)) {
             logger.info(`AP-first detection succeeded for ${url} (type: ${apObj.type})`);
-            return this.buildFediverseEmbed(url, apObj);
+            return this.buildFediverseEmbed(url, apDocument);
           }
         }
       } catch {

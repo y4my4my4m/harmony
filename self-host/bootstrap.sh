@@ -37,16 +37,27 @@ for arg in "$@"; do
 	esac
 done
 
-# Value of KEY in an env file, one layer of matching quotes removed; a missing
-# file reads as empty.
+# Value of KEY in an env file as Docker Compose reads it (compose-go dotenv): the last KEY= line;
+# leading blanks skipped; a quoted value is what lies between its quotes; an unquoted one ends
+# before " #", with trailing blanks and CR removed. Compose also reads export KEY=, indented and
+# KEY = lines, and expands escapes and ${VAR}; this does not. A missing file reads as empty.
 val() {
 	[[ -f "$1" ]] || return 0
 	awk -v k="$2" '
 		index($0, k "=") == 1 {
 			v = substr($0, length(k) + 2)
-			if (v ~ /^".*"$/ || v ~ /^\047.*\047$/) v = substr(v, 2, length(v) - 2)
-			print v; exit
-		}' "$1"
+			sub(/^[ \t\r\v\f]+/, "", v)
+			q = substr(v, 1, 1); quoted = 0
+			if (q == "\"" || q == "\047")
+				for (i = 2; i <= length(v); i++)
+					if (substr(v, i, 1) == q && substr(v, i - 1, 1) != "\\") { v = substr(v, 2, i - 2); quoted = 1; break }
+			if (!quoted) {
+				if ((i = index(v, " #")) > 0) v = substr(v, 1, i - 1)
+				sub(/[ \t\r\v\f]+$/, "", v)
+			}
+			last = v; seen = 1
+		}
+		END { if (seen) print last }' "$1"
 }
 # Origin of public object URLs: the web app's SUPABASE_URL, https://${DB_DOMAIN:-db.$DOMAIN}
 # (docker-compose.yml), host lower-cased. Empty without a usable host.

@@ -997,10 +997,10 @@ const cancelChannelPrefetch = () => {
   }
 };
 
-/** Loads a hovered or focused text channel's newest page into the message cache. */
+/** Loads a hovered or focused text channel's newest page into the message cache; a forum lists posts. */
 const scheduleChannelPrefetch = (channel: Channel) => {
   cancelChannelPrefetch();
-  if (isVoiceType(channel.type) || channel.id === props.currentChannelId) return;
+  if (isVoiceType(channel.type) || isForumChannel(channel) || channel.id === props.currentChannelId) return;
   channelPrefetchTimer = setTimeout(() => {
     channelPrefetchTimer = null;
     void chatStore.prefetchChannelMessages(channel.id);

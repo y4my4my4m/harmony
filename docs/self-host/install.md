@@ -106,7 +106,7 @@ In order:
 | Question | Meaning | Default |
 |---|---|---|
 | Domain for your instance | The domain from the DNS records, such as `chat.example.com`. Handles look like `@you@chat.example.com`, and other servers keep it in your ids: choose it once | the current one on a re-run |
-| How will people reach this server? | `1` its own public IP: a VPS, or ports 80 and 443 forwarded at home; Caddy obtains Let's Encrypt certificates. `2` a [Cloudflare Tunnel](#cloudflare-tunnel), no open ports; Caddy uses its own certificates. `3` this network only, a [LAN install](#install-on-a-lan); devices trust Caddy's own certificate. Stored as `SETUP` in `self-host/.env` (`public`, `tunnel` or `lan`) | the current answer on a re-run; otherwise what the domain's DNS and this server suggest: `2` for a CNAME to `<tunnel id>.cfargotunnel.com` set to DNS only, or for `cloudflared` running on this server (a container or a service) while the domain has no record or only Cloudflare's addresses; `3` for private addresses only; `1` otherwise. A proxied record answers with Cloudflare's addresses whatever it points at: without `cloudflared` here it reads as `1`, a proxy in front of this server |
+| How will people reach this server? | `1` its own public IP: a VPS, or ports 80 and 443 forwarded at home; Caddy obtains Let's Encrypt certificates. `2` a [Cloudflare Tunnel](#cloudflare-tunnel), no open ports; Caddy uses its own certificates. `3` this network only, a [LAN install](#install-on-a-lan); devices trust Caddy's own certificate. Stored as `SETUP` in `self-host/.env` (`public`, `tunnel` or `lan`) | the current answer on a re-run; otherwise what the domain's DNS and this server suggest: `2` for a CNAME to `<tunnel id>.cfargotunnel.com` set to DNS only, or for a tunnel connector on this server (`cloudflared` run with its `tunnel` command, in a container or as a service; a DNS-over-HTTPS proxy is none) while the domain has no record or only Cloudflare's addresses; `3` for private addresses only; `1` otherwise. A proxied record answers with Cloudflare's addresses whatever it points at: without a connector here it reads as `1`, a proxy in front of this server |
 | Admin email | Your login. Also the contact Let's Encrypt and push services see | the current one on a re-run |
 | Admin username | Your handle: 3 to 24 characters of `a-z`, `0-9` and `_`, not a [reserved name](/use/getting-started#set-up-your-profile). Not asked when an admin exists | the email's local part, reduced to those characters; `owner` when that leaves fewer than 3 or a reserved name |
 | Admin password | 8 characters or more, asked twice. Not asked when an admin exists | Enter generates one, shown once after the summary |
@@ -121,12 +121,17 @@ In order:
 On a re-run, every default is the current configuration. An instance
 installed before the setup question existed has no `SETUP`. `harmony update`
 asks nothing: it writes `SETUP=public` with Let's Encrypt, and leaves `SETUP`
-out with Caddy's own certificates, which read as `2` when `cloudflared` runs
-on this server or the domain is a tunnel record set to DNS only, else `3`.
-A `CADDY_TLS` set by hand that contradicts `SETUP` stays, and the next
-`harmony update` follows it: `internal` beside `SETUP=public` keeps Caddy's
-own certificates and removes `SETUP`; an email beside `SETUP=tunnel` or
-`SETUP=lan` keeps Let's Encrypt and writes `SETUP=public`.
+out with Caddy's own certificates, which read as `2` when a tunnel connector
+runs on this server or the domain is a tunnel record set to DNS only, else `3`.
+`harmony update` leaves `CADDY_TLS` as written, an absent one included
+(Docker Compose then passes `internal`); only a blank `CADDY_TLS=` beside
+`SETUP=public` gets the admin email. A `CADDY_TLS` set by hand that
+contradicts `SETUP` stays, and the next `harmony update` follows it:
+`internal` beside `SETUP=public` keeps Caddy's own certificates and removes
+`SETUP`; an email beside `SETUP=tunnel` or `SETUP=lan` keeps Let's Encrypt
+and writes `SETUP=public`. A certificate and key pair of your own
+(`CADDY_TLS=CERT KEY`) stays whatever the answer; `HARMONY_TLS=acme harmony config`
+(or `internal`) replaces it.
 
 A reverse proxy of your own in front of Caddy is not an answer here: see
 [Put Caddy behind another reverse proxy](/self-host/docker-compose#behind-another-reverse-proxy).
@@ -324,8 +329,8 @@ Answers:
 | `HARMONY_SMTP_PORT` | SMTP port | `587` |
 | `HARMONY_SMTP_USER`, `HARMONY_SMTP_PASS` | SMTP login | empty |
 | `HARMONY_SMTP_SENDER` | From address | `noreply@` the domain |
-| `HARMONY_SETUP` | `public`, `tunnel` or `lan`: the answer to [How will people reach this server?](#the-questions) | the current answer; otherwise what the domain's DNS and this server suggest, as the question's default: a Cloudflare-proxied A record without `cloudflared` here is `public` |
-| `HARMONY_TLS` | `acme` or `internal`, the answer before `HARMONY_SETUP`: `acme` answers `public`; `internal` keeps a current `tunnel` or `lan`, and is otherwise `tunnel` when `cloudflared` runs on this server or the domain is a tunnel record set to DNS only, else `lan`. `HARMONY_SETUP` wins over it | unset |
+| `HARMONY_SETUP` | `public`, `tunnel` or `lan`: the answer to [How will people reach this server?](#the-questions) | the current answer; otherwise what the domain's DNS and this server suggest, as the question's default: a Cloudflare-proxied A record without a tunnel connector here is `public` |
+| `HARMONY_TLS` | `acme` or `internal`, the answer before `HARMONY_SETUP`: `acme` answers `public`; `internal` keeps a current `tunnel` or `lan`, and is otherwise `tunnel` when a tunnel connector runs on this server or the domain is a tunnel record set to DNS only, else `lan`. `HARMONY_SETUP` wins over it | unset |
 | `HARMONY_DB_DOMAIN` | Name of the API: sign-in, data, uploads, the live connection | `db.` the domain |
 | `HARMONY_LIVEKIT_DOMAIN` | Name of voice and video signalling | `live.` the domain |
 
@@ -419,7 +424,7 @@ server?*, or set `HARMONY_SETUP=tunnel` (`SETUP=tunnel` and
   The port is `HARMONY_HTTPS_PORT`. When a cloudflared container runs on a
   Docker network of its own, the service is `https://host.docker.internal:443`,
   and when that container lacks `--add-host=host.docker.internal:host-gateway`
-  the installer says so, with the command that recreates it.
+  the installer says so, with how to give it that name while the tunnel runs.
 
 The rules behind those lines:
 
@@ -458,9 +463,15 @@ The rules behind those lines:
   with `--add-host=host.docker.internal:host-gateway` (docker compose:
   `extra_hosts: ["host.docker.internal:host-gateway"]`); the `docker run`
   command Cloudflare's dashboard gives has none, and without it every name
-  answers 502. Recreate such a container with the flag (`docker rm -f` it,
-  then `docker run -d --restart unless-stopped --add-host=host.docker.internal:host-gateway cloudflare/cloudflared tunnel run --token <tunnel token>`);
-  `harmony doctor` names a running one that lacks it.
+  routed there answers 502. Docker sets extra hosts when it creates a
+  container. In docker compose, add the `extra_hosts` line to its service and
+  run `docker compose up -d`. Started by `docker run`, start a second
+  connector of the same tunnel with the flag
+  (`docker run -d --restart unless-stopped --add-host=host.docker.internal:host-gateway cloudflare/cloudflared tunnel run --token <tunnel token>`;
+  a tunnel run from a credentials file takes the first container's image,
+  arguments and mounts instead), and once Cloudflare Zero Trust lists it,
+  `docker rm -f` the first. When Cloudflare answers 502, `harmony doctor`
+  names a running connector that lacks the flag.
 - Every request then arrives from cloudflared, on a private address the
   Caddyfile trusts as a proxy, carrying the visitor's address in
   `X-Forwarded-For`. Caddy forwards that address as `X-Real-IP`: the rate

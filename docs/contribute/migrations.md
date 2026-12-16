@@ -41,7 +41,7 @@ The ledger records versions only, not file contents. Editing a migration that an
 
 - To change something that has shipped, write a new migration with a new version. Edit an existing file only while it is unmerged.
 - The baseline is recorded on every existing instance, so an edit to `20260101000000_baseline.sql` reaches fresh installs only.
-- Live instances can differ from a fresh install, from changes made before the baseline existed. A migration that converges an object should state the whole target definition (`CREATE OR REPLACE FUNCTION`, `DROP POLICY IF EXISTS` then `CREATE POLICY`, explicit `GRANT` and `REVOKE`) rather than assume the previous one. The `*_convergence.sql` migrations follow this pattern.
+- Live instances can differ from a fresh install, from changes made before the baseline existed. A migration that converges an object should state the whole target definition (`CREATE OR REPLACE FUNCTION`, `CREATE OR REPLACE TRIGGER`, the whole policy, explicit `GRANT` and `REVOKE`) rather than assume the previous one. The `*_convergence.sql` migrations follow this pattern.
 
 ## Write a migration
 
@@ -61,6 +61,12 @@ The ledger records versions only, not file contents. Editing a migration that an
 
    NOTIFY pgrst, 'reload schema';
    ```
+
+   A migration runs while the instance serves requests. In the Supabase Postgres image, supautils makes `CREATE POLICY`, `ALTER POLICY`, `DROP POLICY` and `DROP TRIGGER` take `ACCESS EXCLUSIVE` on every table `supautils.policy_grants` and `supautils.drop_trigger_grants` list (`auth.users`, `auth.sessions`, `realtime.messages`, `storage.objects` and others), whatever the statement's own table, until `COMMIT`: sign-ins, storage reads and every broadcast wait. A request locks `messages` or `threads` before it broadcasts, so a transaction holding those tables that then waits on `realtime.messages` can deadlock with it. Therefore:
+
+   - Replace a trigger with `CREATE OR REPLACE TRIGGER`, never `DROP TRIGGER` then `CREATE TRIGGER`.
+   - Put policy statements in a transaction of their own at the end of the file, each run only when `pg_policy` lacks the policy or holds an older definition, so a second run takes none of these locks (`20261203100001_forum_channels.sql` ends with one). A policy on `messages` or `threads` locks those tables first in that transaction, `messages` before `threads`, and waits at most 100 ms for each lock, trying again after a refusal, so a request that broadcasts before it writes a thread cannot deadlock with it.
+   - Take the locks a file needs on hot tables up front, in the order a message insert takes them: `messages`, `threads`, `channels`, then the permission tables.
 
 3. **Grant access explicitly** (next section).
 4. **Add a pgTAP test** in `db_schema/tests/` and run `./scripts/run-db-tests.sh`. See [Testing](/contribute/testing#database-tests-pgtap).
@@ -102,16 +108,30 @@ REVOKE ALL ON FUNCTION public.record_ai_emoji_generation() FROM PUBLIC, anon, au
 GRANT EXECUTE ON FUNCTION public.record_ai_emoji_generation() TO service_role;
 ```
 
-A table only the backend uses, from the same migration:
+A table only the backend uses, from `20261214100003_feed_snapshot.sql`; the policy follows the table's transaction, created when absent:
 
 ```sql
-ALTER TABLE public.ai_emoji_generations ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON public.ai_emoji_generations FROM PUBLIC, anon, authenticated;
-GRANT ALL ON public.ai_emoji_generations TO service_role;
+ALTER TABLE public.bot_gateway_feeds ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.bot_gateway_feeds FROM PUBLIC, anon, authenticated;
+GRANT ALL ON public.bot_gateway_feeds TO service_role;
 
-DROP POLICY IF EXISTS ai_emoji_generations_service_role ON public.ai_emoji_generations;
-CREATE POLICY ai_emoji_generations_service_role ON public.ai_emoji_generations
-    AS PERMISSIVE FOR ALL TO service_role USING (true) WITH CHECK (true);
+COMMIT;
+
+BEGIN;
+
+SET LOCAL lock_timeout = '3s';
+
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_policy WHERE polrelid = 'public.bot_gateway_feeds'::regclass
+                                              AND polname = 'bot_gateway_feeds_service_role') THEN
+        CREATE POLICY bot_gateway_feeds_service_role ON public.bot_gateway_feeds
+            AS PERMISSIVE FOR ALL TO service_role USING (true) WITH CHECK (true);
+    END IF;
+END;
+$$;
+
+COMMIT;
 ```
 
 Give `authenticated` only the table privileges its policies are written for. A `SECURITY DEFINER` function bypasses row level security, so it sets `search_path` and checks the caller itself, typically through `public.get_current_profile_id()`.
@@ -141,12 +161,24 @@ The Database workflow ([`.github/workflows/schema-drift.yml`](https://github.com
 | `schema-usage` | `./scripts/check-schema-usage.sh` | A table or column reached through `.from('table')` in that code does not exist |
 | `plpgsql` | `./scripts/check-plpgsql.sh` | `plpgsql_check` finds a function body that would fail when called, such as a reference to a missing column |
 | `fresh-install` | `./scripts/check-fresh-install.sh` | `self-host/bootstrap.sh` cannot install an empty database to the latest migration, or a second run applies anything |
+| `upgrade` | `./scripts/check-upgrade.sh` | An update from a release fails, its rows differ from what the release's `assert.sql` states, the catalog differs from a fresh install, or a migration newer than the release fails or waits on `realtime.messages`, `auth.users` or `storage.objects` when it runs a second time |
 | `pgtap` | `./scripts/run-db-tests.sh` | A pgTAP file fails |
 | `published-no-caller` | `./scripts/check-published-no-caller.sh` (after `generate-reachability.sh`) | The set of published functions with no caller changed |
 | `upsert-conflicts` | `./scripts/check-upsert-conflicts.py` | An upsert's `onConflict` target has no matching unique index, which Postgres reports only at runtime |
 | `db-verdict` | | Any job above did not succeed |
 
 PL/pgSQL resolves column and table references when a statement first runs, not when the function is created, so a broken body installs cleanly. `check-plpgsql.sh` is the check that catches it before a user does.
+
+`check-upgrade.sh` builds each release it starts from with that release's own `bootstrap.sh` and updates it as `harmony update` does. It makes one pass from the newest release tag, and one from every release with a directory `scripts/test-db/upgrade-<tag>/`, which holds rows that release accepts and the tree's migrations convert once:
+
+| File | Runs |
+| --- | --- |
+| `seed.sql` | Before the update, as `supabase_admin` |
+| `at-<version>.sql` | Once the update has applied the files up to and including that version; an error or a `WARNING` fails it |
+| `assert.sql` | After the update (`phase` `update`) and after the second run of the newer migrations (`phase` `replay`); raises with every difference |
+| `before-replay.sql` | Between the two |
+
+Add a directory for a release whose migrations rewrite rows the previous release stored. `PREV_RELEASE=vX.Y.Z ./scripts/check-upgrade.sh` runs one pass from that tag; its commit must be present (`git fetch --no-tags --depth=1 origin refs/tags/vX.Y.Z:refs/tags/vX.Y.Z`).
 
 `check-rpc-coverage.sh --dump FILE` and `check-schema-usage.sh --dump FILE` ask the same questions of a `pg_dump` of a live instance. CI has no such dump; operators run them before and after converging an instance.
 

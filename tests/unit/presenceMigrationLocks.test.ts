@@ -2,7 +2,9 @@
 /**
  * 20261205200001_presence_platforms.sql takes ACCESS EXCLUSIVE on profiles and on
  * presence_devices. presence_heartbeat locks profiles first and presence_sweep presence_devices
- * first, so the two table changes run in transactions of their own, each with a lock timeout.
+ * first, so the two table changes run in transactions of their own, each with a lock timeout. The
+ * policy of presence_device_statuses runs between them in a third, holding neither table: a policy
+ * statement locks supautils' auth, realtime and storage tables (20261203100001).
  */
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
@@ -18,8 +20,15 @@ const locks = (statements: string, table: string) =>
 
 describe('presence_platforms migration locks', () => {
   it('changes profiles and presence_devices in separate transactions, profiles first', () => {
-    expect(transactions).toHaveLength(2)
-    expect(transactions.map((t) => [locks(t, 'profiles'), locks(t, 'presence_devices')])).toEqual([[true, false], [false, true]])
+    expect(transactions).toHaveLength(3)
+    expect(transactions.map((t) => [locks(t, 'profiles'), locks(t, 'presence_devices')]))
+      .toEqual([[true, false], [false, false], [false, true]])
+  })
+
+  it('creates the policy in the transaction between them, and drops none', () => {
+    const raw = [...sql.matchAll(/^BEGIN;\n([\s\S]*?)^COMMIT;$/gm)].map((m) => m[1])
+    expect(raw.map((t) => /CREATE POLICY/.test(t))).toEqual([false, true, false])
+    expect(sql).not.toMatch(/DROP (POLICY|TRIGGER)/)
   })
 
   it('sets a 3 s lock timeout before the first statement of each', () => {
@@ -28,7 +37,7 @@ describe('presence_platforms migration locks', () => {
     }
   })
 
-  it('leaves nothing outside the two transactions', () => {
+  it('leaves nothing outside the three transactions', () => {
     expect(sql.replace(/^BEGIN;\n[\s\S]*?^COMMIT;$/gm, '').trim()).toBe('')
   })
 })

@@ -117,9 +117,6 @@ COMMENT ON TABLE public.thread_idle_sweep IS
     'When auto_archive_threads last swept the instance. One row.';
 
 ALTER TABLE public.thread_idle_sweep ENABLE ROW LEVEL SECURITY;
-DROP POLICY IF EXISTS thread_idle_sweep_service_role ON public.thread_idle_sweep;
-CREATE POLICY thread_idle_sweep_service_role ON public.thread_idle_sweep
-    AS PERMISSIVE FOR ALL TO service_role USING (true) WITH CHECK (true);
 REVOKE ALL ON TABLE public.thread_idle_sweep FROM PUBLIC, anon, authenticated;
 GRANT ALL ON TABLE public.thread_idle_sweep TO service_role;
 
@@ -312,6 +309,24 @@ CREATE OR REPLACE TRIGGER trigger_settled_forum_post_unread
     WHEN (OLD.federation_status = 'stub' AND NEW.federation_status IS DISTINCT FROM 'stub'
           AND NEW.message_count > 0)
     EXECUTE FUNCTION public.handle_new_forum_post_unread();
+
+COMMIT;
+
+-- The policy, in a transaction of its own, created when absent: a policy statement locks
+-- supautils' auth, realtime and storage tables to COMMIT (20261203100001).
+BEGIN;
+
+SET LOCAL lock_timeout = '3s';
+
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_policy WHERE polrelid = 'public.thread_idle_sweep'::regclass
+                                              AND polname = 'thread_idle_sweep_service_role') THEN
+        CREATE POLICY thread_idle_sweep_service_role ON public.thread_idle_sweep
+            AS PERMISSIVE FOR ALL TO service_role USING (true) WITH CHECK (true);
+    END IF;
+END;
+$$;
 
 COMMIT;
 

@@ -1347,6 +1347,40 @@ describe('a post another member\'s reply opens on the host, before its own first
     expect(threadFetch).toHaveBeenCalledWith(fresh, expect.anything())
   })
 
+  it('a post its instance answers 410 for opens nothing from a member without Send Messages', async () => {
+    grant('dan', F, ['VIEW_CHANNEL', 'SEND_MESSAGES_IN_THREADS'])
+    threadFetch.mockImplementation(async () => new Response('', { status: 410 }))
+    await processServerInboxActivity(S, reply())
+    expect(thread(POST)).toBeUndefined()
+    expect(tables.messages.filter((m) => m.channel_id === F)).toEqual([])
+  })
+
+  it('a reply arriving first from a member holding Send Messages in Threads alone waits with the post when the read fails', async () => {
+    grant('dan', F, ['VIEW_CHANNEL', 'SEND_MESSAGES_IN_THREADS'])
+    requireTag()
+    const failures: Array<() => Promise<Response>> = [
+      async () => new Response('', { status: 503 }),
+      async () => new Response('', { status: 500 }),
+      async () => new Response('', { status: 429 }),
+      async () => { throw new Error('safeFetch: timeout after 5000ms') },
+      async () => new Response('{"type":"Note"}', { status: 200 }),
+    ]
+    for (const [k, failure] of failures.entries()) {
+      const id = `00000000-0000-4000-8000-00000000f0${k}0`
+      threadFetch.mockImplementation(failure)
+      await processServerInboxActivity(S, note(DAN, S, F, `Reply ${k}`, { 'harmony:threadId': `https://peer.test/threads/${id}` }))
+      expect(thread(id)).toMatchObject({ federation_status: 'stub', name: `Reply ${k}`, message_count: 1 })
+      expect(thread(id)!.created_by ?? null).toBeNull()
+      expect(messagesOf(id).map((m) => [m.user_id, m.is_deleted === true])).toEqual([['dan', false]])
+    }
+
+    const waiting = '00000000-0000-4000-8000-00000000f000'
+    const created = chatThread('Create', EVE, postObject(S, F, `https://peer.test/threads/${waiting}`, EVE, { 'harmony:appliedTags': [TAG] }))
+    expect((await handleThreadActivity(received(created), { serverId: S })).success).toBe(true)
+    expect(thread(waiting)).toMatchObject({ federation_status: 'synced', created_by: 'eve', message_count: 1 })
+    expect(messagesOf(waiting).filter((m) => m.is_deleted !== true).map((m) => m.user_id)).toEqual(['dan'])
+  })
+
   it('a member holding neither Send Messages nor Send Messages in Threads opens nothing', async () => {
     grant('dan', F, ['VIEW_CHANNEL'])
     await processServerInboxActivity(S, reply())

@@ -57,8 +57,8 @@ Every request addressed by a channel, message or thread needs a channel the bot 
 |---|---|---|
 | Receive message and reaction events; read messages, threads, bridged lookups | `read_messages` | `VIEW_CHANNEL` (seeing the channel) |
 | Create, edit, silently patch or merge metadata on a message; create a forum post; trigger typing | `send_messages` | `SEND_MESSAGES` |
-| Reply in a thread (the first message of a forum post the bot opened needs `SEND_MESSAGES` instead) | `send_messages` | `SEND_MESSAGES_IN_THREADS` |
-| Create a thread outside a forum | `send_messages` | `CREATE_PUBLIC_THREADS` |
+| Reply in a thread (`SEND_MESSAGES` takes its place for a bridge bot, a reply to an interaction and the first message of a forum post the bot opened) | `send_messages` | `SEND_MESSAGES_IN_THREADS` |
+| Create a thread outside a forum (`SEND_MESSAGES` takes its place for a bridge bot) | `send_messages` | `CREATE_PUBLIC_THREADS` |
 | Write in a locked thread; lock, close, pin or tag a bridged thread | `send_messages`, or none for a bridged thread | `MANAGE_THREADS` |
 | Write a forum's tags or settings | `manage_channels` | `MANAGE_CHANNELS` |
 | Delete another author's message | `manage_messages` | `MANAGE_MESSAGES` |

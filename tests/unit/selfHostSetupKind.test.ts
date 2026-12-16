@@ -24,6 +24,15 @@ const installFn = fnIn(source('install.sh'), 'install.sh')
 
 const PUBLIC4 = '203.0.113.9'
 const CLOUDFLARE = '104.16.0.1'
+/** cloudflare/cloudflared's entrypoint, cloudflared --no-autoupdate, run with a tunnel token */
+const CONNECTOR = 'cloudflare/cloudflared:2026.11.1 cloudflared --no-autoupdate tunnel run --token eyJhIjoiMSJ9'
+/** Pi-hole's DNS-over-HTTPS upstream: cloudflared, no tunnel */
+const DOH = '/doh bridge|crazymax/cloudflared:2025.11.1 cloudflared proxy-dns --address 0.0.0.0 --port 5053 --upstream https://1.1.1.1/dns-query'
+const ADD_HOST = (name: string) =>
+  'give it the extra host host.docker.internal:host-gateway: in docker compose, extra_hosts: ["host.docker.internal:host-gateway"] on its service, then docker compose up -d; ' +
+  'started by docker run, start a second connector of the same tunnel with --add-host=host.docker.internal:host-gateway ' +
+  `(a token tunnel: cloudflare/cloudflared tunnel run --token <tunnel token>; a credentials-file tunnel: the image, arguments and mounts of ${name}, docker inspect ${name} shows them), ` +
+  `and once Cloudflare Zero Trust lists it, docker rm -f ${name}`
 
 type Stage = {
   /** name -> IPv4 */
@@ -36,9 +45,12 @@ type Stage = {
   tunnelDnsOnly?: string[]
   /** names Cloudflare proxies without an edge certificate */
   edgeMissing?: string[]
-  /** network mode of a running cloudflared container, then its extra hosts; none without */
+  /** network mode of a running cloudflared tunnel connector container, then its extra hosts; none without */
   cloudflared?: string
-  /** a process named cloudflared runs on the host */
+  /** other running containers, listed before the connector as cloudflared_container's docker
+   * inspect prints them: /NAME NETWORK [EXTRA HOST...]|IMAGE PATH ARGS */
+  containers?: string[]
+  /** a cloudflared tunnel connector runs on the host as a process */
   cloudflaredProcess?: boolean
   /** self-host/.env */
   env?: string
@@ -54,6 +66,8 @@ const run = (s: Stage, body: string) => {
   writeFileSync(join(dir, 'dns4'), `${table(s.dns4)}\n`)
   writeFileSync(join(dir, 'dns6'), `${table(s.dns6)}\n`)
   writeFileSync(join(dir, '.env'), s.env ?? '')
+  const containers = [...(s.containers ?? []), ...(s.cloudflared ? [`/tunnel ${s.cloudflared}|${CONNECTOR}`] : [])]
+  writeFileSync(join(dir, 'containers'), containers.map((c) => `${c}\n`).join(''))
   if (s.answers) writeFileSync(join(dir, 'answers'), s.answers.map((a) => `${a}\n`).join(''))
   const r = spawnSync('bash', ['-c', `set -euo pipefail
 source "${LIB}"
@@ -70,8 +84,8 @@ edge_cert_missing() {
 public_ip4() { echo public_ip4 >> "$T_DIR/calls"; printf '%s' "$T_PUBLIC4"; }
 docker() {
 	case "$1" in
-		ps) [[ -z "$T_CLOUDFLARED" ]] || printf 'tunnel cloudflare/cloudflared:2026.11.1\\n' ;;
-		inspect) printf '%s\\n' "$T_CLOUDFLARED" ;;
+		ps) [[ ! -s "$T_DIR/containers" ]] || printf 'c1\\nc2\\n' ;;
+		inspect) cat "$T_DIR/containers" ;;
 	esac
 }
 cloudflared_process() { [[ -n "$T_CLOUDFLARED_PROCESS" ]]; }
@@ -97,7 +111,6 @@ ${body}`], {
       T_EDGE_MISSING: (s.edgeMissing ?? []).join(' '),
       T_ZONE: s.zone ?? '',
       T_PUBLIC4: PUBLIC4,
-      T_CLOUDFLARED: s.cloudflared ?? '',
       T_CLOUDFLARED_PROCESS: s.cloudflaredProcess ? '1' : '',
       ...s.vars,
     },
@@ -129,6 +142,83 @@ done`)
       '1.1.1.1 -', `${PUBLIC4} -`, '192.168.1.5 -', '08.8.8.8 -',
       '2606:4700:3030::6815:1 cf', '2a06:98c7::1 cf', '2a06:98c8::1 -', '2400:cb00::1 cf', 'fe80::1 -', '::1 -', 'nonsense -',
     ])
+  })
+})
+
+describe('env_get', () => {
+  // Each shape as `docker compose config` (Compose 5.6.1) resolves it.
+  const shapes: [string, string][] = [
+    ['CADDY_TLS=internal # behind the tunnel\n', 'internal'],
+    ['CADDY_TLS=internal \n', 'internal'],
+    ['CADDY_TLS=internal\r\n', 'internal'],
+    ['CADDY_TLS=internal\t\r\n', 'internal'],
+    ['CADDY_TLS= internal\n', 'internal'],
+    ['CADDY_TLS="internal"\r\n', 'internal'],
+    ["CADDY_TLS='internal'  # c\n", 'internal'],
+    ['CADDY_TLS="internal # x"\n', 'internal # x'],
+    ["CADDY_TLS='a # b ' # c\n", 'a # b '],
+    ['CADDY_TLS=internal\t# c\n', 'internal\t# c'],
+    ['CADDY_TLS=admin@example.com#x\n', 'admin@example.com#x'],
+    ['CADDY_TLS=/certs/fullchain.pem /certs/privkey.pem  # own\n', '/certs/fullchain.pem /certs/privkey.pem'],
+    ['CADDY_TLS=\n', ''],
+    ['CADDY_TLS=""\n', ''],
+    ['OTHER=1\n', ''],
+    ['CADDY_TLS=one\nCADDY_TLS=two\n', 'two'],
+    ['CADDY_TLS=one\nCADDY_TLS=two # c\n', 'two'],
+    ['CADDY_TLS=one\nCADDY_TLS=\n', ''],
+    ['CADDY_TLS=one\n#CADDY_TLS=two\n', 'one'],
+    ['CADDY_TLS=one\nCADDY_TLS="two"\r\nCADDY_TLS_X=three\n', 'two'],
+    ['CADDY_TLS=one\nCADDY_TLS=two\nCADDY_TLS=three\n', 'three'],
+  ]
+  const read = (file: string, text: string) => {
+    const dir = mkdtempSync(join(tmpdir(), 'harmony-envget-'))
+    writeFileSync(join(dir, 'e'), text)
+    const fn = fnIn(source(file), file)(file === 'bootstrap.sh' ? 'val' : 'env_get')
+    const r = spawnSync('bash', ['-c', `set -euo pipefail\n${fn}${file === 'bootstrap.sh' ? 'val' : 'env_get'} "$1" CADDY_TLS`, 'x', join(dir, 'e')], { encoding: 'utf8' })
+    rmSync(dir, { recursive: true, force: true })
+    expect(r.stderr).toBe('')
+    return r.stdout.replace(/\n$/, '')
+  }
+
+  it('reads a value as Docker Compose does: comment, trailing blanks and CR dropped, quotes kept whole', () => {
+    for (const [line, value] of shapes) expect(read('lib.sh', `DOMAIN=chat.example.com\n${line}SETUP=tunnel\n`), JSON.stringify(line)).toBe(value)
+  })
+
+  it('writes the last KEY= line, the one Compose reads, and leaves earlier ones', () => {
+    for (const file of ['lib.sh', 'configure.sh']) {
+      const dir = mkdtempSync(join(tmpdir(), 'harmony-envset-'))
+      const env = join(dir, 'e')
+      const fns = ['env_get', 'env_set', ...(file === 'configure.sh' ? ['env_has', 'env_touch'] : [])]
+        .map((n) => (n === 'env_has' || n === 'env_touch' ? new RegExp(`^${n}\\(\\) .*\\n`, 'm').exec(source(file))?.[0] ?? '' : fnIn(source(file), file)(n)))
+        .join('')
+      const set = (value: string) =>
+        spawnSync('bash', ['-c', `set -euo pipefail\n${fns}env_set "$1" CADDY_TLS "$2"; env_get "$1" CADDY_TLS`, 'x', env, value], { encoding: 'utf8' })
+      writeFileSync(env, 'A=1\nCADDY_TLS=one # first\nB=2\nCADDY_TLS=two\r\nC=3\n')
+      let r = set('internal')
+      expect(r.stderr, file).toBe('')
+      expect(r.stdout).toBe('internal\n')
+      expect(readFileSync(env, 'utf8'), file).toBe('A=1\nCADDY_TLS=one # first\nB=2\nCADDY_TLS=internal\nC=3\n')
+      set('internal')
+      expect(readFileSync(env, 'utf8'), file).toBe('A=1\nCADDY_TLS=one # first\nB=2\nCADDY_TLS=internal\nC=3\n')
+      writeFileSync(env, 'CADDY_TLS=internal\nCADDY_TLS=two # appended\n')
+      expect(set('internal').stdout).toBe('internal\n')
+      expect(readFileSync(env, 'utf8'), file).toBe('CADDY_TLS=internal\nCADDY_TLS=internal\n')
+      writeFileSync(env, 'A=1')
+      set('internal')
+      expect(readFileSync(env, 'utf8'), file).toBe('A=1\nCADDY_TLS=internal\n')
+      rmSync(dir, { recursive: true, force: true })
+    }
+    const program = (file: string) => /awk '\n\t+BEGIN \{ k = ENVIRON[\s\S]*?' "\$file" "\$file"/.exec(fnIn(source(file), file)('env_set'))?.[0]
+    expect(program('lib.sh')).toBeTruthy()
+    expect(program('configure.sh')).toBe(program('lib.sh'))
+  })
+
+  it('is one program in lib.sh, configure.sh and bootstrap.sh', () => {
+    const program = (file: string, name: string) => /awk -v k="\$2" '[\s\S]*?' "\$1"/.exec(fnIn(source(file), file)(name))?.[0]
+    expect(program('lib.sh', 'env_get')).toBeTruthy()
+    expect(program('configure.sh', 'env_get')).toBe(program('lib.sh', 'env_get'))
+    expect(program('bootstrap.sh', 'val')).toBe(program('lib.sh', 'env_get'))
+    for (const [line, value] of shapes.slice(0, 4)) expect(read('bootstrap.sh', line), JSON.stringify(line)).toBe(value)
   })
 })
 
@@ -180,6 +270,26 @@ describe('lib.sh setup kind', () => {
     expect(installed('SETUP=public\nCADDY_TLS=internal\n')).toBe('lan')
     expect(installed('SETUP=public\nCADDY_TLS=internal\n', { dns4: { 'chat.example.com': CLOUDFLARE }, cloudflaredProcess: true })).toBe('tunnel')
     expect(installed('SETUP=public\nCADDY_TLS=admin@example.com\n')).toBe('public')
+  })
+
+  it('reads CADDY_TLS as Docker Compose does: a comment, a trailing blank or CR keeps internal', () => {
+    const installed = (env: string, s: Stage = {}) => kind({ ...s, env }, 'setup_installed chat.example.com doh')
+    for (const tls of ['internal # behind the tunnel', 'internal ', 'internal\r', '"internal" # quoted']) {
+      expect(installed(`DOMAIN=chat.example.com\nSETUP=tunnel\nCADDY_TLS=${tls}\n`), tls).toBe('tunnel')
+      expect(installed(`DOMAIN=chat.example.com\nSETUP=public\nCADDY_TLS=${tls}\n`), tls).toBe('lan')
+    }
+  })
+
+  it('reads an absent CADDY_TLS as internal, Compose\'s default, and a certificate and key pair as no contradiction', () => {
+    const installed = (env: string, s: Stage = {}) => kind({ ...s, env }, 'setup_installed chat.example.com doh')
+    expect(installed('DOMAIN=chat.example.com\n')).toBe('lan')
+    expect(installed('DOMAIN=chat.example.com\nCADDY_TLS=\n', { dns4: { 'chat.example.com': CLOUDFLARE }, cloudflared: 'bridge' })).toBe('tunnel')
+    expect(installed('DOMAIN=chat.example.com\nSETUP=public\n')).toBe('lan')
+    expect(installed('DOMAIN=chat.example.com\nSETUP=tunnel\n')).toBe('tunnel')
+    const pair = 'CADDY_TLS=/certs/fullchain.pem /certs/privkey.pem\n'
+    expect(installed(`DOMAIN=chat.example.com\n${pair}`)).toBe('public')
+    expect(installed(`DOMAIN=chat.example.com\nSETUP=lan\n${pair}`)).toBe('lan')
+    expect(installed(`DOMAIN=chat.example.com\nSETUP=tunnel\n${pair}`)).toBe('tunnel')
   })
 
   it('reads SETUP=tunnel or lan beside Let\'s Encrypt edited by hand as public', () => {
@@ -254,6 +364,76 @@ describe('lib.sh setup kind', () => {
     expect(unresolved({ cloudflared: 'bridge example.org:10.0.0.1 host.docker.internal:172.17.0.1' })).toBe('status 1')
     expect(unresolved({ cloudflared: 'host' })).toBe('status 1')
     expect(unresolved({})).toBe('status 1')
+  })
+
+  describe('a tunnel connector', () => {
+    const cf = { 'chat.example.com': CLOUDFLARE }
+    const infer = (s: Stage) => kind(s, 'setup_infer chat.example.com doh')
+    const unresolved = (s: Stage) => kind(s, 'cloudflared_unresolved || printf "status %s" "$?"')
+
+    it('is cloudflared run with its tunnel command, a token or a credentials file', () => {
+      for (const c of [
+        '/cf bridge|cloudflare/cloudflared:2026.11.1 cloudflared --no-autoupdate tunnel --config /etc/cloudflared/config.yml run',
+        '/harmony-cloudflared-1 harmony_default|cloudflare/cloudflared:latest cloudflared --no-autoupdate tunnel run',
+        '/argo bridge|registry.example.org/argo:1 /usr/local/bin/cloudflared tunnel run home',
+        '/cfsh bridge|alpine:3.20 sh -c cloudflared tunnel run',
+      ]) {
+        expect(infer({ dns4: cf, containers: [c] }), c).toBe('tunnel')
+        expect(unresolved({ containers: [c] }), c).toBe(c.slice(1, c.indexOf(' ')))
+      }
+    })
+
+    it('is not a DNS-over-HTTPS proxy, cloudflared access, or another tunnel', () => {
+      const others = [
+        DOH,
+        '/acc bridge|cloudflare/cloudflared:2026.11.1 cloudflared --no-autoupdate access tcp --hostname tunnel.example.com --url localhost:2222',
+        '/ssh bridge|example.org/ssh-tunnel:1 ssh -N -R 443:localhost:443 tunnel@example.net',
+      ]
+      expect(infer({ dns4: cf, containers: others })).toBe('public')
+      expect(infer({ containers: others })).toBe('public')
+      expect(kind({ containers: others }, 'cloudflared_host')).toBe('localhost')
+      expect(unresolved({ containers: others })).toBe('status 1')
+    })
+
+    it('is found among other cloudflared containers', () => {
+      expect(unresolved({ containers: [DOH], cloudflared: 'bridge' })).toBe('tunnel')
+      expect(unresolved({ containers: [DOH], cloudflared: 'bridge host.docker.internal:host-gateway' })).toBe('status 1')
+      expect(kind({ containers: [DOH], cloudflared: 'host' }, 'cloudflared_host')).toBe('localhost')
+    })
+
+    it('runs as a process with the tunnel command (/proc/PID/comm and cmdline)', () => {
+      const root = mkdtempSync(join(tmpdir(), 'harmony-proc-'))
+      const proc = (pid: number, comm: string, argv: string[]) => {
+        mkdirSync(join(root, String(pid)))
+        writeFileSync(join(root, String(pid), 'comm'), `${comm}\n`)
+        writeFileSync(join(root, String(pid), 'cmdline'), argv.map((a) => `${a}\0`).join(''))
+      }
+      const runs = () =>
+        spawnSync('bash', ['-c', `set -euo pipefail; source "${LIB}"; if cloudflared_process "$1"; then echo yes; else echo no; fi`, 'x', root], { encoding: 'utf8' })
+      try {
+        proc(1, 'systemd', ['/sbin/init', 'splash'])
+        proc(812, 'cloudflared', ['/usr/local/bin/cloudflared', 'proxy-dns', '--port', '5053', '--upstream', 'https://1.1.1.1/dns-query'])
+        proc(900, 'bash', ['bash', '-c', 'cloudflared tunnel run'])
+        let r = runs()
+        expect(r.stderr).toBe('')
+        expect(r.stdout).toBe('no\n')
+        proc(1204, 'cloudflared', ['/usr/bin/cloudflared', '--no-autoupdate', '--config', '/etc/cloudflared/config.yml', 'tunnel', 'run'])
+        r = runs()
+        expect(r.stdout).toBe('yes\n')
+        rmSync(join(root, '1204'), { recursive: true })
+        proc(1300, 'cloudflared', ['/usr/bin/cloudflared', '--no-autoupdate', 'tunnel', 'run', '--token', 'eyJhIjoiMSJ9'])
+        expect(runs().stdout).toBe('yes\n')
+      } finally {
+        rmSync(root, { recursive: true, force: true })
+      }
+    })
+
+    it('alone makes a scripted install before DNS exists a tunnel install', () => {
+      const ask = (s: Stage) => run(s, `${names}\nask_setup\nprintf '%s %s\\n' "$SETUP" "$TLS"`).stdout.trim()
+      expect(ask({ containers: [DOH], vars: vars() })).toBe('public acme')
+      expect(ask({ dns4: cf, containers: [DOH], vars: vars() })).toBe('public acme')
+      expect(ask({ containers: [DOH], cloudflared: 'bridge', vars: vars() })).toBe('tunnel internal')
+    })
   })
 })
 
@@ -387,11 +567,8 @@ printf '=> %s %s %s %s\\n' "$SETUP" "$TLS" "$DB_DOMAIN" "$LIVEKIT_DOMAIN"`)
     it('names the --add-host a cloudflared container needs to resolve host.docker.internal', () => {
       const r = tunnel({ cloudflared: 'bridge' })
       expect(r.stdout).toContain(route(app, 'host.docker.internal'))
-      expect(r.stderr).toContain(
-        "cloudflared's container tunnel cannot resolve host.docker.internal, and these routes answer 502 until it does: " +
-          'recreate it with --add-host=host.docker.internal:host-gateway: docker rm -f tunnel, then docker run -d --name tunnel --restart unless-stopped ' +
-          '--add-host=host.docker.internal:host-gateway cloudflare/cloudflared tunnel run --token <tunnel token>; in docker compose, extra_hosts: ["host.docker.internal:host-gateway"]',
-      )
+      expect(r.stdout).toContain(`Routes to host.docker.internal need that name in cloudflared's container tunnel, which lacks it: ${ADD_HOST('tunnel')}\n`)
+      expect(r.stderr).toBe('')
       expect(r.stdout).not.toContain('cloudflared in a container reaches')
     })
 
@@ -488,7 +665,7 @@ SELF_HOST_DIR=/opt/harmony/self-host; CLI=harmony; REGISTRATION=open; ADMIN_RESU
 ADMIN_PASSWORD_SHOWN=""
 final_summary`)
     expect(r.stdout).toContain('https://host.docker.internal:443, Origin Server Name chat.example.com, No TLS Verify on')
-    expect(r.stderr).toContain("cloudflared's container tunnel cannot resolve host.docker.internal")
+    expect(r.stdout).toContain("Routes to host.docker.internal need that name in cloudflared's container tunnel, which lacks it: ")
   })
 
   it('tells a LAN install where Caddy\'s root certificate is', () => {
@@ -608,7 +785,97 @@ describe('configure.sh setup kind', () => {
     expect(configure({ HARMONY_SETUP: 'lan' }, 'SETUP=tunnel\nCADDY_TLS=admin@chat.example.org\n').status).toBe(0)
     expect(state()).toBe('lan internal')
     expect(configure({}, 'SETUP=tunnel\n').status).toBe(0)
-    expect(state()).toBe('tunnel internal')
+    expect(state()).toBe('tunnel undefined')
+  })
+
+  describe('CADDY_TLS on an update', () => {
+    const raw = () => readFileSync(envFile, 'utf8')
+    const ok = (r: ReturnType<typeof configure>) => expect(r.status, r.stderr).toBe(0)
+
+    it('reads it as Docker Compose does: a comment, a trailing blank or CR keeps internal and the line', () => {
+      for (const [setup, line] of [
+        ['SETUP=tunnel\n', 'CADDY_TLS=internal # behind the tunnel'],
+        ['SETUP=lan\n', 'CADDY_TLS=internal '],
+        ['', 'CADDY_TLS=internal\r'],
+        ['SETUP=tunnel\n', 'CADDY_TLS="internal"  # quoted'],
+      ]) {
+        ok(configure({}, `${setup}${line}\n`))
+        expect(value('SETUP'), `${setup}${line}`).toBe(setup ? setup.slice(6, -1) : undefined)
+        expect(raw()).toContain(`\n${line}\n`)
+      }
+    })
+
+    const pair = '/certs/fullchain.pem /certs/privkey.pem'
+    const keeps = (cases: string[][]) => {
+      for (const [setup, kind] of cases) {
+        ok(configure({}, `${setup}CADDY_TLS=${pair}\n`))
+        expect(state(), setup).toBe(`${kind} ${pair}`)
+        expect(raw()).toContain(`\nCADDY_TLS=${pair}\n`)
+      }
+    }
+
+    it('keeps a certificate and key pair without a setup kind, or beside public', () => {
+      keeps([['', 'public'], ['SETUP=public\n', 'public']])
+      ok(configure({}))
+      expect(state()).toBe(`public ${pair}`)
+    })
+
+    it('keeps a certificate and key pair beside tunnel or lan', () => {
+      keeps([['SETUP=tunnel\n', 'tunnel'], ['SETUP=lan\n', 'lan']])
+    })
+
+    it('keeps a certificate and key pair under a setup answer; HARMONY_TLS alone replaces it', () => {
+      ok(configure({ HARMONY_SETUP: 'public', HARMONY_TLS: 'acme' }, `SETUP=public\nCADDY_TLS=${pair}\n`))
+      expect(state()).toBe(`public ${pair}`)
+      ok(configure({ HARMONY_SETUP: 'lan' }))
+      expect(state()).toBe(`lan ${pair}`)
+      ok(configure({ HARMONY_TLS: 'acme' }))
+      expect(state()).toBe('public admin@chat.example.org')
+      ok(configure({ HARMONY_TLS: 'internal' }, `CADDY_TLS=${pair}\n`))
+      expect(state()).toBe('undefined internal')
+    })
+
+    it('keeps an email other than ADMIN_EMAIL', () => {
+      ok(configure({}, 'CADDY_TLS=certs@example.net\n'))
+      expect(state()).toBe('public certs@example.net')
+      ok(configure({}, 'SETUP=tunnel\nCADDY_TLS=certs@example.net\n'))
+      expect(state()).toBe('public certs@example.net')
+    })
+
+    const absent = (cases: string[][]) => {
+      for (const [setup, kind] of cases) {
+        ok(configure({}, setup))
+        expect(state(), setup).toBe(`${kind} undefined`)
+        expect(raw()).not.toContain('CADDY_TLS')
+      }
+    }
+
+    it('leaves an absent one absent, Caddy running internal; SETUP=public beside it goes', () => {
+      absent([['', 'undefined'], ['SETUP=public\n', 'undefined']])
+    })
+
+    it('leaves an absent one absent beside tunnel or lan', () => {
+      absent([['SETUP=tunnel\n', 'tunnel'], ['SETUP=lan\n', 'lan']])
+    })
+
+    it('writes ADMIN_EMAIL to a blank one beside SETUP=public', () => {
+      ok(configure({}, 'SETUP=public\nCADDY_TLS=\n'))
+      expect(state()).toBe('public admin@chat.example.org')
+      ok(configure({}, 'CADDY_TLS=\n'))
+      expect(state()).toBe('undefined ')
+    })
+
+    it('leaves a blank one blank beside tunnel or lan', () => {
+      for (const [setup, kind] of [['SETUP=tunnel\n', 'tunnel'], ['SETUP=lan\n', 'lan']]) {
+        ok(configure({}, `${setup}CADDY_TLS=\n`))
+        expect(state(), setup).toBe(`${kind} `)
+      }
+    })
+
+    it('keeps Let\'s Encrypt the default of a new install', () => {
+      ok(configure({}))
+      expect(state()).toBe('public admin@chat.example.org')
+    })
   })
 
   it('refuses an unknown kind', () => {

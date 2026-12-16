@@ -40,7 +40,7 @@
 -- none on the other: presence_heartbeat locks profiles before presence_devices and
 -- presence_sweep presence_devices before profiles, so both ALTERs in one transaction deadlock
 -- with one of them in either order. presence_device_statuses references profiles alone and is
--- created in the first.
+-- created in the first; its policy has a transaction of its own between the two.
 
 BEGIN;
 
@@ -85,9 +85,24 @@ COMMENT ON TABLE public.presence_device_statuses IS
 ALTER TABLE public.presence_device_statuses ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON public.presence_device_statuses FROM PUBLIC, anon, authenticated;
 GRANT ALL ON public.presence_device_statuses TO service_role;
-DROP POLICY IF EXISTS presence_device_statuses_service_role ON public.presence_device_statuses;
-CREATE POLICY presence_device_statuses_service_role ON public.presence_device_statuses
-    TO service_role USING (true) WITH CHECK (true);
+
+COMMIT;
+
+-- The policy, in a transaction of its own, created when absent: a policy statement locks
+-- supautils' auth, realtime and storage tables to COMMIT (20261203100001).
+BEGIN;
+
+SET LOCAL lock_timeout = '3s';
+
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_policy WHERE polrelid = 'public.presence_device_statuses'::regclass
+                                              AND polname = 'presence_device_statuses_service_role') THEN
+        CREATE POLICY presence_device_statuses_service_role ON public.presence_device_statuses
+            TO service_role USING (true) WITH CHECK (true);
+    END IF;
+END;
+$$;
 
 COMMIT;
 

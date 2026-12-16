@@ -497,9 +497,6 @@ CREATE INDEX IF NOT EXISTS idx_bot_post_starts_bot ON public.bot_post_starts(bot
 CREATE INDEX IF NOT EXISTS idx_bot_post_starts_channel ON public.bot_post_starts(channel_id);
 
 ALTER TABLE public.bot_post_starts ENABLE ROW LEVEL SECURITY;
-DROP POLICY IF EXISTS bot_post_starts_service_role ON public.bot_post_starts;
-CREATE POLICY bot_post_starts_service_role ON public.bot_post_starts
-    AS PERMISSIVE FOR ALL TO service_role USING (true) WITH CHECK (true);
 REVOKE ALL ON public.bot_post_starts FROM PUBLIC, anon, authenticated;
 GRANT ALL ON public.bot_post_starts TO service_role;
 
@@ -1236,6 +1233,24 @@ BEGIN
     ON CONFLICT (thread_id) DO NOTHING;
 
     RETURN v_thread_id;
+END;
+$$;
+
+COMMIT;
+
+-- The policy, in a transaction of its own, created when absent: a policy statement locks
+-- supautils' auth, realtime and storage tables to COMMIT (20261203100001).
+BEGIN;
+
+SET LOCAL lock_timeout = '3s';
+
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_policy WHERE polrelid = 'public.bot_post_starts'::regclass
+                                              AND polname = 'bot_post_starts_service_role') THEN
+        CREATE POLICY bot_post_starts_service_role ON public.bot_post_starts
+            AS PERMISSIVE FOR ALL TO service_role USING (true) WITH CHECK (true);
+    END IF;
 END;
 $$;
 

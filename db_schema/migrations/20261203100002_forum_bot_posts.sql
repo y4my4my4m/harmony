@@ -498,13 +498,6 @@ COMMENT ON TABLE public.thread_read_state IS
 
 ALTER TABLE public.thread_read_state ENABLE ROW LEVEL SECURITY;
 
-DROP POLICY IF EXISTS thread_read_state_select_own ON public.thread_read_state;
-CREATE POLICY thread_read_state_select_own ON public.thread_read_state FOR SELECT TO authenticated
-    USING (user_id = (SELECT public.get_current_profile_id()));
-DROP POLICY IF EXISTS thread_read_state_service_role ON public.thread_read_state;
-CREATE POLICY thread_read_state_service_role ON public.thread_read_state TO service_role
-    USING (true) WITH CHECK (true);
-
 REVOKE ALL ON TABLE public.thread_read_state FROM PUBLIC, anon, authenticated;
 GRANT SELECT ON TABLE public.thread_read_state TO authenticated;
 GRANT ALL ON TABLE public.thread_read_state TO service_role;
@@ -605,9 +598,6 @@ COMMENT ON TABLE public.forum_post_search IS
     'A forum post''s title and starter text, lower-cased, as list_forum_posts searches them. Written by triggers only.';
 
 ALTER TABLE public.forum_post_search ENABLE ROW LEVEL SECURITY;
-DROP POLICY IF EXISTS forum_post_search_service_role ON public.forum_post_search;
-CREATE POLICY forum_post_search_service_role ON public.forum_post_search
-    AS PERMISSIVE FOR ALL TO service_role USING (true) WITH CHECK (true);
 REVOKE ALL ON TABLE public.forum_post_search FROM PUBLIC, anon, authenticated;
 GRANT ALL ON TABLE public.forum_post_search TO service_role;
 
@@ -1025,5 +1015,33 @@ SET LOCAL check_function_bodies = on;
 
 REVOKE ALL ON FUNCTION public.list_forum_posts(uuid, text, uuid[], text, boolean, integer, timestamptz, uuid) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.list_forum_posts(uuid, text, uuid[], text, boolean, integer, timestamptz, uuid) TO authenticated, service_role;
+
+COMMIT;
+
+-- Policies, in a transaction of their own, each created when absent: a policy statement locks
+-- supautils' auth, realtime and storage tables to COMMIT (20261203100001).
+BEGIN;
+
+SET LOCAL lock_timeout = '3s';
+
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_policy WHERE polrelid = 'public.thread_read_state'::regclass
+                                              AND polname = 'thread_read_state_select_own') THEN
+        CREATE POLICY thread_read_state_select_own ON public.thread_read_state FOR SELECT TO authenticated
+            USING (user_id = (SELECT public.get_current_profile_id()));
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_policy WHERE polrelid = 'public.thread_read_state'::regclass
+                                              AND polname = 'thread_read_state_service_role') THEN
+        CREATE POLICY thread_read_state_service_role ON public.thread_read_state TO service_role
+            USING (true) WITH CHECK (true);
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_policy WHERE polrelid = 'public.forum_post_search'::regclass
+                                              AND polname = 'forum_post_search_service_role') THEN
+        CREATE POLICY forum_post_search_service_role ON public.forum_post_search
+            AS PERMISSIVE FOR ALL TO service_role USING (true) WITH CHECK (true);
+    END IF;
+END;
+$$;
 
 COMMIT;

@@ -3,6 +3,7 @@ import { computed, ref } from 'vue'
 import { roleService, type ServerRole } from '@/services/RoleService'
 import { fetchMemberRoles, memberDirectoryAvailable, MEMBER_ROLES_MAX } from '@/services/memberDirectoryService'
 import { debug } from '@/utils/debug'
+import { roleColor } from '@/utils/profileColor'
 
 // Server roles with sync getters keyed by (serverId, userId).
 //
@@ -170,12 +171,17 @@ export const useServerRolesStore = defineStore('serverRoles', () => {
     return work
   }
 
+  // A colour roleColor refuses (stored before server_role_color_checked) and the default grey
+  // #99AAB5 colour nothing: the next role down colours the name.
   function getHighestColoredRole(serverId: string | null | undefined, userId: string | null | undefined): ServerRole | null {
     if (!serverId || !userId) return null
     void _tick.value
     const userRoles = memberRoles(serverId, userId)
     if (!userRoles || userRoles.length === 0) return null
-    return userRoles.find(r => !!r.color && r.color !== '#99AAB5') || null
+    return userRoles.find(r => {
+      const colour = roleColor(r.color)
+      return !!colour && colour.toUpperCase() !== '#99AAB5'
+    }) || null
   }
 
   function getHighestHoistedRole(serverId: string | null | undefined, userId: string | null | undefined): ServerRole | null {

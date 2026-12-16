@@ -404,6 +404,43 @@ describe('a thread that cannot be read', () => {
   })
 })
 
+describe('a channel whose type cannot be read', () => {
+  it('answers 503 to a thread create and opens nothing, then opens the forum post with its message and tags', async () => {
+    seed()
+    const TAG = '00000000-0000-0000-0000-0000000000d7'
+    const POST = '00000000-0000-0000-0000-0000000000f6'
+    const calls: Record<string, unknown>[] = []
+    rpcs(async (fn, args) => {
+      expect(fn).toBe('bot_create_thread')
+      calls.push(args)
+      db.rows('threads').push({ id: POST, channel_id: HELP, parent_message_id: STARTER, name: args.p_name,
+        archived: false, locked: false, created_at: '2026-12-03T00:00:00Z', applied_tags: args.p_applied_tags })
+      awaiting.add(POST)
+      return { data: POST, error: null }
+    })
+    const body = { name: 'Crash on start', applied_tags: [TAG], message: { content: 'It crashes' } }
+    // The first channels read fails; the reads after it succeed.
+    const route = mocks.from.getMockImplementation()!
+    let failing = true
+    mocks.from.mockImplementation((table: string) => {
+      const query = route(table)
+      if (table === 'channels' && failing) {
+        failing = false
+        ;(query as any).maybeSingle = async () => ({ data: null, error: { message: 'upstream timed out' } })
+      }
+      return query
+    })
+    const res = await supertest(app()).post(`/api/v1/channels/${HELP}/threads`).send(body)
+    expect([res.status, res.body]).toEqual([503, { error: 'Channel unavailable' }])
+    expect(calls).toEqual([])
+
+    const opened = await supertest(app()).post(`/api/v1/channels/${HELP}/threads`).send(body)
+    expect([opened.status, opened.body.applied_tags, opened.body.message?.content]).toEqual([201, [TAG], 'It crashes'])
+    expect(calls).toHaveLength(1)
+    expect(calls[0]).toMatchObject({ p_applied_tags: [TAG] })
+  })
+})
+
 describe('POST /channels/:id/threads', () => {
   it('creates a thread on a message, paired with a Discord thread, through bot_create_thread', async () => {
     seed()
@@ -657,7 +694,7 @@ describe('thread bits of the channel (channel_send_permission, create_thread)', 
     supertest(app()).post(`/api/v1/channels/${channel}/messages`).send({ content, thread_id: thread })
 
   it('refuses a reply in a thread where @everyone is denied Send Messages in Threads, and keeps top-level messages', async () => {
-    seed()
+    seed({ botType: null })
     deny(PAIRED, SEND_MESSAGES_IN_THREADS)
     const refused = await reply(PAIRED, THREAD)
     expect([refused.status, refused.body]).toEqual([403, { error: 'Missing permission in this channel: send_messages_in_threads' }])
@@ -673,7 +710,7 @@ describe('thread bits of the channel (channel_send_permission, create_thread)', 
   })
 
   it('takes the first message of a post the bot opened with Send Messages, and its later replies with the thread bit', async () => {
-    seed()
+    seed({ botType: null })
     deny(HELP, SEND_MESSAGES_IN_THREADS)
     db.rows('threads').push({ id: POST, channel_id: HELP, parent_message_id: STARTER, name: 'Opened', archived: false, locked: false, created_at: '2026-12-03T00:00:00Z' })
     db.tables.bot_post_starts = [{ thread_id: POST, bot_id: BOT_ID, channel_id: HELP, discarded_at: null }]
@@ -684,7 +721,7 @@ describe('thread bits of the channel (channel_send_permission, create_thread)', 
     expect(db.rows('messages').filter((m) => m.thread_id === POST)).toHaveLength(1)
 
     // Another bot's post start is not this bot's.
-    seed()
+    seed({ botType: null })
     deny(HELP, SEND_MESSAGES_IN_THREADS)
     db.rows('threads').push({ id: POST, channel_id: HELP, parent_message_id: STARTER, name: 'Opened', archived: false, locked: false, created_at: '2026-12-03T00:00:00Z' })
     db.tables.bot_post_starts = [{ thread_id: POST, bot_id: '00000000-0000-0000-0000-0000000000b8', channel_id: HELP, discarded_at: null }]
@@ -692,7 +729,7 @@ describe('thread bits of the channel (channel_send_permission, create_thread)', 
   })
 
   it('refuses a thread outside a forum where @everyone is denied Create Public Threads, and opens forum posts with Send Messages', async () => {
-    seed()
+    seed({ botType: null })
     const calls: Record<string, unknown>[] = []
     rpcs(async (_fn, args) => {
       calls.push(args)
@@ -702,8 +739,9 @@ describe('thread bits of the channel (channel_send_permission, create_thread)', 
     deny(HELP, CREATE_PUBLIC_THREADS)
     const onMessage = await supertest(app()).post(`/api/v1/channels/${PAIRED}/threads`).send({ name: 'x', message_id: STARTER })
     const standalone = await supertest(app()).post(`/api/v1/channels/${PAIRED}/threads`).send({ name: 'x', discord_thread_id: '1234567890123' })
-    expect([onMessage.status, onMessage.body, standalone.status]).toEqual([
-      403, { error: 'Missing permission in this channel: create_public_threads' }, 403,
+    expect([onMessage.status, onMessage.body, standalone.status, standalone.body]).toEqual([
+      403, { error: 'Missing permission in this channel: create_public_threads' },
+      403, { error: 'The channel is not bridged by this bot' },
     ])
     expect(calls).toEqual([])
     expect((await supertest(app()).post(`/api/v1/channels/${HELP}/threads`).send({ name: 'A post' })).status).toBe(201)
@@ -723,6 +761,99 @@ describe('thread bits of the channel (channel_send_permission, create_thread)', 
     const post = await supertest(app()).post(`/api/v1/channels/${HELP}/threads`)
       .send({ name: 'Post', discord_thread_id: '1234567890124', message: { content: 'first', metadata: { discord_message_id: '1234567890124' } } })
     expect([created.status, post.status, (await reply(PAIRED, THREAD)).status, (await reply(HELP, POST)).status]).toEqual([201, 201, 201, 201])
+  })
+})
+
+describe('relayed thread writes where @everyone is denied a thread bit (1.9.9: Send Messages)', () => {
+  const SEND_MESSAGES = 4096
+  const SEND_MESSAGES_IN_THREADS = 8192
+  const CREATE_PUBLIC_THREADS = 16384
+  const discordUser = { id: '1400000000000000003', username: 'dana' }
+  const deny = (bits: number) => db.rows('channel_permission_overrides').push({
+    id: `deny-${bits}`, channel_id: PAIRED, target_type: 'role', role_id: EVERYONE_ROLE, user_id: null,
+    allow_permissions: 0, deny_permissions: bits,
+  })
+  // discord_bridge_provision_bot (20261009700001): read, send, manage_channels, manage_roles.
+  const provision = () => Object.assign(db.rows('bot_server_permissions')[0], { manage_channels: true, manage_roles: true })
+  const created = () => (mocks.rpc.mock.calls as Array<[string, Record<string, unknown>]>).filter(([fn]) => fn === 'bot_create_thread')
+  const createRpc = () => rpcs(async (fn) => {
+    expect(fn).toBe('bot_create_thread')
+    return { data: THREAD, error: null }
+  })
+  const relay = (metadata: Record<string, unknown> = { discord_user: discordUser, discord_message_id: '1400000000000000070' }) =>
+    supertest(app()).post(`/api/v1/channels/${PAIRED}/messages`).send({ content: 'a Discord reply', thread_id: THREAD, metadata })
+  const inThread = () => db.rows('messages').filter((m) => m.thread_id === THREAD)
+
+  it('opens a Discord thread where @everyone is denied Create Public Threads', async () => {
+    seed()
+    provision()
+    deny(CREATE_PUBLIC_THREADS)
+    createRpc()
+    const res = await supertest(app()).post(`/api/v1/channels/${PAIRED}/threads`)
+      .send({ name: 'From Discord', message_id: STARTER, discord_thread_id: '1400000000000000060', discord_user: discordUser })
+    expect([res.status, res.body.id]).toEqual([201, THREAD])
+    expect(created()).toHaveLength(1)
+  })
+
+  it('opens a bridge bot\'s thread without a Discord pair there too, and refuses both without Send Messages', async () => {
+    seed()
+    deny(CREATE_PUBLIC_THREADS)
+    createRpc()
+    expect((await supertest(app()).post(`/api/v1/channels/${PAIRED}/threads`).send({ name: 'x', message_id: STARTER })).status).toBe(201)
+    expect(created()).toHaveLength(1)
+
+    seed()
+    deny(CREATE_PUBLIC_THREADS | SEND_MESSAGES)
+    mocks.rpc.mockClear()
+    createRpc()
+    const refused = await Promise.all([
+      supertest(app()).post(`/api/v1/channels/${PAIRED}/threads`).send({ name: 'x', message_id: STARTER }),
+      supertest(app()).post(`/api/v1/channels/${PAIRED}/threads`).send({ name: 'x', discord_thread_id: '1400000000000000061' }),
+    ])
+    expect(refused.map((res) => [res.status, res.body])).toEqual(
+      Array(2).fill([403, { error: 'Missing permission in this channel: create_public_threads' }]),
+    )
+    expect(created()).toHaveLength(0)
+  })
+
+  it('takes a bridge bot\'s thread replies where @everyone is denied Send Messages in Threads, relayed or not', async () => {
+    seed()
+    provision()
+    deny(SEND_MESSAGES_IN_THREADS)
+    const relayed = await relay()
+    const own = await relay({})
+    expect([relayed.status, relayed.body.thread_id, own.status]).toEqual([201, THREAD, 201])
+    expect(inThread()).toHaveLength(2)
+    expect(inThread()[0].metadata).toMatchObject({ discord_user: { id: discordUser.id } })
+  })
+
+  it('refuses a bridge bot\'s thread reply where @everyone is denied Send Messages as well', async () => {
+    seed()
+    deny(SEND_MESSAGES_IN_THREADS | SEND_MESSAGES)
+    const res = await relay()
+    expect([res.status, res.body]).toEqual([403, { error: 'Missing permission in this channel: send_messages_in_threads' }])
+    expect(inThread()).toHaveLength(0)
+  })
+
+  it('keeps the thread bits for an ordinary bot that names a relayed author', async () => {
+    seed({ botType: null })
+    deny(SEND_MESSAGES_IN_THREADS)
+    const res = await relay()
+    expect([res.status, res.body]).toEqual([403, { error: 'Missing permission in this channel: send_messages_in_threads' }])
+    expect(inThread()).toHaveLength(0)
+  })
+
+  it('answers 503 and stores nothing when the bot\'s kind cannot be read', async () => {
+    seed()
+    deny(SEND_MESSAGES_IN_THREADS)
+    db.failures.bots = { message: 'upstream timed out' }
+    const res = await relay()
+    expect([res.status, res.body]).toEqual([503, { error: 'Bridge registration unavailable' }])
+    expect(inThread()).toHaveLength(0)
+
+    delete db.failures.bots
+    expect((await relay()).status).toBe(201)
+    expect(inThread()).toHaveLength(1)
   })
 })
 

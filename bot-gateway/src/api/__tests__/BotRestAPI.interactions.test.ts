@@ -85,6 +85,13 @@ function ackRow(threadId: string | null = null, ephemeral = false) {
   }
 }
 
+const SEND_MESSAGES = 4096
+const SEND_MESSAGES_IN_THREADS = 8192
+const denyEveryone = (bits: number) => db.rows('channel_permission_overrides').push({
+  id: `deny-${bits}`, channel_id: CHANNEL, target_type: 'role', role_id: EVERYONE_ROLE, user_id: null,
+  allow_permissions: 0, deny_permissions: bits,
+})
+
 const raise = (message: string) => () => ({ data: null, error: { code: 'P0001', message } })
 
 function app() {
@@ -159,6 +166,29 @@ describe('POST /interactions/:id/callback', () => {
 
     expect(res.status).toBe(204)
     expect(insertedMessages()[0].thread_id).toBe(THREAD)
+  })
+
+  it('posts into a thread where @everyone is denied Send Messages in Threads: the member\'s command passed their check', async () => {
+    seed({ threadId: THREAD })
+    denyEveryone(SEND_MESSAGES_IN_THREADS)
+    rpcAnswers.bot_interaction_ack = () => ({ data: ackRow(THREAD), error: null })
+    rpcAnswers.bot_interaction_reply = () => ({ data: { action: 'create_message' }, error: null })
+    expect((await callback({ type: 4, data: { content: 'in thread' } })).status).toBe(204)
+    expect((await followup({ content: 'and more' })).status).toBe(200)
+    expect(insertedMessages().map((m) => m.thread_id)).toEqual([THREAD, THREAD])
+    expect(argsOf('bot_interaction_record')).toEqual([
+      { p_bot_id: BOT_ID, p_id: INTERACTION, p_message_id: insertedMessages()[0].id, p_error: null },
+    ])
+  })
+
+  it('refuses a reply in a thread where @everyone is denied Send Messages as well', async () => {
+    seed({ threadId: THREAD })
+    denyEveryone(SEND_MESSAGES_IN_THREADS | SEND_MESSAGES)
+    rpcAnswers.bot_interaction_ack = () => ({ data: ackRow(THREAD), error: null })
+    const res = await callback({ type: 4, data: { content: 'in thread' } })
+    expect([res.status, res.body]).toEqual([403, { error: 'Missing permission in this channel: send_messages_in_threads' }])
+    expect(argsOf('bot_interaction_record').at(-1)).toMatchObject({ p_message_id: null, p_error: 'bot_cannot_post' })
+    expect(insertedMessages()).toEqual([])
   })
 
   it('records an AutoMod refusal and answers it as POST /channels/:id/messages does', async () => {

@@ -100,10 +100,9 @@ interface WriteBit {
   name: string
 }
 
-// channel_send_permission (20261203100001): a reply in a thread, and the first message of a
-// bot's own post. create_thread and create_channel_thread: a thread outside a forum.
+// channel_send_permission (20261203100001): a reply in a thread. create_thread and
+// create_channel_thread: a thread outside a forum.
 const THREAD_REPLY: WriteBit = { bit: permissionMask('SEND_MESSAGES_IN_THREADS'), name: 'send_messages_in_threads' }
-const POST_START: WriteBit = { bit: permissionMask('SEND_MESSAGES'), name: 'send_messages' }
 const NEW_THREAD: WriteBit = { bit: permissionMask('CREATE_PUBLIC_THREADS'), name: 'create_public_threads' }
 
 /** A refused message write, with its bot_interaction_record p_error. */
@@ -810,9 +809,11 @@ export class BotRestAPI {
    * embeds?, metadata? }, as Discord's forum thread create) or the bot's next one sent with
    * thread_id. A refused `message` answers as Create message refuses it and leaves no post; the
    * answer to a stored one adds `message`. Outside a forum the thread needs CREATE_PUBLIC_THREADS,
-   * and applied_tags, message and an auto_archive_duration Discord does not use are ignored, as
-   * before forums. A title the server's AutoMod blocks answers 403 AUTOMOD_BLOCKED, as a blocked
-   * message does; a paired thread is opened under the title Thread instead.
+   * or SEND_MESSAGES for a Discord thread or a bridge bot's (threadBitRefusal), and applied_tags,
+   * message and an auto_archive_duration Discord does not use are ignored, as before forums. A
+   * channel that cannot be read answers 503 and opens nothing. A title the server's AutoMod blocks
+   * answers 403 AUTOMOD_BLOCKED, as a blocked message does; a paired thread is opened under the
+   * title Thread instead.
    */
   private async createThread(req: BotRequest, res: Response) {
     try {
@@ -824,6 +825,7 @@ export class BotRestAPI {
         return res.status(400).json({ error: 'name is required' })
       }
       const forum = await this.isForum(channelId)
+      if (forum === null) return res.status(503).json({ error: 'Channel unavailable' })
       if (!forum) {
         applied_tags = undefined
         message = undefined
@@ -852,8 +854,10 @@ export class BotRestAPI {
       if (auto_archive_duration != null && !AUTO_ARCHIVE_DURATIONS.includes(auto_archive_duration)) {
         return res.status(400).json({ error: 'auto_archive_duration must be 60, 1440, 4320 or 10080' })
       }
-      const access = await this.channelWriteAccess(botId, channelId, 'send_messages', forum ? undefined : NEW_THREAD)
+      const access = await this.channelWriteAccess(botId, channelId, 'send_messages', forum ? undefined : null)
       if (!access.ok) return res.status(403).json({ error: access.error })
+      const refused = forum ? null : await this.threadBitRefusal(botId, access, channelId, NEW_THREAD, discord_thread_id != null)
+      if (refused) return res.status(refused.status).json({ error: refused.error })
       if (discord_thread_id != null && !(await this.bridgePairsChannel(botId, channelId))) {
         return res.status(403).json({ error: 'The channel is not bridged by this bot' })
       }
@@ -922,9 +926,14 @@ export class BotRestAPI {
     return tagIds.filter((id) => !moderated.has(id.toLowerCase()))
   }
 
-  private async isForum(channelId: string): Promise<boolean> {
+  /** Null when the channel cannot be read. */
+  private async isForum(channelId: string): Promise<boolean | null> {
     if (!UUID_PATTERN.test(channelId)) return false
-    const { data } = await supabase.from('channels').select('type').eq('id', channelId).maybeSingle()
+    const { data, error } = await supabase.from('channels').select('type').eq('id', channelId).maybeSingle()
+    if (error) {
+      console.error(`channels read failed for ${channelId}:`, error.message)
+      return null
+    }
     return (data as { type: number } | null)?.type === FORUM_CHANNEL_TYPE
   }
 
@@ -1307,8 +1316,9 @@ export class BotRestAPI {
    * The thread a bot's message goes to (threadForMessage), or why it goes to none. A locked thread
    * takes the message of a bot holding MANAGE_THREADS there, as a member's, unless the message is
    * relayed (relaysAuthor) or the bot is a bridge: a relayed author holds no Harmony permission,
-   * as on 1.9.9. Another thread takes SEND_MESSAGES_IN_THREADS, or SEND_MESSAGES for the first
-   * message of the bot in a post it opened (channel_send_permission).
+   * as on 1.9.9. Another thread takes SEND_MESSAGES_IN_THREADS, or SEND_MESSAGES for a bridge
+   * bot's message, a reply to an interaction (`interaction`: the member passed their own check)
+   * and the first message of the bot in a post it opened (channel_send_permission).
    */
   private async messageThread(
     botId: string,
@@ -1316,6 +1326,7 @@ export class BotRestAPI {
     threadId: unknown,
     metadata: unknown,
     access: Extract<ChannelAccess, { ok: true }>,
+    interaction: boolean,
   ): Promise<ThreadRow | WriteResult> {
     const thread = await this.threadForMessage(botId, channelId, threadId)
     if (thread === TITLE_BLOCKED) {
@@ -1331,10 +1342,10 @@ export class BotRestAPI {
       if (!moderator) return { ok: false, status: 403, body: { error: 'Thread is locked' }, failure: 'thread_locked' }
       return thread
     }
-    const refusal = this.bitRefusal(install, layer, channelId, 'send_messages', THREAD_REPLY)
-    if (refusal && (this.bitRefusal(install, layer, channelId, 'send_messages', POST_START)
-      || !(await this.awaitsOwnStart(botId, thread.id)))) {
-      return { ok: false, status: 403, body: { error: refusal.error }, failure: 'bot_cannot_post' }
+    const refused = await this.threadBitRefusal(botId, access, channelId, THREAD_REPLY, interaction,
+      () => this.awaitsOwnStart(botId, thread.id))
+    if (refused) {
+      return { ok: false, status: refused.status, body: { error: refused.error }, failure: refused.status === 403 ? 'bot_cannot_post' : 'failed' }
     }
     return thread
   }
@@ -1387,7 +1398,7 @@ export class BotRestAPI {
 
     let threadId: string | null = null
     if (inThread) {
-      const thread = await this.messageThread(botId, channelId, thread_id, metadata, access)
+      const thread = await this.messageThread(botId, channelId, thread_id, metadata, access, interaction !== undefined)
       if ('ok' in thread) return thread
       threadId = thread.id
     }
@@ -1449,7 +1460,7 @@ export class BotRestAPI {
     // under its id (bot_reopen_post_start) and takes the message, once.
     if (threadId !== null && threadGone(error)) {
       const refused = error
-      const thread = await this.messageThread(botId, channelId, threadId, metadata, access).catch(async (thrown) => {
+      const thread = await this.messageThread(botId, channelId, threadId, metadata, access, interaction !== undefined).catch(async (thrown) => {
         await discardMirroredParts(messageContent, refused)
         throw thrown
       })
@@ -3844,6 +3855,30 @@ export class BotRestAPI {
       if (refusal) return refusal
     }
     return { ok: true, install, layer }
+  }
+
+  /**
+   * A thread write's refusal for lack of `need` in the channel, or null. SEND_MESSAGES there takes
+   * the write in its place, as on 1.9.9, for any write of a bridge bot (isBridgeBot), whose content
+   * was allowed where it was written, for a write `sendSuffices` names, and when `ownStart` holds.
+   * 503 when the bot's kind cannot be read.
+   */
+  private async threadBitRefusal(
+    botId: string,
+    access: Extract<ChannelAccess, { ok: true }>,
+    channelId: string,
+    need: WriteBit,
+    sendSuffices: boolean,
+    ownStart?: () => Promise<boolean>,
+  ): Promise<{ status: 403 | 503; error: string } | null> {
+    const { install, layer } = access
+    const refusal = this.bitRefusal(install, layer, channelId, 'send_messages', need)
+    if (!refusal) return null
+    if (this.bitRefusal(install, layer, channelId, 'send_messages')) return { status: 403, error: refusal.error }
+    if (sendSuffices) return null
+    const bridge = await isBridgeBot(botId).catch(() => null)
+    if (bridge || (ownStart && await ownStart())) return null
+    return bridge === null ? { status: 503, error: 'Bridge registration unavailable' } : { status: 403, error: refusal.error }
   }
 
   /** botCanWriteChannel's refusal of `need` (the flag's own bit without it), or null. */

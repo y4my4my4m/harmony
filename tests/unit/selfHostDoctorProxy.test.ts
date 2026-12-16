@@ -7,9 +7,10 @@
  * a WARN. The functions run against stand-in DNS and fetch answers.
  */
 import { spawnSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { afterAll, describe, expect, it } from 'vitest'
 
 const SELF_HOST = resolve(__dirname, '../../self-host')
 const doctor = readFileSync(join(SELF_HOST, 'doctor.sh'), 'utf8')
@@ -21,10 +22,19 @@ const fn = (name: string) => {
 
 const PUBLIC4 = '203.0.113.9'
 const CLOUDFLARE = '104.16.0.1'
+const ADD_HOST =
+  'give it the extra host host.docker.internal:host-gateway: in docker compose, extra_hosts: ["host.docker.internal:host-gateway"] on its service, then docker compose up -d; ' +
+  'started by docker run, start a second connector of the same tunnel with --add-host=host.docker.internal:host-gateway ' +
+  '(a token tunnel: cloudflare/cloudflared tunnel run --token <tunnel token>; a credentials-file tunnel: the image, arguments and mounts of tunnel, docker inspect tunnel shows them), ' +
+  'and once Cloudflare Zero Trust lists it, docker rm -f tunnel'
 const LOOP_TUNNEL = (host: string) => `a Cloudflare Tunnel: public hostname ${host} to https://localhost:443, Origin Server Name ${host}, No TLS Verify on`
 
 type Env = {
   internal?: boolean
+  /** CADDY_TLS holds a certificate and key pair (OWN_TLS); internal is then false */
+  own?: boolean
+  /** PEM file served_cert answers with; none without */
+  cert?: string
   /** SETUP: public, tunnel or lan; empty for an install whose kind is unknown */
   setup?: string
   public4?: string
@@ -47,8 +57,9 @@ type Env = {
   /** name of a cloudflared container without a host.docker.internal extra host */
   unresolved?: string
   /** doctor's own fetch over a stand-in curl: exit status of a public request verified with the
-   * system's roots, and the answer to one verified with Caddy's root (CA_ARGS when set) */
-  curl?: { systemRc: number; caRc?: number; caCode?: string; ca?: boolean }
+   * system's roots, and the answer to one verified with Caddy's root (CA_ARGS when set): its exit
+   * status, code and the address it connected to (%{remote_ip}; default 127.0.0.1, /etc/hosts) */
+  curl?: { systemRc: number; caRc?: number; caCode?: string; caIp?: string; ca?: boolean }
 }
 
 /** One report per line: LEVEL|check|detail|fix; then `calls:` and the fetches made. */
@@ -61,7 +72,7 @@ report() { printf '%s|%s|%s|%s\\n' "$1" "$2" "$3" "\${4:-}"; }
 section() { :; }
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 printf '%s\\n' "$DNS4_TABLE" > "$TMP/dns4"; printf '%s\\n' "$DNS6_TABLE" > "$TMP/dns6"
-${fn('fetch')}${fn('behind_proxy')}${fn('public_path')}${fn('explain_public')}${fn('probe')}${fn('check_realtime_socket')}${fn('check_dns')}
+${fn('fetch')}${fn('fail_own_public')}${fn('behind_proxy')}${fn('public_path')}${fn('explain_public')}${fn('probe')}${fn('check_realtime_socket')}${fn('check_dns')}${fn('check_tls')}
 resolve4() { awk -v n="$1" '$1 == n {print $2}' "$TMP/dns4"; }
 resolve6() { awk -v n="$1" '$1 == n {print $2}' "$TMP/dns6"; }
 tunnel_dns_only() { [[ "$1" == "$TUNNEL_DNS_ONLY" ]]; }
@@ -70,6 +81,7 @@ edge_cert_missing() { return 1; }
 cloudflared_host() { if [[ -n "$T_UNRESOLVED" ]]; then printf host.docker.internal; else printf localhost; fi; }
 cloudflared_unresolved() { [[ -n "$T_UNRESOLVED" ]] && printf '%s' "$T_UNRESOLVED"; }
 env_get() { printf anon; }
+served_cert() { echo "served_cert $1" >> "$TMP/calls"; [[ -z "$T_CERT" ]] || cat "$T_CERT"; }
 instance_names() { printf '%s\\n' "$DOMAIN" "$DB_DOMAIN"; $VOICE && printf '%s\\n' "$LIVEKIT_DOMAIN"; return 0; }
 if [[ -z "$T_CURL" ]]; then
 fetch() {
@@ -82,12 +94,12 @@ fetch() {
   fi
 }
 else
-read -r T_SYSTEM_RC T_CA_RC T_CA_CODE <<<"$T_CURL"
+read -r T_SYSTEM_RC T_CA_RC T_CA_CODE T_CA_IP <<<"$T_CURL"
 curl() {
-  local a out="" resolve=false ca=false
+  local a out="" resolve=false ca=false w=""
   local -a args=("$@")
   for ((a = 0; a < \${#args[@]}; a++)); do
-    case "\${args[a]}" in -o) out="\${args[a + 1]}" ;; --resolve) resolve=true ;; --cacert) ca=true ;; esac
+    case "\${args[a]}" in -o) out="\${args[a + 1]}" ;; -w) w="\${args[a + 1]}" ;; --resolve) resolve=true ;; --cacert) ca=true ;; esac
   done
   if $resolve; then
     echo "local \${args[\${#args[@]} - 1]%%\\?*}" >> "$TMP/calls"
@@ -95,15 +107,16 @@ curl() {
   fi
   echo "public$($ca && echo ' with Caddy root') \${args[\${#args[@]} - 1]%%\\?*}" >> "$TMP/calls"
   if $ca; then
-    [[ "$T_CA_RC" == 0 ]] && printf '%s' "$PUB_BODY" > "$out"
-    printf '%s' "$T_CA_CODE"; return "$T_CA_RC"
+    [[ "$T_CA_RC" == 0 || "$T_CA_RC" == 28 ]] && printf '%s' "$PUB_BODY" > "$out"
+    printf '%s' "$T_CA_CODE"; [[ "$w" != *remote_ip* ]] || printf ' %s' "$T_CA_IP"
+    return "$T_CA_RC"
   fi
   echo "curl: ($T_SYSTEM_RC) SSL certificate problem: unable to get local issuer certificate" >&2
   printf 000; return "$T_SYSTEM_RC"
 }
 fi
 DOMAIN="$T_DOMAIN"; DB_DOMAIN="$T_DB_DOMAIN"; LIVEKIT_DOMAIN="$T_LK_DOMAIN"
-INTERNAL_TLS=$T_INTERNAL; OFFLINE=false; VOICE=$T_VOICE; SETUP="$T_SETUP"
+INTERNAL_TLS=$T_INTERNAL; OWN_TLS=$T_OWN; OFFLINE=false; VOICE=$T_VOICE; SETUP="$T_SETUP"
 PUBLIC4="$T_PUBLIC4"; PUBLIC6=""; LOCAL_ADDR=127.0.0.1; LOCAL_PORT=443; CA_ARGS=()
 [[ -z "$T_CA" ]] || CA_ARGS=(--cacert "$TMP/root.crt")
 ${body}
@@ -118,7 +131,9 @@ echo calls:; cat "$TMP/calls" 2>/dev/null`], {
       T_DOMAIN: domain,
       T_DB_DOMAIN: env.dbDomain ?? `db.${domain}`,
       T_LK_DOMAIN: `live.${domain}`,
-      T_INTERNAL: String(env.internal ?? true),
+      T_INTERNAL: String(env.own ? false : (env.internal ?? true)),
+      T_OWN: String(env.own ?? false),
+      T_CERT: env.cert ?? '',
       T_SETUP: env.setup ?? '',
       T_VOICE: String(env.voice ?? false),
       T_PUBLIC4: env.public4 ?? PUBLIC4,
@@ -128,7 +143,7 @@ echo calls:; cat "$TMP/calls" 2>/dev/null`], {
       LOCAL_CODE: env.localCode ?? '200',
       LOCAL_BODY: env.localBody ?? '',
       T_UNRESOLVED: env.unresolved ?? '',
-      T_CURL: env.curl ? `${env.curl.systemRc} ${env.curl.caRc ?? 0} ${env.curl.caCode ?? '200'}` : '',
+      T_CURL: env.curl ? `${env.curl.systemRc} ${env.curl.caRc ?? 0} ${env.curl.caCode ?? '200'} ${env.curl.caIp ?? '127.0.0.1'}` : '',
       T_CA: env.curl && env.curl.ca !== false ? '1' : '',
     },
   })
@@ -190,10 +205,19 @@ describe('explain_public', () => {
   it('names the cloudflared container a 502 route to host.docker.internal needs the --add-host for', () => {
     expect(explain({ unresolved: 'tunnel' }, '502', `HTTP/2 502\\r\\n${CF}`, url)).toBe(
       'Cloudflare has no usable answer from this server (HTTP 502)|a Cloudflare Tunnel: public hostname chat.example.com to https://host.docker.internal:443, ' +
-        "Origin Server Name chat.example.com, No TLS Verify on; cloudflared's container tunnel cannot resolve host.docker.internal: " +
-        'recreate it with --add-host=host.docker.internal:host-gateway: docker rm -f tunnel, then docker run -d --name tunnel --restart unless-stopped ' +
-        '--add-host=host.docker.internal:host-gateway cloudflare/cloudflared tunnel run --token <tunnel token>; in docker compose, extra_hosts: ["host.docker.internal:host-gateway"]',
+        `Origin Server Name chat.example.com, No TLS Verify on; cloudflared's container tunnel cannot resolve host.docker.internal: ${ADD_HOST}`,
     )
+  })
+
+  it('keeps the --add-host advice to Cloudflare\'s 502, the answer a route cloudflared cannot resolve gets', () => {
+    const tunnel = 'a Cloudflare Tunnel: public hostname chat.example.com to https://host.docker.internal:443, Origin Server Name chat.example.com, No TLS Verify on'
+    expect(explain({ unresolved: 'tunnel' }, '308', `HTTP/2 308\\r\\nlocation: ${url}\\r\\n${CF}`, url)).toMatch(
+      new RegExp(`\\|${tunnel}; a proxied record: Cloudflare, SSL/TLS, encryption mode Full, not Flexible$`),
+    )
+    expect(explain({ unresolved: 'tunnel' }, '522', `HTTP/2 522\\r\\n${CF}`, url)).toBe(
+      `Cloudflare cannot connect to this server (HTTP 522)|port 443 open to the internet at the firewall and the router; or ${tunnel}`,
+    )
+    expect(explain({ unresolved: 'tunnel' }, '502', 'HTTP/1.1 502\\r\\nserver: nginx\\r\\n', url)).not.toContain('host.docker.internal')
   })
 
   it('names another proxy\'s answer by its code and Server header, with the code\'s usual cause', () => {
@@ -298,6 +322,38 @@ describe('probe with internal TLS, answered by this server\'s own Caddy', () => 
   it('passes the realtime upgrade the same way', () => {
     const { lines } = run({ dns4: { 'db.chat.example.com': CLOUDFLARE }, localCode: '101', curl: { systemRc: 60, caCode: '101' } }, 'check_realtime_socket')
     expect(lines).toEqual(["OK|realtime|wss://db.chat.example.com/realtime/v1/websocket upgrades (answered by this server's own Caddy)|"])
+  })
+
+  it('notes the realtime upgrade that holds the connection until --max-time (curl exit 28)', () => {
+    const { lines } = run({ dns4: { 'db.chat.example.com': CLOUDFLARE }, localCode: '101', curl: { systemRc: 60, caRc: 28, caCode: '101' } }, 'check_realtime_socket')
+    expect(lines).toEqual(["OK|realtime|wss://db.chat.example.com/realtime/v1/websocket upgrades (answered by this server's own Caddy)|"])
+  })
+
+  it('passes only at a loopback or private address: this host and its network', () => {
+    for (const caIp of ['127.0.1.1', '::1', '10.1.2.3', '172.20.0.4', '192.168.1.5', '100.64.0.9', 'fd12:3456::1', 'fe80::1']) {
+      expect(run({ ...own, curl: { systemRc: 60, caIp } }, nodeinfo).lines, caIp).toEqual([`OK|nodeinfo|${url} (answered by this server's own Caddy)|`])
+    }
+  })
+
+  it('fails at a public address: visitors there get Caddy\'s own certificate', () => {
+    const fix = (host: string, addr: string) =>
+      `route ${host} through a proxy or a Cloudflare Tunnel instead of straight to ${addr}, or use Let's Encrypt (harmony config, answer 1)`
+    for (const caIp of ['198.51.100.7', '2001:db8:1::7', '100.128.0.1']) {
+      const { lines, calls } = run({ ...own, curl: { systemRc: 60, caIp } }, nodeinfo)
+      expect(lines, caIp).toEqual([
+        `FAIL|nodeinfo|${url} answers from this server's own Caddy at ${caIp}, a public address: visitors and other servers that connect there get a certificate from Caddy's own CA and refuse it|${fix('chat.example.com', caIp)}`,
+      ])
+      expect(calls).toEqual([`public ${url}`, `public with Caddy root ${url}`])
+    }
+    expect(run({ ...own, curl: { systemRc: 60, caCode: '404', caIp: '198.51.100.7' } }, nodeinfo).lines[0]).toMatch(/^FAIL\|nodeinfo\|.* at 198\.51\.100\.7, a public address: /)
+    const { lines } = run(
+      { dns4: { 'db.chat.example.com': CLOUDFLARE }, localCode: '101', curl: { systemRc: 60, caRc: 28, caCode: '101', caIp: '198.51.100.7' } },
+      'check_realtime_socket',
+    )
+    expect(lines).toEqual([
+      "FAIL|realtime|wss://db.chat.example.com/realtime/v1/websocket answers from this server's own Caddy at 198.51.100.7, a public address: visitors and other servers that connect there get a certificate from Caddy's own CA and refuse it|" +
+        fix('db.chat.example.com', '198.51.100.7'),
+    ])
   })
 })
 
@@ -419,16 +475,10 @@ describe('check_dns reads the setup kind', () => {
     expect(lines[2]).toMatch(/^WARN\|live\.har\.example\.com\|points to 192\.168\.1\.5, not Cloudflare/)
   })
 
-  it('warns when cloudflared\'s container cannot resolve host.docker.internal, and routes there', () => {
+  it('leaves a cloudflared container without host.docker.internal to the probes, and routes there', () => {
     const { lines } = run({ setup: 'tunnel', unresolved: 'tunnel', domain: app, dbDomain: 'db-har.example.com', dns4: { [app]: CLOUDFLARE, 'db-har.example.com': CLOUDFLARE } }, 'check_dns')
-    expect(lines).toEqual([
-      'WARN|cloudflared|container tunnel cannot resolve host.docker.internal: routes to https://host.docker.internal:443 answer 502|' +
-        'recreate it with --add-host=host.docker.internal:host-gateway: docker rm -f tunnel, then docker run -d --name tunnel --restart unless-stopped ' +
-        '--add-host=host.docker.internal:host-gateway cloudflare/cloudflared tunnel run --token <tunnel token>; in docker compose, extra_hosts: ["host.docker.internal:host-gateway"]',
-      `OK|${app}|${CLOUDFLARE}: Cloudflare, Proxied|`,
-      `OK|db-har.example.com|${CLOUDFLARE}: Cloudflare, Proxied|`,
-    ])
-    expect(run({ setup: 'tunnel', unresolved: 'tunnel', domain: app, dbDomain: 'db-har.example.com' }, 'check_dns').lines[1]).toBe(
+    expect(lines).toEqual([`OK|${app}|${CLOUDFLARE}: Cloudflare, Proxied|`, `OK|db-har.example.com|${CLOUDFLARE}: Cloudflare, Proxied|`])
+    expect(run({ setup: 'tunnel', unresolved: 'tunnel', domain: app, dbDomain: 'db-har.example.com' }, 'check_dns').lines[0]).toBe(
       `FAIL|${app}|no DNS record|add ${app} to the Cloudflare Tunnel as a public hostname (https://host.docker.internal:443, Origin Server Name ${app}, No TLS Verify on), which creates its Proxied record`,
     )
   })
@@ -456,5 +506,95 @@ describe('check_dns reads the setup kind', () => {
       `FAIL|chat.example.com|points to ${CLOUDFLARE}, this server is ${PUBLIC4}|set: A chat.example.com -> ${PUBLIC4} (DNS only, not proxied, while certificates are issued)`,
     )
     expect(lines[1]).toBe(`OK|db.chat.example.com|${PUBLIC4}|`)
+  })
+})
+
+describe('a certificate and key pair of the admin\'s own (CADDY_TLS=CERT KEY)', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'harmony-own-cert-'))
+  afterAll(() => rmSync(dir, { recursive: true, force: true }))
+  /** A self-signed certificate valid DAYS days, issued by SUBJECT, for NAMES. */
+  const cert = (file: string, days: number, subject: string, names: string[]) => {
+    const out = join(dir, file)
+    const r = spawnSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes', '-keyout', join(dir, `${file}.key`),
+      '-subj', subject, '-addext', `subjectAltName=${names.map((n) => `DNS:${n}`).join(',')}`, '-days', String(days), '-out', out], { encoding: 'utf8' })
+    expect(r.status, r.stderr).toBe(0)
+    return out
+  }
+  const both = ['chat.example.com', 'db.chat.example.com']
+  const dns4 = { 'chat.example.com': PUBLIC4, 'db.chat.example.com': PUBLIC4 }
+  const fix = 'replace the certificate and key CADDY_TLS names, then docker compose restart caddy'
+
+  it('names it in the header, apart from Let\'s Encrypt and the internal CA', () => {
+    const doctor = readFileSync(join(SELF_HOST, 'doctor.sh'), 'utf8')
+    const kind = /^TLS="\$\(env_get "\$ENV_FILE" CADDY_TLS\)"\n[\s\S]*?^esac\n/m.exec(doctor)?.[0]
+    const header = /^printf '%sHarmony doctor.*\n/m.exec(doctor)?.[0]
+    expect(kind && header).toBeTruthy()
+    const head = (tls: string) =>
+      spawnSync('bash', ['-c', `set -uo pipefail\nenv_get() { printf '%s' "$T_TLS"; }\nENV_FILE=x; c_bold=""; c_reset=""; DOMAIN=chat.example.com; VERSION=1.9.10; reached=""\n${kind}${header}`], {
+        encoding: 'utf8',
+        env: { ...process.env, T_TLS: tls },
+      }).stdout
+    expect(head('/certs/fullchain.pem /certs/privkey.pem')).toBe('Harmony doctor  https://chat.example.com  (images 1.9.10, TLS own certificate)\n')
+    expect(head('admin@example.com')).toBe("Harmony doctor  https://chat.example.com  (images 1.9.10, TLS Let's Encrypt)\n")
+    expect(head('internal')).toBe('Harmony doctor  https://chat.example.com  (images 1.9.10, TLS internal CA)\n')
+    expect(head('')).toBe('Harmony doctor  https://chat.example.com  (images 1.9.10, TLS internal CA)\n')
+  })
+
+  it('checks the certificate Caddy serves here, not a proxy\'s, and passes one that covers the name', () => {
+    const { lines, calls } = run({ own: true, dns4, cert: cert('ok.pem', 90, '/O=Example CA/CN=chat.example.com', both) }, 'check_tls')
+    expect(lines).toHaveLength(2)
+    for (const [i, name] of both.entries()) expect(lines[i]).toMatch(new RegExp(`^OK\\|${name.replace(/\./g, '\\.')}\\|valid (89|90) more days \\(Example CA\\), a certificate of your own\\|$`))
+    expect(calls).toEqual(['served_cert 127.0.0.1:443', 'served_cert 127.0.0.1:443'])
+  })
+
+  it('fails a name the certificate does not cover', () => {
+    const { lines } = run({ own: true, dns4, cert: cert('one.pem', 90, '/O=Example CA/CN=chat.example.com', ['chat.example.com']) }, 'check_tls')
+    expect(lines[1]).toMatch(/^FAIL\|db\.chat\.example\.com\|the certificate CADDY_TLS names does not cover it \(.*Example CA.*\)\|/)
+    expect(lines[1].endsWith(`|${fix}, with db.chat.example.com among its names (a wildcard covers one level)`)).toBe(true)
+  })
+
+  it('warns before it expires and fails near the end, without renewal advice', () => {
+    let { lines } = run({ own: true, dns4, cert: cert('soon.pem', 15, '/O=Example CA/CN=chat.example.com', both) }, 'check_tls')
+    expect(lines[0]).toMatch(new RegExp(`^WARN\\|chat\\.example\\.com\\|expires in 1[45] days; Caddy does not renew a certificate of your own\\|${fix}$`))
+    ;({ lines } = run({ own: true, dns4, cert: cert('end.pem', 5, '/O=Example CA/CN=chat.example.com', both) }, 'check_tls'))
+    expect(lines[0]).toMatch(new RegExp(`^FAIL\\|chat\\.example\\.com\\|expires in [45] days \\(.*\\); Caddy does not renew a certificate of your own\\|${fix}$`))
+    expect(lines.join('\n')).not.toMatch(/Let's Encrypt|renewal is failing|renews 30 days/)
+  })
+
+  it('fails Caddy\'s internal CA and no certificate in its own words', () => {
+    let { lines } = run({ own: true, dns4, cert: cert('caddy.pem', 1, '/CN=Caddy Local Authority - ECC Intermediate', both) }, 'check_tls')
+    expect(lines[0]).toBe("FAIL|chat.example.com|served by Caddy's internal CA, not the certificate CADDY_TLS names|harmony logs caddy")
+    ;({ lines } = run({ own: true, dns4 }, 'check_tls'))
+    expect(lines[0]).toBe('FAIL|chat.example.com|no certificate served|harmony logs caddy: Caddy loads the certificate and key CADDY_TLS names, paths inside the caddy container')
+  })
+
+  it('keeps Let\'s Encrypt\'s checks for an email', () => {
+    const { lines, calls } = run({ internal: false, dns4, cert: cert('le.pem', 15, '/O=Let\'s Encrypt/CN=chat.example.com', both) }, 'check_tls')
+    expect(lines[0]).toMatch(/^WARN\|chat\.example\.com\|expires in 1[45] days; Caddy renews 30 days ahead\|harmony logs caddy$/)
+    expect(calls[0]).toBe('served_cert chat.example.com:443')
+  })
+
+  it('reads DNS without Let\'s Encrypt\'s rules: a proxy in front passes, an AAAA record needs no issuance', () => {
+    const { lines } = run(
+      { own: true, setup: 'public', dns4: { 'chat.example.com': CLOUDFLARE, 'db.chat.example.com': PUBLIC4 }, dns6: { 'db.chat.example.com': '2001:db8::9' } },
+      'check_dns',
+    )
+    expect(lines).toEqual([
+      `OK|chat.example.com|${CLOUDFLARE}, not this server (${PUBLIC4}): served through a proxy, which a certificate of your own allows|`,
+      'WARN|db.chat.example.com|has AAAA 2001:db8::9 but this server has no public IPv6: clients that try IPv6 first do not reach it|remove the AAAA record of db.chat.example.com',
+    ])
+    expect(run({ own: true, setup: 'public' }, 'check_dns').lines[0]).toBe(`FAIL|chat.example.com|no DNS record|create: A chat.example.com -> ${PUBLIC4}`)
+    expect(run({ own: true, setup: 'lan' }, 'check_dns').lines[0]).toMatch(/^WARN\|chat\.example\.com\|no DNS record\|/)
+  })
+
+  it('reads Cloudflare\'s answers for a certificate of its own', () => {
+    const url = 'https://chat.example.com/.well-known/nodeinfo'
+    expect(explain({ own: true }, '526', `HTTP/2 526\\r\\n${CF}`, url)).toBe(
+      'Cloudflare refuses the certificate Caddy serves (HTTP 526)|the certificate CADDY_TLS names has expired, does not cover chat.example.com, or comes from a CA Cloudflare does not trust: ' +
+        'replace it (a public CA, or a Cloudflare Origin CA certificate), or Cloudflare, SSL/TLS: encryption mode Full',
+    )
+    expect(explain({ own: true }, '308', `HTTP/2 308\\r\\nlocation: ${url}\\r\\n${CF}`, url)).toMatch(
+      /encryption mode Full \(strict\), or Full for a certificate whose CA Cloudflare does not trust, not Flexible$/,
+    )
   })
 })

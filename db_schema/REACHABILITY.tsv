@@ -600,9 +600,12 @@ federation_category_recipients	definer	TABLE(instance text, member_ap_ids text[]
 federation_channel_recipients	definer	TABLE(instance text, member_ap_ids text[], member_count integer, shared_inbox text)	service_role	client	rpc in federation-backend/src/utils/federationUtils.ts
 federation_conversation_access	definer	boolean	service_role	client	named in federation-backend/src/__tests__/messageObjectAccess.test.ts, federation-backend/src/activitypub/postAccess.ts
 federation_drive_link_files	definer	TABLE(link_token text, file_id uuid, path text, name text, mime_type text, size_bytes bigint, server_share boolean)	service_role	client	rpc in federation-backend/src/activitypub/driveLinkFiles.ts
+federation_due_deliveries	invoker	SETOF federation_delivery_queue	service_role	client	rpc in federation-backend/src/activitypub/DeliveryQueue.ts
 federation_group_access	definer	TABLE(is_public boolean, member_id uuid, everyone_channel_ids uuid[], member_channel_ids uuid[])	service_role	client	rpc in federation-backend/src/activitypub/groupAccess.ts
 federation_history_cutoffs	definer	jsonb	service_role	client	rpc in federation-backend/src/activitypub/groupAccess.ts
 federation_media_access	definer	boolean	service_role	client	rpc in federation-backend/src/routes/media.ts
+federation_paced_after	invoker	timestamp with time zone	service_role	client	rpc in federation-backend/src/activitypub/DeliveryQueue.ts
+federation_paced_hold	invoker	integer	service_role	client	rpc in federation-backend/src/activitypub/DeliveryQueue.ts
 federation_post_access	definer	boolean	service_role	client	named in federation-backend/src/__tests__/postObjectAccess.test.ts, federation-backend/src/activitypub/postAccess.ts
 federation_room_media_access	definer	boolean	service_role	client	called by federation_media_access
 federation_server_directory	invoker	TABLE(id uuid, slug text, name text, description text, icon text, banner text, category text, created_at timestamp with time zone, updated_at timestamp with time zone, member_count bigint, total_count bigint)	service_role	client	rpc in federation-backend/src/activitypub/serverDirectory.ts

@@ -988,9 +988,12 @@ const saveRole = async () => {
   
   saving.value = true
   try {
+    // The colour is sent only when picked: a stored colour roleColor refuses draws as the
+    // default here and stays stored.
+    const picked = editForm.value.color !== formOf(role).color
     const updated = await roleService.updateRole(role.id, {
       name: editForm.value.name,
-      color: editForm.value.color,
+      ...(picked ? { color: editForm.value.color } : {}),
       hoist: editForm.value.hoist,
       mentionable: editForm.value.mentionable,
       permissions: permissionsArrayToObject(editForm.value.permissions),

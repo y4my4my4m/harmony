@@ -1,6 +1,6 @@
-// Journey: a forum lists its posts in place of a message list. Opening it reads no message page
-// and joins no channel-messages topic for it; a text channel opened from it, and the forum again
-// after that, load as before.
+// Journey: a forum lists its posts in place of a message list. Opening it reads no message page;
+// its channel-messages topic is joined for its posts' reactions and poll votes only. A text channel
+// opened from it, and the forum again after that, load as before.
 //
 // Realtime here is FakeRealtime: the e2e stack runs none.
 
@@ -69,7 +69,7 @@ test.afterAll(async () => {
   await deleteUser(admin, owner)
 })
 
-test('opening a forum reads no message page and joins no message topic for it', async ({ page }) => {
+test('opening a forum reads no message page and joins its topic for reactions and votes only', async ({ page }) => {
   test.setTimeout(150_000)
   const fake = await FakeRealtime.attach(page)
   const reads = countReads(page, forum)
@@ -86,17 +86,18 @@ test('opening a forum reads no message page and joins no message topic for it', 
     await expect.poll(() => fake.joined.has(generalTopic), { timeout: 15_000 }).toBe(false)
     await page.waitForTimeout(2_000)
     expect(reads).toEqual({ pages: 0, selects: 0 })
-    expect(fake.joinsOf(forumTopic)).toHaveLength(0)
+    expect(fake.joinsOf(forumTopic)).toHaveLength(1)
   })
 
   await test.step('the text channel loads from the forum, and the forum again reads nothing', async () => {
     await row(page, server.generalChannelId).click()
     await expect(messageList(page).getByText(`general ${stamp}`)).toHaveCount(1, { timeout: 15_000 })
     await expect.poll(() => fake.joined.has(generalTopic), { timeout: 15_000 }).toBe(true)
+    expect(fake.joined.has(forumTopic)).toBe(false)
     await row(page, forum).click()
     await expect(forumView(page).locator('.forum-post-title')).toHaveCount(1, { timeout: 30_000 })
     await page.waitForTimeout(2_000)
     expect(reads).toEqual({ pages: 0, selects: 0 })
-    expect(fake.joinsOf(forumTopic)).toHaveLength(0)
+    expect(fake.joinsOf(forumTopic)).toHaveLength(2)
   })
 })

@@ -28,9 +28,10 @@ const XID8 = /^\d{1,20}$/
 const HOLD_MAX_MS = 10 * 60 * 1000
 // bot_gateway_feeds (20261214100003): where each feed of each gateway stopped.
 const POSITIONS = 'bot_gateway_feeds'
-// A feed that resumes holds its first pass this long, so bots reconnecting after the restart receive
-// what changed meanwhile. A Discord bridge retries 2, 4, 8, 16, 32, then 60 s apart, +-20%: 72 s at
-// most (bridge HarmonyClient reconnectBackoff).
+// A feed that resumes holds the rows stamped before its start this long, so bots reconnecting after
+// the restart receive what changed meanwhile; rows stamped since go out at once. A Discord bridge
+// retries 2, 4, 8, 16, 32, then 60 s apart, +-20%: 72 s at most (bridge HarmonyClient
+// reconnectBackoff).
 const RESUME_GRACE_MS = 75_000
 // A feed that hands nothing over saves its cursor at most this often.
 const SAVE_IDLE_MS = 60_000
@@ -98,7 +99,8 @@ function reason(error: unknown): string {
  * The cursor, the floor, the keys handed over in the window and the rows held are saved in
  * bot_gateway_feeds after a poll that handed rows over, SAVE_IDLE_MS apart otherwise, and on close.
  * A feed resumed from them hands over what changed after them; a crash between a handover and its
- * save hands those rows over again.
+ * save hands those rows over again. For RESUME_GRACE_MS a resumed feed reads only the rows stamped
+ * at or after its start, from that start on every pass, and leaves the cursor in place.
  */
 export class StampFeed<T extends Record<string, unknown>> {
   private readonly page: number
@@ -111,10 +113,12 @@ export class StampFeed<T extends Record<string, unknown>> {
   private floorMicros = 0
   /** The database clock a first start takes; null until resume(). */
   private firstStart: string | null = null
-  /** Date.now() before which a resumed feed reads nothing. */
+  /** Date.now() before which a resumed feed reads only the rows stamped at or after firstStart. */
   private holdUntil = 0
   /** The unfinished pass: the position its next read follows, and the snapshot it started under. */
   private pass: { at: string; id: string; snapshot: Snapshot } | null = null
+  /** The unfinished pass over the rows stamped at or after firstStart, while the feed holds. */
+  private livePass: { at: string; id: string } | null = null
   /** Clocks of finished passes whose transactions may still be running, oldest first. */
   private checkpoints: Array<{ clockMicros: number; next: bigint }> = []
   private holding = false
@@ -221,21 +225,23 @@ export class StampFeed<T extends Record<string, unknown>> {
 
   private async pollOnce(handle: (rows: T[]) => Promise<ReadonlyArray<FeedFailure<T>> | void>): Promise<void> {
     if (this.cursorMicros === null && (this.firstStart === null || !(await this.restore()))) return
-    if (Date.now() < this.holdUntil) return
-    await this.read(handle)
+    await this.read(handle, Date.now() < this.holdUntil)
     if (this.unsaved || (this.cursorMicros !== this.savedCursor && Date.now() - this.savedAt >= SAVE_IDLE_MS)) {
       await this.save()
     }
   }
 
-  private async read(handle: (rows: T[]) => Promise<ReadonlyArray<FeedFailure<T>> | void>): Promise<void> {
+  /** A pass's next pages. `live`: the hold's pass, which moves no cursor. */
+  private async read(handle: (rows: T[]) => Promise<ReadonlyArray<FeedFailure<T>> | void>, live: boolean): Promise<void> {
     const { name, rpc, column, key } = this.opts
-    if (!this.pass) {
+    if (live) {
+      this.livePass ??= { at: microsTimestamp(timestampMicros(this.firstStart!)), id: NIL_UUID }
+    } else if (!this.pass) {
       const snapshot = await this.snapshot()
       if (!snapshot) return
       this.pass = { at: microsTimestamp(this.windowStart()), id: NIL_UUID, snapshot }
     }
-    const pass = this.pass
+    const pass = live ? this.livePass! : this.pass!
     for (let page = 0; page < this.pagesPerTick; page++) {
       if (this.closed) return
       const { data, error } = await supabase
@@ -250,14 +256,18 @@ export class StampFeed<T extends Record<string, unknown>> {
         const micros = timestampMicros(String(row[column]))
         return micros > this.floorMicros && this.seen.get(String(row[key])) !== micros
       })
-      if (fresh.length > 0 && (await this.handOver(fresh, handle)) > 0) return
+      if (fresh.length > 0 && (await this.handOver(fresh, handle, live)) > 0) return
       const last = rows[rows.length - 1]
       if (last) {
         pass.at = String(last[column])
         pass.id = String(last[key])
       }
       if (rows.length < this.page) {
-        this.finish(pass.snapshot)
+        if (live) {
+          this.livePass = null
+          return
+        }
+        this.finish(this.pass!.snapshot)
         this.pass = null
         this.prune()
         return
@@ -324,10 +334,14 @@ export class StampFeed<T extends Record<string, unknown>> {
     this.cursorMicros = cursor
   }
 
-  /** Marks the rows `handle` delivers or that used their attempts; the number left for the next poll. */
+  /**
+   * Marks the rows `handle` delivers or that used their attempts; the number left for the next poll.
+   * A `live` page keeps the attempts of rows held for the pass that follows the hold.
+   */
   private async handOver(
     fresh: T[],
     handle: (rows: T[]) => Promise<ReadonlyArray<FeedFailure<T>> | void>,
+    live: boolean,
   ): Promise<number> {
     const { name, column, key } = this.opts
     let failed: ReadonlyArray<FeedFailure<T>>
@@ -355,8 +369,9 @@ export class StampFeed<T extends Record<string, unknown>> {
       }
       this.seen.delete(id)
       this.seen.set(id, micros)
+      if (live) this.failures.delete(id)
     }
-    if (held === 0) this.failures.clear()
+    if (held === 0 && !live) this.failures.clear()
     return held
   }
 

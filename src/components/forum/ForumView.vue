@@ -753,7 +753,9 @@ const readStarters = async () => {
 
 const channelThreadIds = computed(() =>
   threadsStore.channelThreads(props.channelId, { includeArchived: true }).map((thread) => thread.id))
-watch(channelThreadIds, (ids, previous) => {
+// A forum switch changes the ids as well: the switch's own read lists the forum opened.
+watch([() => props.channelId, channelThreadIds], ([channelId, ids], [switchedFrom, previous]) => {
+  if (channelId !== switchedFrom) return
   const known = new Set([...posts.value, ...closedPosts.value].map((p) => p.id))
   const before = new Set(previous ?? [])
   const arrived = ids.filter((id) => !known.has(id) && !before.has(id) && !isOptimisticThreadId(id))
@@ -807,6 +809,11 @@ watch(() => props.channelId, () => {
   showClosed.value = false
   heldArrivals.clear()
   starterWanted.clear()
+  // A refresh due for the forum left behind would read this one's list a second time.
+  if (reloadTimer) clearTimeout(reloadTimer)
+  reloadTimer = null
+  reloadClosed = false
+  reloadPrune = false
   // The list is read beside the settings, under the viewer's pick or the forum's default sort.
   readView()
   void readSettings(false)

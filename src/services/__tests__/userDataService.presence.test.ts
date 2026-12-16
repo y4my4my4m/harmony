@@ -184,14 +184,18 @@ describe('presence', () => {
       expect(beats.every((c) => c.args.p_idle === true && !('p_status' in c.args))).toBe(true)
     })
 
-    it('an instance without presence-platforms takes the three-argument call, idle as away', async () => {
+    it('an instance without presence-platforms takes the three-argument call, the account status in it', async () => {
       caps.presencePlatforms = false
       try {
         await userDataService.initializeBackgroundFeatures()
-        await idle(true)
-        expect(lastHeartbeat()).toEqual({ p_device_id: 'tab-1', p_status: UserStatus.Away, p_is_mobile: false })
-        await idle(false)
-        expect(lastHeartbeat()).toEqual({ p_device_id: 'tab-1', p_status: UserStatus.Online, p_is_mobile: false })
+        input.last = Date.now()
+        db.calls.length = 0
+        activityTracker.dispatchEvent(new CustomEvent('idle-change', { detail: { idle: true } }))
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        expect(user(ME)?.isIdle).toBe(true)
+        expect(db.calls.filter((c) => c.fn === 'presence_heartbeat' || c.fn === 'presence_offline')).toEqual([])
+        activityTracker.dispatchEvent(new CustomEvent('idle-change', { detail: { idle: false } }))
+        await vi.waitFor(() => expect(lastHeartbeat()).toEqual({ p_device_id: 'tab-1', p_status: UserStatus.Online, p_is_mobile: false }))
       } finally {
         caps.presencePlatforms = true
       }

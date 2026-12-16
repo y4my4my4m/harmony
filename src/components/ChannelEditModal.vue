@@ -318,6 +318,11 @@ const editedSlowmode = computed(() => SLOWMODE_STEPS[slowmodeIndex.value] ?? 0)
 const slowmodeLabel = computed(() => formatSlowmode(t, editedSlowmode.value, 'short'))
 const slowmodeSpoken = computed(() => formatSlowmode(t, editedSlowmode.value, 'long'))
 
+// The channel as this dialog last saved it while open; the parent's object predates the save.
+// `updated` carries it as the dialog closes, after any discard prompt.
+const savedChannel = ref<Channel | null>(null)
+const shownChannel = computed(() => savedChannel.value ?? props.channel)
+
 // The name follows its type's rule (utils/channelName.ts) as it is typed. A name left untouched
 // is saved as it is.
 // The cap counts code points, as char_length does; maxlength would count UTF-16 units.
@@ -331,7 +336,7 @@ const onNameInput = (event: Event) => {
   if (input.value !== editedName.value) input.value = editedName.value
 }
 const nameToSave = computed(() => {
-  if (editedName.value.trim() === (props.channel?.name ?? '').trim()) return editedName.value.trim()
+  if (editedName.value.trim() === (shownChannel.value?.name ?? '').trim()) return editedName.value.trim()
   return finalizeChannelNameFor(props.channel?.type, editedName.value)
 })
 
@@ -353,6 +358,7 @@ const generalDirty = computed(() =>
   || slowmodeIndex.value !== savedGeneral.value.slowmodeIndex)
 
 const closeModal = () => {
+  if (savedChannel.value) emit('updated', savedChannel.value)
   emit('close')
 }
 
@@ -394,15 +400,16 @@ const { titleId } = useDialog({
 })
 
 const saveChanges = async () => {
-  if (!props.channel || !isValidName.value || isLoading.value) return
+  const channel = shownChannel.value
+  if (!channel || !isValidName.value || isLoading.value) return
   
   const trimmedName = nameToSave.value
   const trimmedDescription = editedDescription.value?.trim() || null
-  const currentSlowmode = props.channel.slowmode_seconds ?? 0
+  const currentSlowmode = channel.slowmode_seconds ?? 0
   const slowmodeChanged = editedSlowmode.value !== currentSlowmode
 
-  if (trimmedName === props.channel.name && trimmedDescription === props.channel.description && !slowmodeChanged) {
-    closeModal()
+  if (trimmedName === channel.name && trimmedDescription === channel.description && !slowmodeChanged) {
+    closeAfterSave(channel)
     return
   }
   
@@ -410,7 +417,7 @@ const saveChanges = async () => {
   
   try {
     await serverChannelStore.updateChannel({
-      id: props.channel.id,
+      id: channel.id,
       name: trimmedName,
       // null clears the stored description.
       description: trimmedDescription,
@@ -418,13 +425,13 @@ const saveChanges = async () => {
     })
     
     const updatedChannel = { 
-      ...props.channel, 
+      ...channel,
       name: trimmedName, 
       description: trimmedDescription,
       slowmode_seconds: editedSlowmode.value
     } as any
-    emit('updated', updatedChannel)
-    closeModal()
+    savedChannel.value = updatedChannel
+    closeAfterSave(updatedChannel)
   } catch (error: any) {
     debug.error('Failed to update channel:', error)
     const toast = useToast()
@@ -432,6 +439,13 @@ const saveChanges = async () => {
   } finally {
     isLoading.value = false
   }
+}
+
+// General as saved is clean; unsaved Permissions or Forum edits ask before the dialog closes
+// over them, and Cancel keeps it open with them.
+function closeAfterSave(saved: Channel) {
+  resetGeneral(saved)
+  requestClose()
 }
 
 function resetGeneral(channel: Channel) {
@@ -444,12 +458,14 @@ function resetGeneral(channel: Channel) {
 
 // Watch for channel changes to reset form
 watch(() => props.channel, (newChannel) => {
+  savedChannel.value = null
   if (newChannel) resetGeneral(newChannel)
 }, { immediate: true })
 
 // Reopening starts from the saved values: discarded edits do not come back.
 watch(() => props.show, (isVisible) => {
   if (isVisible) {
+    savedChannel.value = null
     if (props.channel) resetGeneral(props.channel)
     nextTick(() => {
       nameInput.value?.focus()

@@ -90,7 +90,7 @@ While you are online only from a phone or tablet (the Android or iOS app, or a p
 
 **User settings** → **Privacy** → **Presence** → **Show when I'm on my phone** turns the phone off: others then see the dot wherever you are. It is on by default.
 
-Each device you use counts on its own. A device goes idle after five minutes without input, and a phone as soon as the app goes to the background; you show as **Away** once every device is idle, and as offline once none is open. A status you choose yourself applies on every device.
+Each device you use counts on its own. A device goes idle after five minutes without input, and a phone two minutes after the app goes to the background; you show as **Away** once every device is idle, and as offline once none is open. A status you choose yourself applies on every device.
 
 ## End-to-end encryption
 

@@ -24,7 +24,9 @@ import { releaseFloatingVideo } from '@/composables/useFloatingVideo';
 import { clearHistoryCutoffs } from '@/services/channelHistoryCutoff';
 import { useProfileStore } from '@/stores/useProfile';
 import { NEWER_PAGE, acceptsLiveRow, appendNewer, cursorOf, isPendingRow, mergeTail, newestPersisted } from '@/utils/messageWindow';
-import { forgetAnswered, gapCursor, joinUnderWay, leavesHole, noteAnswered, noteDelivered, pollIdsOf, rereadHeldRows } from '@/stores/shared/gapFill';
+import { LIST_START, forgetAnswered, gapCursor, joinUnderWay, leavesHole, noteAnswered, noteDelivered, pollIdsOf, rereadHeldRows } from '@/stores/shared/gapFill';
+import { forgetJoinedThreads } from '@/stores/shared/joinedThreads';
+import { isForumChannel } from '@/utils/forumChannel';
 
 // Newest-page loads started by prefetchChannelMessages, by channel id.
 const pendingPrefetch = new Map<string, Promise<void>>();
@@ -42,11 +44,13 @@ const CATCH_UP_LIMIT = 50;
 /** Rows per page of a channel held in messageCache only (loadCachedChannelPage). */
 const CACHED_PAGE_LIMIT = 30;
 
-/** Cursor of a list that holds its channel from the start: every row is after it. */
-const CHANNEL_START = { id: '', created_at: new Date(0) } as Pick<Message, 'id' | 'created_at'>;
-
 // Channel whose catch-up read is its topic's join read (_showFreshCache).
 let catchUpAtJoin: string | null = null;
+
+// Channel shown from its cache entry before its topic joined: the join re-reads the held rows, as a
+// rejoin does. Edits, deletes, pins, reactions and votes made while the channel was not joined
+// reach no transport.
+let rereadAtJoin: string | null = null;
 
 export const useChatStore = defineStore('chat', {
   state: () => ({
@@ -456,6 +460,9 @@ export const useChatStore = defineStore('chat', {
       } else {
         void this.revalidateRecentMessages(channelId);
       }
+      if (realtimeConnectionManager.getSubscriptionStatus(`channel-messages-${channelId}`) !== 'connected') {
+        rereadAtJoin = channelId;
+      }
       void this._refreshRemoteChannel(channelId);
       return true;
     },
@@ -488,22 +495,29 @@ export const useChatStore = defineStore('chat', {
      * sequential lookups.
      */
     _knownIsRemote(channelId: string): boolean | undefined {
+      const channel = this._knownChannel(channelId);
+      if (!channel) return undefined;
+      const server = useServerChannelStore().servers.find(s => s.id === channel.server_id);
+      return channel.is_remote === true || server?.is_local_server === false;
+    },
+
+    /** The channel's row in the open server or a cached server structure. */
+    _knownChannel(channelId: string) {
       const serverChannelStore = useServerChannelStore();
-      const channel = serverChannelStore.channels.find(c => c.id === channelId)
+      return serverChannelStore.channels.find(c => c.id === channelId)
         ?? Object.values(serverChannelStore._structureCacheByServer)
           .flatMap(s => s.channels)
           .find(c => c.id === channelId);
-      if (!channel) return undefined;
-      const server = serverChannelStore.servers.find(s => s.id === channel.server_id);
-      return channel.is_remote === true || server?.is_local_server === false;
     },
 
     /**
      * Loads a channel's newest page into messageCache without touching the
-     * on-screen list, so opening the channel takes the cache path.
+     * on-screen list, so opening the channel takes the cache path. A forum
+     * shows its posts, not this page (ChatView), and is not read.
      */
     prefetchChannelMessages(channelId: string): Promise<void> {
       if (!channelId || channelId === this.currentChannelId) return Promise.resolve();
+      if (isForumChannel(this._knownChannel(channelId))) return Promise.resolve();
       const cached = this.messageCache.get(channelId);
       if (cached && Date.now() - cached.lastFetchedAt.getTime() < this.cacheValidityDuration) {
         return Promise.resolve();
@@ -814,7 +828,9 @@ export const useChatStore = defineStore('chat', {
       this.fetchingReplyMessages.clear();
       pendingPrefetch.clear();
       cacheEpoch++;
+      rereadAtJoin = null;
       forgetAnswered();
+      forgetJoinedThreads();
       clearHistoryCutoffs();
       debug.log('Cleared all message caches');
     },
@@ -1158,6 +1174,7 @@ export const useChatStore = defineStore('chat', {
       if (this.realtimeChannelId) {
         realtimeConnectionManager.unsubscribe(`channel-messages-${this.realtimeChannelId}`);
       }
+      if (rereadAtJoin === this.realtimeChannelId) rereadAtJoin = null;
       this.realtimeChannelId = null;
       catchUpAtJoin = null;
     },
@@ -1383,14 +1400,16 @@ export const useChatStore = defineStore('chat', {
       // Rows committed while the topic was not joined reach no transport: on the first join, those
       // after the first page; on a rejoin, those of the drop. The read starts after the newest
       // delivered row, so it runs while the list is this channel's; rows land through
-      // addMessageToCache, which places them by channel. A rejoin also re-reads the held rows,
-      // their reactions and their polls: edits, deletes, pins, reactions and votes of the drop
-      // are not replayed either.
+      // addMessageToCache, which places them by channel. A rejoin, and the first join of a list
+      // shown from the cache, also re-read the held rows, their reactions and their polls: edits,
+      // deletes, pins, reactions and votes of the drop or the absence are not replayed either.
       let joined = false;
       const fillGap = async () => {
         const rejoin = joined;
         joined = true;
         if (catchUpAtJoin === channelId) catchUpAtJoin = null;
+        const reread = rejoin || rereadAtJoin === channelId;
+        if (rereadAtJoin === channelId) rereadAtJoin = null;
         debug.log('Channel joined, gap-filling missed messages for:', channelId, { rejoin });
         try {
           if (store.currentChannelId !== channelId) return;
@@ -1398,7 +1417,7 @@ export const useChatStore = defineStore('chat', {
           if (!store.hasNewerMessages) {
             // A list that holds the channel from its start (an empty channel) reads every row.
             const delivered = gapCursor(store.messages);
-            const cursor = delivered ?? (store.allMessagesLoaded ? CHANNEL_START : undefined);
+            const cursor = delivered ?? (store.allMessagesLoaded ? LIST_START : undefined);
             const after = cursorOf(cursor);
             if (!cursor || !after) {
               await store.reloadNewestPage(channelId);
@@ -1417,7 +1436,7 @@ export const useChatStore = defineStore('chat', {
               }
             }
           }
-          if (!rejoin || store.currentChannelId !== channelId) return;
+          if (!reread || store.currentChannelId !== channelId) return;
           const held = store.messages.filter((m: Message) => !isPendingRow(m));
           if (held.length) void useReactionsStore().fetchMultipleMessageReactions(held.map((m: Message) => m.id), true).catch(() => {});
           const polls = useMessagePollsStore();

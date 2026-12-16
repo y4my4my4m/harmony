@@ -24,13 +24,16 @@ vi.mock('../utils/ssrfProtection.js', () => ({
 
 const { linkPreviewService } = await import('../services/LinkPreviewService.js')
 
-/** Documents by URL; any other URL answers 404. */
-function serve(docs: Record<string, unknown>) {
-  signedApFetch.mockImplementation(async (url: string) => {
+/** Documents by URL; any other URL answers 404. `redirects`: a URL whose answer is served from another. */
+function serve(docs: Record<string, unknown>, redirects: Record<string, string> = {}) {
+  signedApFetch.mockImplementation(async (asked: string) => {
+    const url = redirects[asked] ?? asked
     const doc = docs[url]
-    return doc
+    const response = doc
       ? new Response(JSON.stringify(doc), { status: 200, headers: { 'content-type': 'application/activity+json' } })
       : new Response('', { status: 404 })
+    if (url !== asked) Object.defineProperty(response, 'url', { value: url })
+    return response
   })
 }
 
@@ -41,6 +44,8 @@ const person = (id: string, name: string) => ({
 })
 let n = 0
 const host = () => `https://site${++n}.test`
+/** URLs read for objects, NodeInfo left out. */
+const reads = () => signedApFetch.mock.calls.map((c) => c[0] as string).filter((u) => !u.endsWith('/.well-known/nodeinfo'))
 
 beforeEach(() => {
   signedApFetch.mockReset()
@@ -78,6 +83,65 @@ describe('the author of a fediverse post card', () => {
     expect(preview.fediverse).toMatchObject({ authorName: 'Unknown', authorHandle: '', authorUrl: noteUrl, content: '<p>forged</p>' })
     expect(preview.fediverse?.authorAvatar).toBeUndefined()
     expect(signedApFetch.mock.calls.map((c) => c[0])).not.toContain(`${victim}/users/vic`)
+  })
+
+  it('is none for a page serving a Note whose id is on another host, which does not serve it there', async () => {
+    const evil = host()
+    const victim = host()
+    const pageUrl = `${evil}/notes/1`
+    serve({
+      [pageUrl]: {
+        '@context': AS, id: `${victim}/users/vic/statuses/1`, type: 'Note',
+        attributedTo: `${victim}/users/vic`, content: '<p>forged</p>',
+      },
+      [`${victim}/users/vic`]: person(`${victim}/users/vic`, 'Victim'),
+    })
+    const preview = await linkPreviewService.getPreview(pageUrl)
+    expect(preview.provider).toBe('fediverse-post')
+    expect(preview.title).toBe('Unknown')
+    expect(preview.icon).toBeUndefined()
+    expect(preview.siteName).toBe(new URL(evil).hostname)
+    expect(preview.fediverse).toMatchObject({ authorName: 'Unknown', authorHandle: '', content: '<p>forged</p>' })
+    expect(reads()).toEqual([pageUrl, `${victim}/users/vic/statuses/1`])
+  })
+
+  it('for a page serving a Note whose id is elsewhere, is that of the Note its id serves, with that Note\'s text', async () => {
+    const evil = host()
+    const victim = host()
+    const pageUrl = `${evil}/notes/1`
+    const realUrl = `${victim}/users/vic/statuses/1`
+    serve({
+      [pageUrl]: { '@context': AS, id: realUrl, type: 'Note', attributedTo: `${victim}/users/vic`, content: '<p>forged</p>' },
+      [realUrl]: { '@context': AS, id: realUrl, type: 'Note', attributedTo: `${victim}/users/vic`, content: '<p>said by vic</p>' },
+      [`${victim}/users/vic`]: person(`${victim}/users/vic`, 'Victim'),
+    })
+    const preview = await linkPreviewService.getPreview(pageUrl)
+    expect(preview.title).toBe('Victim')
+    expect(preview.fediverse).toMatchObject({ authorName: 'Victim', content: '<p>said by vic</p>' })
+  })
+
+  it('is the account of a post page whose Note has another id on its host, read from that id (Mastodon /@user/<id>)', async () => {
+    const base = host()
+    const pageUrl = `${base}/@ann/1`
+    const noteUrl = `${base}/users/ann/statuses/1`
+    const note = { '@context': AS, id: noteUrl, type: 'Note', attributedTo: `${base}/users/ann`, content: '<p>mine</p>' }
+    serve({ [pageUrl]: note, [noteUrl]: note, [`${base}/users/ann`]: person(`${base}/users/ann`, 'Ann') })
+    const preview = await linkPreviewService.getPreview(pageUrl)
+    expect(preview.title).toBe('Ann')
+    expect(preview.fediverse).toMatchObject({ authorHandle: `@ann@${new URL(base).hostname}`, content: '<p>mine</p>' })
+  })
+
+  it('is the account of a Note served from its own id after a redirect to another host', async () => {
+    const short = host()
+    const base = host()
+    const noteUrl = `${base}/notes/1`
+    serve({
+      [noteUrl]: { '@context': AS, id: noteUrl, type: 'Note', attributedTo: `${base}/users/ann`, content: '<p>mine</p>' },
+      [`${base}/users/ann`]: person(`${base}/users/ann`, 'Ann'),
+    }, { [`${short}/x`]: noteUrl })
+    const preview = await linkPreviewService.getPreview(`${short}/x`)
+    expect(preview.title).toBe('Ann')
+    expect(reads()).toEqual([`${short}/x`, `${base}/users/ann`])
   })
 
   it('is none for a Video naming an account of another host', async () => {

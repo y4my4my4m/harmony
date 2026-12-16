@@ -5,8 +5,9 @@
 #   https://{$DB_DOMAIN}       Supabase API gateway (Kong)
 #   https://{$LIVEKIT_DOMAIN}  LiveKit, defined only when ENABLE_VOICE=true
 #
-# {$CADDY_TLS} is a contact email (public ACME) or the word "internal" (Caddy's
-# local CA, for LAN/NAS without public DNS).
+# {$CADDY_TLS} is a contact email (public ACME), the word "internal" (Caddy's
+# local CA, for LAN/NAS without public DNS), or a certificate and key file pair
+# (paths inside the caddy container), which Caddy neither obtains nor renews.
 #
 # Routing mirrors dev/nginx-harmony.template.conf location by location. nginx
 # matches paths case-sensitively, hence path_regexp below where Caddy's `path`

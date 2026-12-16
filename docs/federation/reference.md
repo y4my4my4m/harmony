@@ -216,7 +216,7 @@ A channel entry also carries, each only when it holds:
 
 A copy stores them display-only as `channels.host_flags` and `channel_categories.host_flags`: a lock or private mark on the channel, the voice channel's and composer's refusal explained. Encryption settings and permission overrides on the copy stay empty: a client would encrypt to local members only, and an `@everyone` deny there hides the channel. Every channel document of a Group replaces the stored value, so a flag the host turned off is an absent property. A Group without them (Harmony before 1.9.5) leaves a copy with none. A channel's `Add` and `Update` carry the same properties, and a read that fails on the host sends no document instead of one without them.
 
-Each `harmony:roles` entry is a `harmony:Role` with `id` (`/servers/<uuid>/roles/<role uuid>`), `name`, `color` (`#rrggbb` or null), `position`, `hoist`, `mentionable` and, when set, `unicodeEmoji`. Permission bits are not sent: a member instance shows the roles, the host enforces them.
+Each `harmony:roles` entry is a `harmony:Role` with `id` (`/servers/<uuid>/roles/<role uuid>`), `name`, `color` (`#rgb`, `#rrggbb`, `#rrggbbaa` or null; Harmony before 1.9.10 reads `#rrggbb` only), `position`, `hoist`, `mentionable` and, when set, `unicodeEmoji`. Permission bits are not sent: a member instance shows the roles, the host enforces them.
 
 A member instance stores the roles on its copy display-only, with no permissions, and deletes a role of the Group the list no longer names; it reads the pins of a channel whose `harmony:pins` differs from what its copy holds. A Group without these properties (Harmony before 1.9.1) leaves the copy's roles and pins as they are.
 
@@ -582,7 +582,7 @@ A `Video` is recognised by its type, whatever host serves it. It is stored as a 
 
 The post plays in Harmony's player from those files, in a `<video>` element whose `<source>` list is `sources`. PeerTube's embed page (`embedUrl`) is not framed: a `Video` can name any host, and a frame would run that host's script inside the apps. A browser without HLS plays the MP4 file. Firefox reads a fragmented file without a duration; the player takes the stored `duration`.
 
-Timelines, threads, profiles and chat messages draw the stored post with one component, so the video plays the same in each. A link to a video in a chat message is previewed as a fediverse post (`provider: "fediverse-post"`, `fediverse.platform` the NodeInfo software name of the link's origin), and the message shows the stored post with its actions. A link preview reads any post object through the same conversion as the inbox. Its card names the author only when that account is on the object's host.
+Timelines, threads, profiles and chat messages draw the stored post with one component, so the video plays the same in each. A link to a video in a chat message is previewed as a fediverse post (`provider: "fediverse-post"`, `fediverse.platform` the NodeInfo software name of the link's origin), and the message shows the stored post with its actions. A link preview reads any post object through the same conversion as the inbox. Its card names the author only when the object was served from its own id, read there once when the link serves it from another URL, and that account is on the object's host.
 
 What a local account's actions send to the video's instance, and what PeerTube does with them:
 

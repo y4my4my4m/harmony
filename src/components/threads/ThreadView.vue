@@ -412,6 +412,7 @@ import {
   mergeFreshThreadMessages,
   landThreadReply,
   fillThreadGap,
+  noteAnsweredReply,
   type StoredThread,
 } from '@/stores/useThreads'
 import { getRandomId } from '@/stores/shared/optimisticMessages'
@@ -424,7 +425,7 @@ import type { ThreadWithDetails } from '@/services/ThreadService'
 import type { FilePreviewData } from '@/components/FilePreview.vue'
 import { attachmentParts, mediaRoom } from '@/services/privateMedia'
 import { insertMessageSorted, placeStoredRow } from '@/stores/shared/messageCacheUtils'
-import { joinUnderWay, noteAnswered, noteDelivered } from '@/stores/shared/gapFill'
+import { joinUnderWay, noteDelivered, pageCursor } from '@/stores/shared/gapFill'
 import { sendKeyForThread, takeSendTurn } from '@/stores/shared/sendOrder'
 import { keepPendingEdit } from '@/stores/shared/optimisticEdit'
 import { useConfirmDialog } from '@/composables/useConfirmDialog'
@@ -750,9 +751,11 @@ const refreshThreadMessages = async (seq: number, threadId: string, cachedShown:
   refreshInFlight = true
   refreshingThreadId = threadId
   arrivedDuringFetch.clear()
+  let gapFrom: Pick<Message, 'id' | 'created_at'> | undefined
   try {
     const fresh = await threadService.getThreadMessages(threadId, { force: true })
     if (seq !== loadSeq) return
+    gapFrom = pageCursor(fresh.messages)
     const before = messages.value.length
     messages.value = mergeFreshThreadMessages(messages.value, fresh.messages, {
       freshHasMore: fresh.has_more,
@@ -772,7 +775,7 @@ const refreshThreadMessages = async (seq: number, threadId: string, cachedShown:
       loading.value = false
       if (gapAfterRefresh) {
         gapAfterRefresh = false
-        void fillReplyGap()
+        void fillReplyGap(gapFrom)
       }
     }
   }
@@ -1082,8 +1085,9 @@ const handleSendMessage = async (content: string, files: FilePreviewData[] = [],
   // Taken before parsing: replies leave in the order they were typed.
   const turn = takeSendTurn(threadOrderKey())
   const savedContent = content
+  const sentKey = threadDraftKey.value
   messageText.value = ''
-  if (threadDraftKey.value) draftsStore.clearDraft(threadDraftKey.value)
+  if (sentKey) draftsStore.clearDraft(sentKey)
   const savedReplyTo = replyMessageId || replyingToMessageId.value || undefined
   const replyTarget = {
     id: replyingToMessageId.value,
@@ -1093,14 +1097,22 @@ const handleSendMessage = async (content: string, files: FilePreviewData[] = [],
   replyingToMessageId.value = ''
   replyingToUserName.value = ''
   replyingToUserId.value = ''
-  // The thread the send was made in; the reply bar comes back only while it is shown.
-  let sentIn: unknown
-  // The text and the reply bar come back together onto an empty composer; a reply target picked
-  // meanwhile stays.
+  // The thread the send was made in, the created one once a draft's create answers. A draft whose
+  // create failed shows again under the composer key the send started with.
+  let sentIn: ThreadWithDetails | null = null
+  const shown = () => thread.value === sentIn || (!thread.value && threadDraftKey.value === sentKey)
+  // The text and the reply bar come back together onto an empty composer of the thread the send
+  // was made in; a reply target picked meanwhile stays. While another thread is shown, the text
+  // goes to the draft of the thread it was sent in, when that draft is empty.
   const restoreDraft = () => {
+    if (!shown()) {
+      const key = sentIn && !isOptimisticThreadId(sentIn.id) ? draftsStore.makeKey('thread', sentIn.id) : sentKey
+      if (key && !draftsStore.getDraft(key)) draftsStore.saveDraft(key, savedContent)
+      return
+    }
     if (messageText.value) return
     messageText.value = savedContent
-    if (!savedReplyTo || replyingToMessageId.value || thread.value !== sentIn) return
+    if (!savedReplyTo || replyingToMessageId.value) return
     if (replyTarget.id === savedReplyTo) {
       replyingToMessageId.value = replyTarget.id
       replyingToUserName.value = replyTarget.name
@@ -1110,6 +1122,10 @@ const handleSendMessage = async (content: string, files: FilePreviewData[] = [],
     }
   }
   
+  // Undoes the optimistic row and its count until the send is answered.
+  let unsend: (() => void) | null = null
+  let answered = false
+
   try {
     let targetThreadId = thread.value?.id
     const inDraftMode = isDraftMode.value
@@ -1160,6 +1176,10 @@ const handleSendMessage = async (content: string, files: FilePreviewData[] = [],
     }
     messages.value.push(optimisticMessage)
     const settleReply = countLocalReply()
+    unsend = () => {
+      removeMessageById(tempId)
+      settleReply(false)
+    }
 
     await nextTick()
     scrollToBottom()
@@ -1167,11 +1187,11 @@ const handleSendMessage = async (content: string, files: FilePreviewData[] = [],
     if (draft) {
       const bound = await draft.created
       if (!bound) {
-        removeMessageById(tempId)
-        settleReply(false)
+        unsend()
         restoreDraft()
         return
       }
+      sentIn = bound
       targetThreadId = bound.id
       setMessageThreadId(tempId, bound.id)
     }
@@ -1185,15 +1205,16 @@ const handleSendMessage = async (content: string, files: FilePreviewData[] = [],
     )
 
     if (sendResult.status === 'ok' && sendResult.result) {
+      answered = true
       const newMessage = sendResult.result
-      noteAnswered(newMessage.id)
+      noteAnsweredReply(targetThreadId, newMessage.id, thread.value?.id === targetThreadId ? messages.value : null)
       // The optimistic row gives way to the stored one, placed by the server's created_at.
       placeStoredRow(messages.value, tempId, newMessage)
       threadService.addMessageToCache(targetThreadId, newMessage)
       settleReply(true)
     } else {
-      removeMessageById(tempId)
-      settleReply(false)
+      answered = true
+      unsend()
       restoreDraft()
       // No row: the thread is gone or the send failed.
       if (sendResult.status !== 'declined') {
@@ -1204,6 +1225,10 @@ const handleSendMessage = async (content: string, files: FilePreviewData[] = [],
   } catch (error) {
     debug.error('Failed to send message:', error)
     notifySendFailure(error)
+    if (!answered) {
+      unsend?.()
+      restoreDraft()
+    }
   } finally {
     turn.release()
   }
@@ -1435,7 +1460,7 @@ const handleSendVoiceMessage = async (data: { url: string, path: string, duratio
 
     if (sendResult.status === 'ok' && sendResult.result) {
       const newMessage = sendResult.result
-      noteAnswered(newMessage.id)
+      noteAnsweredReply(targetThreadId, newMessage.id, thread.value?.id === targetThreadId ? messages.value : null)
       placeStoredRow(messages.value, tempId, newMessage)
       threadService.addMessageToCache(targetThreadId, newMessage)
       settleReply(true)
@@ -1469,6 +1494,8 @@ const sendPickedMedia = async (messageParts: MessagePart[]) => {
   if (!thread.value && !isDraftMode.value) return
   
   const turn = takeSendTurn(threadOrderKey())
+  // Fixed at the pick: the reply target is a message of the thread shown then.
+  const replyTo = replyingToMessageId.value || undefined
   try {
     let targetThreadId = thread.value?.id
 
@@ -1488,7 +1515,7 @@ const sendPickedMedia = async (messageParts: MessagePart[]) => {
     
     const sendResult = await runWithEncryptionFallback(
       ({ allowPlaintextFallback }) =>
-        turn.run(() => threadService.sendThreadMessage(targetThreadId!, messageParts, replyingToMessageId.value || undefined, undefined, {
+        turn.run(() => threadService.sendThreadMessage(targetThreadId!, messageParts, replyTo, undefined, {
           allowPlaintextFallback,
         })),
       { scope: 'thread' },
@@ -1496,12 +1523,17 @@ const sendPickedMedia = async (messageParts: MessagePart[]) => {
 
     if (sendResult.status === 'ok' && sendResult.result) {
       const newMessage = sendResult.result
-      noteAnswered(newMessage.id)
-      if (!messages.value.some(m => m.id === newMessage.id)) insertMessageSorted(messages.value, newMessage)
+      // The panel is reused across threads: after a switch the list on screen is another thread's.
+      const shownList = thread.value?.id === targetThreadId ? messages.value : null
+      noteAnsweredReply(targetThreadId, newMessage.id, shownList)
       threadService.addMessageToCache(targetThreadId, newMessage)
-      replyingToMessageId.value = ''
-      replyingToUserName.value = ''
-      replyingToUserId.value = ''
+      if (!shownList) return
+      if (!shownList.some(m => m.id === newMessage.id)) insertMessageSorted(shownList, newMessage)
+      if (replyTo && replyingToMessageId.value === replyTo) {
+        replyingToMessageId.value = ''
+        replyingToUserName.value = ''
+        replyingToUserId.value = ''
+      }
       await nextTick()
       scrollToBottom()
     } else if (sendResult.status === 'error') {
@@ -1679,8 +1711,11 @@ const setupRealtimeSubscription = () => {
   debug.log(`Subscribed to thread messages: ${channelName}`)
 }
 
-/** Lands the replies a Realtime gap kept from the list, once a refresh in flight answers. */
-const fillReplyGap = async () => {
+/**
+ * Lands the replies a Realtime gap kept from the list, once a refresh in flight answers. `from`:
+ * the cursor after a refresh the topic joined during (pageCursor).
+ */
+const fillReplyGap = async (from?: Pick<Message, 'id' | 'created_at'>) => {
   const threadId = thread.value?.id
   if (!threadId || isOptimisticThreadId(threadId)) return
   // The refresh left to this join reads after it.
@@ -1693,6 +1728,7 @@ const fillReplyGap = async () => {
     const gap = await fillThreadGap(
       () => (thread.value?.id === threadId ? messages.value : null),
       (options) => threadService.getThreadMessages(threadId, options),
+      from,
     )
     if (!gap) return
     messages.value = gap.messages

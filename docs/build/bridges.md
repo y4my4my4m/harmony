@@ -563,6 +563,7 @@ A bridge keeps both sides' message IDs in the Harmony message's metadata.
 Harmony threads pair with Discord threads per bridge.
 
 - **Discord thread to Harmony.** Create it with [`POST /channels/{channel.id}/threads`](/build/rest#create-thread), passing `discord_thread_id`, the starter in `discord_user`, and `message_id` when the Discord thread started from a bridged message. The call is idempotent per Discord thread. A title the server's AutoMod blocks opens the thread as `Thread`. Post the thread's messages with `thread_id`.
+- **Thread permissions.** A bridge bot's threads and thread messages need only Send Messages in the channel where @everyone's override denies Create Public Threads or Send Messages in Threads: their authors were allowed on Discord.
 - **Locked threads.** A thread locked on Harmony refuses relayed messages with `403` `Thread is locked`, whatever the bridge bot holds: a relayed author holds no Harmony permission. Unlocked, it takes them again.
 - **Harmony thread to Discord.** Messages in a thread arrive with `thread_id`. [`GET /threads/{thread.id}`](/build/rest#get-thread) returns `discord_thread_id: null` for an unpaired thread; create the Discord thread, then record it with [`PUT /threads/{thread.id}/discord`](/build/rest#pair-a-thread-with-a-discord-thread). The first pair stands.
 - **Lookup.** [`GET /channels/{channel.id}/threads/lookup?discord_thread_id=…`](/build/rest#look-up-a-bridged-thread) finds the Harmony thread of a Discord thread.

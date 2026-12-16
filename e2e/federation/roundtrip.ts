@@ -205,6 +205,10 @@ import { caseDriveLinkRollback } from './cases/driveLinkRollback.ts'
 import { caseForumStubChannel } from './cases/forumStubChannel.ts'
 import { caseLinkPreviewAuthor } from './cases/linkPreviewAuthor.ts'
 import { caseThreadNameAutomod } from './cases/threadNameAutomod.ts'
+import { caseDeliveryLanes } from './cases/deliveryLanes.ts'
+import { caseForumReplyReadFailure } from './cases/forumReplyReadFailure.ts'
+import { caseLinkPreviewForgedId } from './cases/linkPreviewForgedId.ts'
+import { caseRoleColorForms } from './cases/roleColorForms.ts'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const BACKEND_ROOT = process.env.HMFED_BACKEND_ROOT ?? path.resolve(__dirname, '../../federation-backend')
@@ -3075,6 +3079,10 @@ async function main() {
       }),
       ids: { alice: ALICE, aliceAuth: ALICE_AUTH, hostedServer: PRIV_SERVER, hostedChannel: PRIV_GENERAL },
     })
+    await caseDeliveryLanes({
+      db, peer, instanceDomain: INSTANCE_DOMAIN, backendRoot: BACKEND_ROOT, assert, eq,
+      ids: { alice: ALICE, bob: BOB, remoteRef: REMOTE_REF, remoteVoice: REMOTE_VOICE },
+    })
     await caseApConformance({
       db, peer, localUrl, instanceDomain: INSTANCE_DOMAIN, backendRoot: BACKEND_ROOT, post, signedHeaders, get, assert, eq,
       ids: { alice: ALICE, carol: CAROL, remote: REMOTE, pubServer: PUB_SERVER },
@@ -3188,6 +3196,10 @@ async function main() {
         remoteRef: REMOTE_REF, remoteChannel: REMOTE_CHANNEL,
       },
     })
+    await caseRoleColorForms({
+      db, peer, localUrl, instanceDomain: INSTANCE_DOMAIN, post, get, signedHeaders, signedGetHeaders, assert, eq,
+      ids: { hostedServer: PRIV_SERVER, remoteRef: REMOTE_REF },
+    })
     await caseCopyEmojis({
       db, peer, localUrl, instanceDomain: INSTANCE_DOMAIN, backendRoot: BACKEND_ROOT, post, get, signedHeaders, signedGetHeaders,
       assert, eq,
@@ -3237,11 +3249,17 @@ async function main() {
       db, peer, localUrl, instanceDomain: INSTANCE_DOMAIN, post, signedHeaders, assert, eq,
       ids: { remote: REMOTE, hostedServer: PRIV_SERVER },
     })
+    await caseForumReplyReadFailure({
+      db, peer, localUrl, instanceDomain: INSTANCE_DOMAIN, post, signedHeaders, assert, eq,
+      ids: { remote: REMOTE, hostedServer: PRIV_SERVER },
+    })
     await caseForumStubChannel({
       db, peer, localUrl, instanceDomain: INSTANCE_DOMAIN, post, signedHeaders, assert, eq,
       ids: { remote: REMOTE, hostedServer: PRIV_SERVER },
     })
     await caseLinkPreviewAuthor({ db, peer, backendRoot: BACKEND_ROOT, assert, eq, ids: { alice: ALICE, channel: PUB_GENERAL } })
+    // Next to caseLinkPreviewAuthor, whose last read of the peer's host name succeeds.
+    await caseLinkPreviewForgedId({ db, peer, backendRoot: BACKEND_ROOT, assert, eq, ids: { alice: ALICE, channel: PUB_GENERAL } })
     await caseThreadNameAutomod({
       db, peer, localUrl, instanceDomain: INSTANCE_DOMAIN, post, signedHeaders, assert, eq,
       ids: { remote: REMOTE, hostedServer: PRIV_SERVER, hostedChannel: PRIV_GENERAL },

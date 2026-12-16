@@ -1,6 +1,7 @@
 // Journey: returning to a channel opened a moment ago, after others posted in it.
 // - The missed messages show once each, read once: the channel's topic is joining, and its join
-//   read is the catch-up. No newest-page read runs for it.
+//   read is the catch-up. No newest-page read runs for it. The join also re-reads the change
+//   columns of the messages on screen (channel-return-edits.spec.ts).
 // - An edit made while the topic was down shows once, on the rejoin; the rejoin reads the
 //   change columns of the messages on screen, then the full row of the edited one only.
 // - With no Realtime socket the catch-up reads at once. A join read that lands the same messages
@@ -130,7 +131,8 @@ test('messages posted while another channel was open show once, from one read on
   await expect(list.getByText(editedText)).toHaveCount(1, { timeout: 15_000 })
   await expect(list.getByText(`missed 2 ${stamp}`, { exact: true })).toHaveCount(0)
   await expect(list.getByText(/^missed \d /)).toHaveCount(3)
-  expect(reads.changeColumns).toBe(1)
+  // One on the return's join, one on the rejoin.
+  expect(reads.changeColumns).toBe(2)
   expect(reads.fullRows).toEqual([missed[1].id])
 })
 

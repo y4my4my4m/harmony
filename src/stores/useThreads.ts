@@ -13,9 +13,11 @@ import type { Message } from '@/types'
 import { threadService, type ThreadWithDetails } from '@/services/ThreadService'
 import { findOptimisticMatchIndex, getRandomId, isOptimisticId } from '@/stores/shared/optimisticMessages'
 import { insertMessageSorted, placeStoredRow } from '@/stores/shared/messageCacheUtils'
-import { gapCursor, noteDelivered } from '@/stores/shared/gapFill'
+import { gapCursor, noteAnswered, noteDelivered } from '@/stores/shared/gapFill'
 import { cursorOf } from '@/utils/messageWindow'
 import { debug } from '@/utils/debug'
+import { forgetJoinedThread, isJoinedThread } from '@/stores/shared/joinedThreads'
+import { useProfileStore } from '@/stores/useProfile'
 
 export const OPTIMISTIC_THREAD_PREFIX = 'temp-thread-'
 
@@ -126,25 +128,37 @@ export function landThreadReply(list: Message[], reply: Message): boolean {
   return true
 }
 
+/**
+ * noteAnswered for a reply its send answer places, unless realtime or a read placed it first: in
+ * `shown`, the view's list of the thread (null while it shows another), or in the thread's message
+ * cache. A delivered row noted as answered-only holds the gap cursor before it.
+ */
+export function noteAnsweredReply(threadId: string, id: string, shown: readonly Message[] | null): void {
+  const delivered = !!shown?.some(m => m.id === id)
+    || !!threadService.getCachedMessages(threadId, { allowStale: true })?.messages.some(m => m.id === id)
+  if (!delivered) noteAnswered(id)
+}
+
 /** One page of a thread's replies (ThreadService.getThreadMessages). */
 export type ThreadReplyRead = (options: { after?: string; force?: boolean }) =>
   Promise<{ messages: Message[]; has_more: boolean }>
 
 /**
  * Replies a Realtime gap kept from a thread's list. `list` returns the list on screen, or null once
- * the view shows another thread. Replies newer than the newest delivered one (gapCursor) land by
- * landThreadReply, in place. A full page is the thread's newest page and may leave missed replies
- * behind it: it then replaces the stored rows and `hasMore` is set. Rows that arrive during the
- * read stay. Null when the view moved on.
+ * the view shows another thread. Replies newer than the newest delivered one (gapCursor), or than
+ * `from`, land by landThreadReply, in place. A full page is the thread's newest page and may leave
+ * missed replies behind it: it then replaces the stored rows and `hasMore` is set. Rows that arrive
+ * during the read stay. Null when the view moved on.
  */
 export async function fillThreadGap(
   list: () => Message[] | null,
   read: ThreadReplyRead,
+  from?: Pick<Message, 'id' | 'created_at'>,
 ): Promise<{ messages: Message[]; added: Message[]; hasMore?: boolean } | null> {
   const held = list()
   if (!held) return null
   const heldIds = new Set(held.map(m => m.id))
-  const after = cursorOf(gapCursor(held))
+  const after = cursorOf(from ?? gapCursor(held))
   const page = await read(after ? { after } : { force: true })
   noteDelivered(page.messages)
   const now = list()
@@ -311,6 +325,7 @@ export const useThreadsStore = defineStore('threads', {
     patch(threadId: string, fields: Partial<StoredThread>): void {
       const thread = this.byId[threadId]
       if (thread) Object.assign(thread, fields)
+      if (fields.is_member === false) forgetJoinedThread(threadId)
     },
 
     /**
@@ -362,9 +377,10 @@ export const useThreadsStore = defineStore('threads', {
      * 'stub') is in no list (ThreadService NOT_STUB_THREAD); the update that settles it adds it.
      *
      * A restricted thread:update fires per reply. It is read for a thread held here or read as a
-     * stub, or of a channel whose threads a list here holds (a reply can reopen a thread no read
-     * holds); an insert is always read. A thread's first event reads at once; the events after it
-     * within RESTRICTED_READ_DELAY make one read at the window's end.
+     * stub, of a channel whose threads a list here holds, or one this account is a member of (a
+     * reply can reopen a thread no read holds; the sidebar reads unarchived threads only); an insert
+     * is always read. A thread's first event reads at once; the events after it within
+     * RESTRICTED_READ_DELAY make one read at the window's end.
      */
     async applyBroadcast(event: ThreadBroadcast, canView?: (channelId: string) => boolean): Promise<void> {
       const type = event?.type
@@ -387,16 +403,14 @@ export const useThreadsStore = defineStore('threads', {
         const channelId = event.new?.channel_id
         if (channelId && canView && !canView(channelId)) return
         const insert = type === 'thread:insert'
-        const open = restrictedReads.get(id)
-        if (open) {
-          open.trailing = true
-          open.insert ||= insert
-          return
-        }
+        if (this._joinRestrictedWindow(id, insert)) return
         const read = insert || !!this.byId[id] || restrictedStubs.has(id) || !channelId || this._listsChannel(channelId)
-        if (!read) return
+        const member = !read && await this._joinedIn(channelId!, id)
+        if (!read && !member) return
+        // Events during the membership read join the window the first of them opens.
+        if (!read && this._joinRestrictedWindow(id, insert)) return
         this._openRestrictedWindow(id)
-        await this._readRestricted(id, insert)
+        await this._readRestricted(id, insert, member)
         return
       }
       if (event.new?.federation_status === 'stub') return
@@ -411,6 +425,30 @@ export const useThreadsStore = defineStore('threads', {
     /** A thread list here holds the threads of `channelId`: the channel's own, or entries of it. */
     _listsChannel(channelId: string): boolean {
       return listedChannels.has(channelId) || Object.values(this.byId).some(t => t.channel_id === channelId)
+    },
+
+    /**
+     * This account is a member of thread `id` of `channelId`, by one read of its memberships in the
+     * channel per session (isJoinedThread). A failed read counts as none.
+     */
+    async _joinedIn(channelId: string, id: string): Promise<boolean> {
+      const profileId = useProfileStore().profileId
+      if (!profileId) return false
+      try {
+        return await isJoinedThread(profileId, channelId, id)
+      } catch (error) {
+        debug.warn('Joined thread read failed:', error)
+        return false
+      }
+    },
+
+    /** An event of a thread whose restricted-read window is open: the window's end reads it. */
+    _joinRestrictedWindow(id: string, insert: boolean): boolean {
+      const open = restrictedReads.get(id)
+      if (!open) return false
+      open.trailing = true
+      open.insert ||= insert
+      return true
     },
 
     _openRestrictedWindow(id: string): void {
@@ -428,8 +466,11 @@ export const useThreadsStore = defineStore('threads', {
       void this._readRestricted(id, open.insert)
     },
 
-    /** One read of a restricted thread. A thread:delete during it drops what it read. */
-    async _readRestricted(id: string, insert: boolean): Promise<void> {
+    /**
+     * One read of a restricted thread. A thread:delete during it drops what it read. `member`: the
+     * membership read found this account a member.
+     */
+    async _readRestricted(id: string, insert: boolean, member = false): Promise<void> {
       const deletes = threadDeletes.get(id) ?? 0
       let row: Awaited<ReturnType<typeof threadService.getThreadRow>> = null
       let failed = false
@@ -449,7 +490,8 @@ export const useThreadsStore = defineStore('threads', {
       else this.remove(id)
       const thread = this.byId[id]
       if (!thread || thread.is_member !== undefined) return
-      if (insert) thread.is_member = false
+      if (member) thread.is_member = true
+      else if (insert) thread.is_member = false
       else await this.readMembership(id)
     },
 

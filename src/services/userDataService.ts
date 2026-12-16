@@ -6,8 +6,9 @@
  *
  * Presence is kept in the database, keyed by the caller's profile: each tab
  * calls presence_heartbeat every HEARTBEAT_INTERVAL (every fifth while long idle,
- * idleBeatHeld), and presence_offline once when it goes Offline and when it
- * closes. The status is the account's: a choice
+ * idleBeatHeld), and presence_offline once when it goes Offline, when it
+ * closes, and when long idle on an instance without presence-platforms
+ * (sendPresence). The status is the account's: a choice
  * goes out once, through presence_set_status, and every tab takes the status the
  * heartbeat answers and the one presence:update carries on its own user channel
  * (`chosen`). Others' presence comes from
@@ -71,7 +72,9 @@ const FIRST_PAINT_PROFILES = 90
 const PRESENCE_BATCH = 1000
 
 // A device idle this long after its last input beats every IDLE_BEAT_EVERY heartbeat intervals
-// (300 s); presence_state keeps an idle device live 390 s (20261205200001).
+// (300 s); presence_state keeps an idle device live 390 s (20261205200001). Without
+// presence-platforms it ends its presence until input instead, as 1.9.9's ActivityTracker
+// OFFLINE_THRESHOLD did.
 const IDLE_SLOW_AFTER_MS = 15 * 60 * 1000
 const IDLE_BEAT_EVERY = 5
 // A presence request waits this long at most for the one in flight: a stalled connection does not
@@ -143,10 +146,12 @@ class UserDataService extends EventTarget {
   private session = 0
 
   private heartbeatTimer: NodeJS.Timeout | null = null
+  // ms; the last heartbeat tick, or the timer's start.
+  private lastTickAt = 0
   // presence_offline sent for this tab, or in flight: its device row is gone until the next heartbeat.
   private presenceOfflineSent = false
   private deviceIdle = false
-  // Heartbeat intervals since this tab's last presence_heartbeat.
+  // Heartbeat intervals since this tab's last presence_heartbeat that succeeded.
   private intervalsSinceBeat = 0
   // Set by goOffline: nothing is published until cleanup.
   private presenceEnded = false
@@ -343,6 +348,8 @@ class UserDataService extends EventTarget {
     if (!self) return
     self.isIdle = idle
     this.emitEvent('user-updated', { userId: self.id })
+    // Without presence-platforms a heartbeat carries no idle flag.
+    if (idle && !hasCapability('presence-platforms') && !this.longIdle()) return
     await this.publishPresence()
   }
 
@@ -615,23 +622,23 @@ class UserDataService extends EventTarget {
     const userData = this.users.get(this.currentUserId)
     if (!userData) return
 
-    const offline = userData.status === UserStatus.Offline
+    const platforms = hasCapability('presence-platforms')
+    // An instance without presence-platforms keeps the status of the last heartbeat of any of the
+    // account's devices: an idle device sends the account's status, as an active one does, and
+    // ends its presence IDLE_SLOW_AFTER_MS after its last input.
+    const offline = userData.status === UserStatus.Offline || (!platforms && this.longIdle())
     if (offline && this.presenceOfflineSent) return
     this.presenceOfflineSent = offline
     const deviceId = getClientDeviceId()
     const platform = presencePlatform()
-    const platforms = hasCapability('presence-platforms')
     // No status: a tab's cached status may be older than a choice made on another device. An
-    // instance without presence-platforms takes the three-argument call, the status in it, and
-    // away as status 2.
+    // instance without presence-platforms takes the three-argument call and the status in it.
     const heartbeat = platforms
       ? { p_device_id: deviceId, p_is_mobile: platform === 'mobile', p_platform: platform, p_idle: this.deviceIdle }
-      : { p_device_id: deviceId, p_is_mobile: platform === 'mobile',
-          p_status: this.deviceIdle && userData.status === UserStatus.Online ? UserStatus.Away : userData.status }
+      : { p_device_id: deviceId, p_is_mobile: platform === 'mobile', p_status: userData.status }
     // An answer to a beat sent while a choice of this tab was on its way may predate it.
     const settled = this.statusChoicesInFlight === 0
     const choices = this.statusChoices
-    if (!offline) this.intervalsSinceBeat = 0
     const { data, error } = offline
       ? await supabase.rpc('presence_offline', { p_device_id: deviceId })
       : await supabase.rpc('presence_heartbeat', heartbeat)
@@ -640,6 +647,7 @@ class UserDataService extends EventTarget {
       if (offline) this.presenceOfflineSent = false
       return
     }
+    if (!offline) this.intervalsSinceBeat = 0
     // presence_heartbeat answers the account's status.
     if (!offline && platforms && settled && choices === this.statusChoices) this.adoptAccountStatus(data)
     // A change of status moves this user in lists ordered by presence; no broadcast of its
@@ -830,13 +838,24 @@ class UserDataService extends EventTarget {
   }
 
   
+  /**
+   * A tick more than one HEARTBEAT_INTERVAL late ran in a page the OS suspended, possibly before
+   * visibilitychange: an idle device sends nothing then. Its idle heartbeat or presence_offline
+   * would publish just ahead of the active heartbeat that follows, which presence_publish's 1 s
+   * limit holds until presence_sweep. visibilitychange, input or the next tick decides, as
+   * ActivityTracker check does for a late check.
+   */
   private startHeartbeat(): void {
     if (this.heartbeatTimer) clearInterval(this.heartbeatTimer)
+    this.lastTickAt = Date.now()
 
     this.heartbeatTimer = setInterval(async () => {
+      const now = Date.now()
+      const resumed = now - this.lastTickAt > 2 * this.HEARTBEAT_INTERVAL
+      this.lastTickAt = now
       if (this.currentUserId) {
         const userData = this.users.get(this.currentUserId)
-        if (!this.idleBeatHeld()) {
+        if (!this.idleBeatHeld() && !(resumed && this.deviceIdle)) {
           if (userData) userData.lastHeartbeat = new Date().toISOString()
           await this.publishPresence()
         }
@@ -847,14 +866,18 @@ class UserDataService extends EventTarget {
     }, this.HEARTBEAT_INTERVAL)
   }
   
+  /** Idle, and IDLE_SLOW_AFTER_MS or more since this device's last input. */
+  private longIdle(): boolean {
+    return this.deviceIdle && Date.now() - activityTracker.lastActivityAt() >= IDLE_SLOW_AFTER_MS
+  }
+
   /**
-   * Whether this interval's heartbeat waits: a device idle IDLE_SLOW_AFTER_MS after its last input
-   * beats every IDLE_BEAT_EVERY intervals. An instance without presence-platforms lists a device
-   * 150 s after its last beat, idle or not: every interval beats there.
+   * Whether this interval's heartbeat waits: a long idle device beats every IDLE_BEAT_EVERY
+   * intervals, counted from its last heartbeat that succeeded. Without presence-platforms it sends
+   * presence_offline and nothing after it (sendPresence).
    */
   private idleBeatHeld(): boolean {
-    if (!this.deviceIdle || !hasCapability('presence-platforms')) return false
-    if (Date.now() - activityTracker.lastActivityAt() < IDLE_SLOW_AFTER_MS) return false
+    if (!hasCapability('presence-platforms') || !this.longIdle()) return false
     this.intervalsSinceBeat++
     return this.intervalsSinceBeat < IDLE_BEAT_EVERY
   }

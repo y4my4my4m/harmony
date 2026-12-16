@@ -48,8 +48,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   with its tags, guidelines and settings, and `/bridge sync-order` orders it. The bot's invite asks
   for **Manage Threads**; a bot invited earlier still carries posts, and their lock, close, pin and
   tags made on Harmony wait for a new invite. A Discord thread whose title the server's AutoMod
-  blocks opens as *Thread* and keeps its replies. In a Discord forum that requires a tag, a Harmony
-  post with no matching tag opens with the forum's first open tag. See [Forums](https://docs.mony.lol/run/discord-bridge#forums).
+  blocks opens as *Thread* and keeps its replies, and its Discord title stays as written. In a Discord
+  forum that requires a tag, a Harmony post with no matching tag opens with the forum's first open
+  tag, which stays on Discord. A post reopened, locked, renamed or retagged on Discord long after it
+  closed follows on Harmony. See [Forums](https://docs.mony.lol/run/discord-bridge#forums).
 - **Forum history import.** **Import history** brings in a paired Discord forum's posts, open and
   closed, with their titles, first messages, replies, tags, lock and pin, under the same instance
   setting, modes and second consent for a private forum as a channel. A forum paired with a text
@@ -58,11 +60,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - **Bridges keep forums in step.** `GET` and `PATCH /channels/{id}/forum`, the forum tag routes and
   `PATCH /threads/{id}` change a forum and the threads a bridge paired, and `THREAD_UPDATE` and
   `FORUM_UPDATE` report Harmony's changes (capability `bridge_forums`), including those made while
-  the bot gateway restarted (`BOT_GATEWAY_ID` names a gateway when several share a database). A
+  the bot gateway restarted (`BOT_GATEWAY_ID` names a gateway when several share a database): changes
+  made after a restart arrive at once, those made while it was down 75 seconds later. A
   thread carries `auto_archive_duration`, and `auto_archived` when Harmony closed it for inactivity.
   As for members, a bridge locks, closes, pins and retags threads with **Manage Threads** and edits a
   forum's tags and settings with **Manage Channels**; it relays nothing into a thread locked on
-  Harmony. See
+  Harmony. Relaying a Discord thread and its replies needs **Send Messages** only. See
   [Bridges](https://docs.mony.lol/build/bridges#forums).
 - **Bots read attachments from message history.** `GET /channels/{id}/messages`, `GET /messages/{id}`
   and the Discord ID lookup return `content_raw`, the message's parts with its attachments signed as
@@ -97,7 +100,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   See [Drive](https://docs.mony.lol/use/drive).
 - **`harmony install` asks how people reach the server.** Right after the domain: its own public IP
   (Let's Encrypt), a Cloudflare Tunnel with no open ports, or this network only (Caddy's own
-  certificates for both). The default follows the domain's DNS and a cloudflared running here (a
+  certificates for both). The default follows the domain's DNS and a cloudflared tunnel running here (a
   record Cloudflare proxies to this server keeps Let's Encrypt), and on a re-run the stored answer
   (`SETUP` in `self-host/.env`; `HARMONY_SETUP` without a terminal). Behind a tunnel the installer
   proposes API and voice names one level below the Cloudflare zone (`db-chat.example.com`), which
@@ -108,7 +111,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   7882/udp forwarded, or TURN. A LAN install is told where Caddy's root certificate is.
   `harmony doctor` warns when a tunnel install's name points at this server or at any address
   outside Cloudflare's, and names the HTTP code and server of a proxy that answers in Harmony's
-  place. `HARMONY_TLS` keeps working, a `CADDY_TLS` set by hand stays through updates, and an
+  place. `HARMONY_TLS` keeps working, a `CADDY_TLS` set by hand (an email, `internal`, or your own
+  certificate and key) stays through updates and is read as Docker Compose reads it, and an
   existing instance needs nothing: its kind is read from its TLS mode and DNS. See
   [The questions](https://docs.mony.lol/self-host/install#the-questions).
 
@@ -121,7 +125,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   for fifteen minutes checks in every five minutes instead of every minute. A status you choose (away,
   do not disturb, invisible) applies everywhere, and your panel shows one picked on another device.
   Away chosen before the update reads online once: choose it again. An app from before the update
-  sets the status it shows when it opens or that you change there.
+  sets the status it shows when it opens or that you change there. On an instance not yet updated,
+  the app keeps the old rule: it goes offline after fifteen minutes without input. A phone or
+  computer opened after the system paused the app shows you online at once, and a failed check-in
+  is retried a minute later.
 - **Signup retention leaves suspended accounts out of its rates.** Admin → **Retention** shows a
   **Suspended** column beside **Signups**, and every rate counts only the accounts not suspended,
   so a wave of spam signups shows as signups without dragging down its month's rates. Admin apps
@@ -139,7 +146,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - **Bots follow thread permissions.** A bot replies in a thread with **Send Messages in Threads**
   and starts one with **Create Public Threads**, as members do; a bot installed with **Send
   Messages** holds both unless a role or channel override denies them. Starting a thread with a
-  Discord thread already paired in another channel answers 409.
+  Discord thread already paired in another channel answers 409. A bridge relaying a Discord thread,
+  and a bot answering a slash command in a thread, need **Send Messages** only.
 - **Forums need the 1.9.10 app.** The 1.9.9 desktop and mobile apps show a forum as a text channel
   where messages and new threads fail, and offer **Delete thread** to members with **Manage
   Channels**. On an updated server deleting a thread needs **Manage Threads**, and a delete the
@@ -147,7 +155,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   post in forums.
 - **Deleting a thread reaches instances still on 1.9.9 gradually.** They receive the deletions of
   its messages at most 30 a minute, after live messages, and then the thread's; on instances running
-  1.9.10 the thread and its messages go at once.
+  1.9.10 the thread and its messages go at once. An instance that is offline or blocked holds up no
+  other.
 
 ### Fixed
 
@@ -163,6 +172,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   `http://localhost:80` or SSL/TLS mode Flexible, Cloudflare's 502, 521-526 and 530. A missing API
   or voice name of a public domain fails instead of warning, and behind Cloudflare names a
   replacement one level below the zone (`db-chat.example.com`), which the free certificate covers.
+  It fails an instance whose public address serves Caddy's own certificate, checks your own
+  certificate and key as such, and names a cloudflared container's missing `host.docker.internal`
+  only when Cloudflare answers 502.
 - **Quote from a post in chat.** A fediverse post shown under a link in a message offered **Quote**
   in its boost menu, and choosing it opened nothing: the composer existed only in the social views.
   It opens over the chat now, the same window as on the timeline, with the same quote approvals.
@@ -269,28 +281,49 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - **An app older than 1.9.10 keeps your status.** Coming back from the background, it no longer
   replaces Do Not Disturb or Invisible chosen on another device.
 - **Profile and role colours** are colours only; one can no longer load an outside image. A role
-  colour is hex (`#rgb`, `#rrggbb` or `#rrggbbaa`): another value is refused from members and dropped
-  from imports and other instances. Role mentions and badges in `#rgb` or with transparency get their
-  tint and border.
+  colour is hex (`#rgb`, `#rrggbb` or `#rrggbbaa`): a member's other value is refused; a colour name,
+  `rgb()`, `hsl()` or Discord's integer from a bot, an import or another instance is stored as hex,
+  and roles saved that way before the update are converted and keep showing. Saving a role keeps its
+  colour unless you change it, and a name has the same colour in the member list and in chat: its
+  highest coloured role. Role mentions and badges in `#rgb` or with transparency get their tint and
+  border, also on copies of a server on other instances.
 - **Drive files from other instances** are checked when they fail to load or are opened, not each
   time a message shows.
 - **`harmony update` on a busy instance.** The database update no longer deadlocks with messages
   being sent, and a step that loses a deadlock or a lock wait to live traffic runs again, up to five
   times. Before, an update under load could stop part way and fail the same way on every retry.
+  The update no longer pauses chat for about a second, and thread changes made while it runs reach
+  other instances.
 - **Direct messages catch up once.** Going back to a direct message you had just open no longer
-  shows the messages it missed twice, and opening one no longer misses a message sent while it loads.
+  shows the messages it missed twice, and opening one, or a thread, no longer misses a message sent
+  while it loads. A channel or conversation reopened within five minutes shows the edits, deletions
+  and reactions made meanwhile.
 - **Typing with an input method in Edit thread and Edit channel.** Enter that confirms Japanese,
   Chinese or Korean input no longer saves the name, and a channel name can be typed with an input
-  method again.
+  method again. Escape that cancels a conversion no longer closes New Post or the open dialog.
 - **Your away state stays put.** Two status updates from the same tab crossing on the network no
   longer flip a device back to active or away.
 - **Threads in private channels cost less.** A change to a thread in a private channel is read at
   most twice every three seconds, and only by members showing that thread or its channel's threads.
+  A reply that reopens an archived thread you are in brings it back to your sidebar.
 - **Fediverse link previews name the post's own author.** A post naming an account of another site
-  as its author showed that account's name and avatar. A failed read of a site's instance information
+  as its author showed that account's name and avatar; a card names an author only for a post its
+  own server serves. A failed read of a site's instance information
   no longer stops previews of its posts for five minutes.
 - **The federation delivery queue keeps no old entries.** Delivered and cancelled entries are
-  removed after three days.
+  removed after three days. One unreachable instance no longer slows retries to others, and joining
+  or leaving a voice channel of a server on another instance retries with live traffic.
+- **Forum posts show reactions as they happen.** A post open in the forum's side panel shows others'
+  reactions and poll votes live; poll votes in a thread's full view update live too.
+- **Edit channel keeps unsaved changes.** Saving the General tab asks before dropping unsaved Forum
+  or Permissions changes. Switching between forums loads the post list once, and resting the pointer
+  on a forum loads no messages.
+- **Thread replies after a switch.** A reply that fails after you switch threads waits in its own
+  thread's message box, and a GIF sent just before a switch shows in its own thread.
+- **A bot's forum post keeps its first message.** When the channel cannot be read, the gateway
+  answers 503 and creates nothing, instead of a post without its message and tags.
+- **Forum replies from other instances.** A reply that reaches the post's server before the post
+  itself is kept while the post's instance is briefly unreachable.
 
 ## [1.9.9] - 2026-12-02
 

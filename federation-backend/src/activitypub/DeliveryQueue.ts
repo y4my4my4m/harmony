@@ -48,13 +48,16 @@ export const PACED_PRIORITY = 10;
  * that is left to live deliveries.
  */
 const PACED_PER_MINUTE = 30;
+/** Time between the due times of an inbox's paced rows. */
+const PACED_STEP_MS = 60_000 / PACED_PER_MINUTE;
 /** Rows of priority 1 to 9 one processQueue pass takes. */
 const LIVE_PASS_ROWS = 50;
-/** Paced rows one processQueue pass reads. */
+/** Paced rows one processQueue pass takes. */
 const PACED_PASS_ROWS = 250;
 /**
- * Deliveries to one instance (inbox URL host) per processQueue pass that paced rows fill:
- * PACED_PER_MINUTE at the worker's one pass per 30 s. Live rows of the pass count against it.
+ * Deliveries to one instance (inbox URL host) per processQueue pass: PACED_PER_MINUTE at the
+ * worker's one pass per 30 s. Its live rows go first and take at most this many; its paced rows
+ * fill the rest.
  */
 const DOMAIN_PASS_BUDGET = PACED_PER_MINUTE / 2;
 /** Paced rows per insert. */
@@ -94,6 +97,13 @@ export interface DirectDeliveryResult {
   /** False when queueing a retry is pointless (blocked, dead, unsafe, unsalvageable). */
   retry: boolean;
 }
+
+/**
+ * A queued row's attempt. 'unreachable': the request got no answer (DNS, connect, timeout).
+ * 'settled': a paced row refused by a block, outbound federation off or a dead endpoint, failed
+ * or cancelled with every pending paced row of its inbox.
+ */
+type QueuedOutcome = 'delivered' | 'failed' | 'unreachable' | 'settled';
 
 function parseInboxDomain(inboxUrl: string): string | null {
   try {
@@ -139,6 +149,7 @@ interface QueueItem {
   sender_id: string | null;  // May be NULL for legacy items
   sender_server_id?: string | null;  // Group signer; sender_id is NULL
   actor_username: string | null;  // Fallback for resolving sender
+  priority?: number | null;
   attempts: number;
   max_attempts: number;
   next_attempt_at: string;  // Database column name (not next_retry_at)
@@ -220,9 +231,10 @@ export class DeliveryQueue {
 
   /**
    * Queues `activities` for `targetInbox` with no immediate attempt, at PACED_PRIORITY, one due
-   * every 60 s / PACED_PER_MINUTE: after the last paced delivery pending for the inbox, or from
-   * now. Nothing is queued to a blocked instance or a dead endpoint. Throws when a row is not
-   * stored.
+   * every PACED_STEP_MS: after the inbox's last untried paced row outside a batch holding a row in
+   * retry (federation_paced_after), or from now. The rows share created_at, the batch's key
+   * (federation_paced_hold). Nothing is queued to a blocked instance or a dead endpoint. Throws
+   * when a row is not stored.
    */
   static async pace(activities: any[], targetInbox: string, signer: DeliverySigner): Promise<void> {
     if (activities.length === 0) return;
@@ -237,17 +249,10 @@ export class DeliveryQueue {
     }
 
     const supabase = getSupabaseClient();
-    const { data: last } = await supabase
-      .from('federation_delivery_queue')
-      .select('next_attempt_at')
-      .eq('target_inbox_url', targetInbox)
-      .eq('status', 'pending')
-      .eq('priority', PACED_PRIORITY)
-      .order('next_attempt_at', { ascending: false })
-      .limit(1)
-      .maybeSingle();
-    const stepMs = 60_000 / PACED_PER_MINUTE;
-    const start = Math.max(Date.now(), (Date.parse(last?.next_attempt_at ?? '') || 0) + stepMs);
+    const { data: last, error: lastError } = await supabase.rpc('federation_paced_after', { p_inbox: targetInbox });
+    if (lastError) logger.warn(`Last paced delivery to ${targetInbox} not read: ${lastError.message}`);
+    const queuedAt = new Date().toISOString();
+    const start = Math.max(Date.now(), (Date.parse(typeof last === 'string' ? last : '') || 0) + PACED_STEP_MS);
 
     for (let from = 0; from < activities.length; from += PACED_INSERT_ROWS) {
       const rows = activities.slice(from, from + PACED_INSERT_ROWS).map((activity, i) => ({
@@ -259,7 +264,8 @@ export class DeliveryQueue {
         status: 'pending',
         attempts: 0,
         max_attempts: DELIVERY_MAX_ATTEMPTS,
-        next_attempt_at: new Date(start + (from + i) * stepMs).toISOString(),
+        created_at: queuedAt,
+        next_attempt_at: new Date(start + (from + i) * PACED_STEP_MS).toISOString(),
       }));
       const { error } = await supabase.from('federation_delivery_queue').insert(rows);
       if (error) {
@@ -306,11 +312,13 @@ export class DeliveryQueue {
   private static draining = false;
 
   /**
-   * Delivers due rows of the queue: up to LIVE_PASS_ROWS of priority 1 to 9 by priority and
-   * age, then paced rows (PACED_PRIORITY) by due time, each instance's up to DOMAIN_PASS_BUDGET
-   * less its live rows of the pass, stopping at its first failed one. Instances (inbox URL
-   * host) run concurrently (up to MAX_CONCURRENT_DOMAINS), each one's rows in sequence, live
-   * first. A call made while a pass runs returns at once: rows carry no claim, so two passes
+   * Delivers due rows of the queue, read by instance (federation_due_deliveries): up to
+   * LIVE_PASS_ROWS of priority 1 to 9 by priority and age, each instance's up to
+   * DOMAIN_PASS_BUDGET, then paced rows (PACED_PRIORITY) by due time, each instance's up to
+   * DOMAIN_PASS_BUDGET less its live rows of the pass. Instances (inbox URL host) run
+   * concurrently (up to MAX_CONCURRENT_DOMAINS), each one's rows in sequence, live first. An
+   * instance's lane stops at its first unreachable attempt, and its paced rows at their first
+   * failed one. A call made while a pass runs returns at once: rows carry no claim, so two passes
    * would deliver them twice.
    */
   static async processQueue(): Promise<{
@@ -333,27 +341,17 @@ export class DeliveryQueue {
     failed: number;
   }> {
     const supabase = getSupabaseClient();
-    const now = new Date().toISOString();
-
-    const { data: live, error } = await supabase
-      .from('federation_delivery_queue')
-      .select('*')
-      .eq('status', 'pending')
-      .lte('next_attempt_at', now)
-      .lt('priority', PACED_PRIORITY)
-      .order('priority', { ascending: true })
-      .order('created_at', { ascending: true })
-      .limit(LIVE_PASS_ROWS);
-    const { data: paced, error: pacedError } = await supabase
-      .from('federation_delivery_queue')
-      .select('*')
-      .eq('status', 'pending')
-      .lte('next_attempt_at', now)
-      .eq('priority', PACED_PRIORITY)
-      .order('next_attempt_at', { ascending: true })
-      .limit(PACED_PASS_ROWS);
-    if (error) logger.warn(`Queued deliveries not read: ${error.message}`);
-    if (pacedError) logger.warn(`Paced deliveries not read: ${pacedError.message}`);
+    const { data: due, error } = await supabase.rpc('federation_due_deliveries', {
+      p_now: new Date().toISOString(),
+      p_live_rows: LIVE_PASS_ROWS,
+      p_paced_rows: PACED_PASS_ROWS,
+      p_instance_rows: DOMAIN_PASS_BUDGET,
+    });
+    if (error) {
+      logger.warn(`Queued deliveries not read: ${error.message}`);
+      return { processed: 0, succeeded: 0, failed: 0 };
+    }
+    const rows = (Array.isArray(due) ? due : []) as QueueItem[];
 
     const domainOf = (item: QueueItem) => {
       try {
@@ -368,8 +366,13 @@ export class DeliveryQueue {
       if (!lanes) byDomain.set(domain, lanes = { live: [], paced: [] });
       return lanes;
     };
-    for (const item of (error ? [] : live ?? []) as QueueItem[]) lanesOf(domainOf(item)).live.push(item);
-    for (const item of (pacedError ? [] : paced ?? []) as QueueItem[]) {
+    for (const item of rows) {
+      if (item.priority === PACED_PRIORITY) continue;
+      const lanes = lanesOf(domainOf(item));
+      if (lanes.live.length < DOMAIN_PASS_BUDGET) lanes.live.push(item);
+    }
+    for (const item of rows) {
+      if (item.priority !== PACED_PRIORITY) continue;
       const lanes = lanesOf(domainOf(item));
       if (lanes.live.length + lanes.paced.length < DOMAIN_PASS_BUDGET) lanes.paced.push(item);
     }
@@ -390,17 +393,22 @@ export class DeliveryQueue {
         let s = 0;
         let f = 0;
         for (const item of lanes.live) {
-          const success = await this.deliverActivity(item);
-          if (success) s++;
+          const outcome = await this.deliverActivity(item);
+          if (outcome === 'delivered') s++;
           else f++;
+          if (outcome === 'unreachable') return { s, f };
         }
+        const settled = new Set<string>();
         for (const item of lanes.paced) {
-          const success = await this.deliverActivity(item);
-          if (success) s++;
-          else {
-            f++;
-            break;
+          if (settled.has(item.target_inbox_url)) continue;
+          const outcome = await this.deliverActivity(item);
+          if (outcome === 'delivered') {
+            s++;
+            continue;
           }
+          f++;
+          if (outcome !== 'settled') break;
+          settled.add(item.target_inbox_url);
         }
         return { s, f };
       }
@@ -684,9 +692,32 @@ export class DeliveryQueue {
   }
 
   /**
-   * Deliver a single activity to a remote inbox (from queue)
+   * Marks `item` failed or cancelled with `errorMessage`. A paced row takes every pending paced
+   * row of its inbox with it: what refused it refuses them.
    */
-  private static async deliverActivity(item: QueueItem): Promise<boolean> {
+  private static async settle(
+    item: QueueItem,
+    status: 'failed' | 'cancelled',
+    errorMessage: string,
+  ): Promise<QueuedOutcome> {
+    const supabase = getSupabaseClient();
+    const update = supabase
+      .from('federation_delivery_queue')
+      .update({ status, last_attempt_at: new Date().toISOString(), error_message: errorMessage });
+    if (item.priority !== PACED_PRIORITY) {
+      await update.eq('id', item.id);
+      return 'failed';
+    }
+    const { error } = await update
+      .eq('target_inbox_url', item.target_inbox_url)
+      .eq('status', 'pending')
+      .eq('priority', PACED_PRIORITY);
+    if (error) logger.warn(`Paced deliveries to ${item.target_inbox_url} not settled: ${error.message}`);
+    return 'settled';
+  }
+
+  /** One attempt of a queued row. */
+  private static async deliverActivity(item: QueueItem): Promise<QueuedOutcome> {
     const supabase = getSupabaseClient();
 
     const targetDomain = parseInboxDomain(item.target_inbox_url);
@@ -699,48 +730,24 @@ export class DeliveryQueue {
           error_message: 'Invalid target inbox URL',
         })
         .eq('id', item.id);
-      return false;
+      return 'failed';
     }
 
     if (BlockedInstancesCache.isBlocked(targetDomain)) {
       logger.info(`Skipping delivery to blocked instance: ${targetDomain}`);
-      await supabase
-        .from('federation_delivery_queue')
-        .update({
-          status: 'failed',
-          last_attempt_at: new Date().toISOString(),
-          error_message: 'Instance is blocked',
-        })
-        .eq('id', item.id);
-      return false;
+      return this.settle(item, 'failed', 'Instance is blocked');
     }
 
     if (!(await outboundAllows(item.activity_data))) {
       logger.info(`Outbound federation is off: queued ${item.activity_data?.type} to ${targetDomain} dropped`);
-      await supabase
-        .from('federation_delivery_queue')
-        .update({
-          status: 'cancelled',
-          last_attempt_at: new Date().toISOString(),
-          error_message: 'Outbound federation is off',
-        })
-        .eq('id', item.id);
-      return false;
+      return this.settle(item, 'cancelled', 'Outbound federation is off');
     }
 
     // Check if endpoint is dead before attempting delivery
     const isDead = await this.isEndpointDead(item.target_inbox_url);
     if (isDead) {
       logger.info(`Skipping delivery to dead endpoint: ${item.target_inbox_url}`);
-      await supabase
-        .from('federation_delivery_queue')
-        .update({
-          status: 'failed',
-          last_attempt_at: new Date().toISOString(),
-          error_message: 'Endpoint marked as dead',
-        })
-        .eq('id', item.id);
-      return false;
+      return this.settle(item, 'failed', 'Endpoint marked as dead');
     }
 
     try {
@@ -781,7 +788,7 @@ export class DeliveryQueue {
           .from('federation_delivery_queue')
           .update({ status: 'failed', error_message: `SSRF blocked: ${ssrfErr.message}`, last_attempt_at: new Date().toISOString() })
           .eq('id', item.id);
-        return false;
+        return 'failed';
       }
 
       let payload: any;
@@ -789,7 +796,7 @@ export class DeliveryQueue {
         payload = await resolvePayload(item.activity_data);
       } catch (resolveErr: any) {
         await this.handleDeliveryFailure(item, `Could not build the activity: ${resolveErr?.message ?? resolveErr}`);
-        return false;
+        return 'failed';
       }
       if (payload === null) {
         await supabase
@@ -801,7 +808,7 @@ export class DeliveryQueue {
           })
           .eq('id', item.id);
         logger.info(`Nothing left to send to ${item.target_inbox_url}`);
-        return true;
+        return 'delivered';
       }
 
       // Sign the request
@@ -812,11 +819,21 @@ export class DeliveryQueue {
 
       // Send request. See note in `deliver()` - `validateExternalUrl(item.target_inbox_url)`
       // above stays for explicit logging; safeFetch enforces SSRF guarantees.
-      const response = await safeFetch(item.target_inbox_url, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(payload),
-      });
+      let response: Response;
+      try {
+        response = await safeFetch(item.target_inbox_url, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(payload),
+        });
+      } catch (error) {
+        const errorMessage = error instanceof Error ? error.message : 'Unknown error';
+        await this.updateEndpointHealth(item.target_inbox_url, targetDomain, false, undefined, errorMessage);
+        this.recordDeliveryOutcome(targetDomain, false, 0, item.activity_data, errorMessage);
+        await this.handleDeliveryFailure(item, errorMessage);
+        logger.error(`Delivery error to ${item.target_inbox_url}:`, error);
+        return 'unreachable';
+      }
 
       if (response.ok || response.status === 202) {
         // Success - mark as delivered and update health
@@ -840,7 +857,7 @@ export class DeliveryQueue {
         this.recordDeliveryOutcome(targetDomain, true, durationMs, item.activity_data);
 
         logger.info(`Delivered to ${item.target_inbox_url} (${response.status})`);
-        return true;
+        return 'delivered';
       } else {
         // Failed - update health tracking and handle failure
         await this.updateEndpointHealth(
@@ -860,10 +877,9 @@ export class DeliveryQueue {
         );
         await this.handleDeliveryFailure(item, `HTTP ${response.status}`, response.status);
         logger.warn(`Failed to deliver to ${item.target_inbox_url}: ${response.status}`);
-        return false;
+        return 'failed';
       }
     } catch (error) {
-      // Network error or other exception
       const errorMessage = error instanceof Error ? error.message : 'Unknown error';
       await this.updateEndpointHealth(
         item.target_inbox_url,
@@ -875,12 +891,13 @@ export class DeliveryQueue {
       this.recordDeliveryOutcome(targetDomain, false, 0, item.activity_data, errorMessage);
       await this.handleDeliveryFailure(item, errorMessage);
       logger.error(`Delivery error to ${item.target_inbox_url}:`, error);
-      return false;
+      return 'failed';
     }
   }
 
   /**
-   * Handle delivery failure (retry with exponential backoff)
+   * Handle delivery failure (retry with exponential backoff). A paced row that waits for its
+   * next attempt holds the untried rows of its batch behind it (federation_paced_hold).
    */
   private static async handleDeliveryFailure(
     item: QueueItem,
@@ -920,6 +937,10 @@ export class DeliveryQueue {
         .eq('id', item.id);
 
       logger.info(`Scheduled retry for ${item.target_inbox_url} in ${backoffMinutes} minutes`);
+      if (item.priority === PACED_PRIORITY) {
+        const { error } = await supabase.rpc('federation_paced_hold', { p_id: item.id, p_step_ms: PACED_STEP_MS });
+        if (error) logger.warn(`Paced deliveries after ${item.id} not held: ${error.message}`);
+      }
     }
   }
 

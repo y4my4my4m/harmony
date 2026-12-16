@@ -375,7 +375,8 @@ describe('StampFeed saved position', () => {
     await after.resume(stamp(10 * SECOND))
     const idle = reads.length
     expect(await poll(after)).toEqual([])
-    expect(reads.length).toBe(idle)
+    // The hold reads from its start alone.
+    expect(reads.slice(idle).map((read) => read.p_after_at)).toEqual([microsTimestamp(T0 + 10 * SECOND)])
     wall += GRACE
     expect(await poll(after)).toEqual([id(3), id(1)])
     expect(await poll(after)).toEqual([])
@@ -397,6 +398,85 @@ describe('StampFeed saved position', () => {
     expect(await poll(after)).toEqual([])
     wall += GRACE - 72_000
     expect(await poll(after)).toEqual([id(2)])
+  })
+
+  it('hands over what changes after its start at once while it holds the backlog, each row once', async () => {
+    items.push({ id: id(1), at: stamp(SECOND) })
+    clock = 2 * SECOND
+    const before = gatewayFeed()
+    await before.resume(stamp(0))
+    expect(await poll(before)).toEqual([id(1)])
+    await before.close()
+
+    // While it is down: id(2) changes. After the restart at 10 s: id(3) changes, and id(1) again.
+    items.push({ id: id(2), at: stamp(5 * SECOND) })
+    clock = 10 * SECOND
+    const after = gatewayFeed()
+    await after.resume(stamp(10 * SECOND))
+    expect(await poll(after)).toEqual([])
+    items.push({ id: id(3), at: stamp(10 * SECOND) })
+    items[0].at = stamp(11 * SECOND)
+    clock = 12 * SECOND
+    wall += 2_000
+    expect(await poll(after)).toEqual([id(3), id(1)])
+    expect(await poll(after)).toEqual([])
+    // A row stamped after the start that commits late is read on the next poll of the hold.
+    const late = writer({ id: id(4) })
+    clock = 14 * SECOND
+    wall += 2_000
+    expect(await poll(after)).toEqual([])
+    late()
+    wall += 2_000
+    expect(await poll(after)).toEqual([id(4)])
+    expect(saved()!.position).toBe(microsTimestamp(T0 + 2 * SECOND))
+
+    // The grace over: the backlog, and nothing handed over already.
+    wall += GRACE
+    expect(await poll(after)).toEqual([id(2)])
+    expect(await poll(after)).toEqual([])
+  })
+
+  it('keeps the rows it handed over during the hold across another restart inside it', async () => {
+    const before = gatewayFeed()
+    await before.resume(stamp(0))
+    clock = SECOND
+    await poll(before)
+    await before.close()
+
+    items.push({ id: id(1), at: stamp(2 * SECOND) })
+    clock = 4 * SECOND
+    const held = gatewayFeed()
+    await held.resume(stamp(3 * SECOND))
+    items.push({ id: id(2), at: stamp(4 * SECOND) })
+    clock = 5 * SECOND
+    expect(await poll(held)).toEqual([id(2)])
+    await held.close()
+
+    clock = 6 * SECOND
+    const after = gatewayFeed()
+    await after.resume(stamp(6 * SECOND))
+    wall += GRACE
+    expect(await poll(after)).toEqual([id(1)])
+  })
+
+  it('counts the attempts of a held row on after a hold that hands other rows over', async () => {
+    items.push({ id: id(1), at: stamp(SECOND) })
+    clock = 2 * SECOND
+    const before = gatewayFeed(undefined, { attempts: 3 })
+    await before.resume(stamp(0))
+    expect(await poll(before, [id(1)])).toEqual([id(1)])
+    expect(await poll(before, [id(1)])).toEqual([id(1)])
+    await before.close()
+
+    const after = gatewayFeed(undefined, { attempts: 3 })
+    await after.resume(stamp(3 * SECOND))
+    items.push({ id: id(2), at: stamp(4 * SECOND) })
+    clock = 5 * SECOND
+    expect(await poll(after)).toEqual([id(2)])
+    wall += GRACE
+    expect(await poll(after, [id(1)])).toEqual([id(1)])
+    expect(await poll(after)).toEqual([])
+    expect(logged()).toContain(`ITEM_UPDATE ${id(1)} dropped after 3 attempts: lookup failed`)
   })
 
   it('starts afresh under another gateway name', async () => {

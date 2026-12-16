@@ -2,8 +2,8 @@
  * Whether this device's user is away from it, for presence (20261205200001_presence_platforms).
  * Input in the page within AWAY_AFTER_MS keeps the device active; the page coming into view
  * counts as input. With hiddenIsIdle (phones), a page hidden for HIDDEN_AWAY_AFTER_MS is idle:
- * a switch to another app and back within it changes nothing. Idle never ends presence: the
- * device stays listed until it stops checking in.
+ * a switch to another app and back within it changes nothing. On an instance with
+ * presence-platforms idle never ends presence: the device stays listed until it stops checking in.
  *
  * Input is what a person does: pointer, key, wheel, touch. `scroll` is not listened for: a list
  * pinned to its newest row scrolls itself, and a person's scroll arrives as wheel, touch, key
@@ -28,6 +28,8 @@ class ActivityTracker extends EventTarget {
   private timer: ReturnType<typeof setInterval> | null = null
   private hiddenSince: number | null = null
   private hiddenTimer: ReturnType<typeof setTimeout> | null = null
+  // ms; a timer's check before this time leaves the device as it is.
+  private idleHeldUntil = 0
   private pointerX: number | null = null
   private pointerY: number | null = null
   private readonly onInput = (event: Event) => {
@@ -57,12 +59,13 @@ class ActivityTracker extends EventTarget {
     this.tracking = true
     this.lastActivity = Date.now()
     this.idle = false
+    this.idleHeldUntil = 0
     if (document.visibilityState === 'hidden') this.markHidden()
     for (const name of INPUT_EVENTS) {
       document.addEventListener(name, this.onInput, { passive: true, capture: true })
     }
     document.addEventListener('visibilitychange', this.onVisibility)
-    this.timer = setInterval(() => this.check(), CHECK_INTERVAL_MS)
+    this.timer = setInterval(() => this.check(true), CHECK_INTERVAL_MS)
     this.check()
   }
 
@@ -101,7 +104,7 @@ class ActivityTracker extends EventTarget {
   private markHidden(): void {
     if (this.hiddenSince !== null) return
     this.hiddenSince = Date.now()
-    if (this.hiddenIsIdle) this.hiddenTimer = setTimeout(() => this.check(), HIDDEN_AWAY_AFTER_MS)
+    if (this.hiddenIsIdle) this.hiddenTimer = setTimeout(() => this.check(true), HIDDEN_AWAY_AFTER_MS)
   }
 
   private clearHidden(): void {
@@ -110,12 +113,26 @@ class ActivityTracker extends EventTarget {
     this.hiddenTimer = null
   }
 
-  private check(): void {
+  /**
+   * `timer`: run by the check interval or the hidden timer. A page the OS suspended runs its
+   * overdue timers when it resumes, possibly before visibilitychange: a timer that runs more than
+   * CHECK_INTERVAL_MS after the device was due to turn idle leaves it as it is, and the check one
+   * interval later decides from visibility and input.
+   */
+  private check(timer = false): void {
     const now = Date.now()
-    const away = now - this.lastActivity >= AWAY_AFTER_MS
-    const backgrounded = this.hiddenIsIdle && this.hiddenSince !== null
-      && now - this.hiddenSince >= HIDDEN_AWAY_AFTER_MS
-    this.setIdle(away || backgrounded)
+    const due = Math.min(
+      this.lastActivity + AWAY_AFTER_MS,
+      this.hiddenIsIdle && this.hiddenSince !== null ? this.hiddenSince + HIDDEN_AWAY_AFTER_MS : Infinity,
+    )
+    if (timer && !this.idle && now >= due) {
+      if (now < this.idleHeldUntil) return
+      if (now - due > CHECK_INTERVAL_MS && this.idleHeldUntil < due) {
+        this.idleHeldUntil = now + CHECK_INTERVAL_MS
+        return
+      }
+    }
+    this.setIdle(now >= due)
   }
 
   private setIdle(idle: boolean): void {

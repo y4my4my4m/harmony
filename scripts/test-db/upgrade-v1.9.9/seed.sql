@@ -1,11 +1,12 @@
--- Rows the previous release accepts that later migrations read or rewrite (scripts/check-upgrade.sh).
--- Fixed uuids; upgrade-assert.sql names them. Loaded as supabase_admin into a database at the
--- previous release.
+-- Rows v1.9.9 accepts that later migrations read or rewrite (scripts/check-upgrade.sh). Fixed
+-- uuids; assert.sql and at-20261203100001.sql name them. Loaded as supabase_admin into a database
+-- at v1.9.9.
 --
 --   s1  server hosted here, owner p1, member p2; s2 a copy of a remote server, member p3
 --   roles of s1  r01 @everyone, r02 Admin (2^41 - 1), r03 MANAGE_CHANNELS, r04 bit 32 without
 --                MANAGE_CHANNELS, r05 bit 32 alone, r06 MANAGE_CHANNELS and bit 40, r07 NULL,
---                r08 MANAGE_CHANNELS and bit 32
+--                r08 MANAGE_CHANNELS and bit 32; r21 to r27 colours as role editors before 1.3 and
+--                bots stored them
 --   roles of s2  r13 MANAGE_CHANNELS, r14 bit 32 without MANAGE_CHANNELS
 --   c1  template: r03 allow MANAGE_CHANNELS | 16, r05 allow bit 32 alone
 --   c2  template: r04 deny bit 32 alone, r01 deny MANAGE_CHANNELS, p2 allow bit 32 | 2048
@@ -50,6 +51,15 @@ INSERT INTO public.server_roles (id, server_id, name, position, is_default, is_a
   ('30000000-0000-4000-8000-000000000011', '20000000-0000-4000-8000-000000000002', 'everyone', 0, true, false, 3343872258),
   ('30000000-0000-4000-8000-000000000013', '20000000-0000-4000-8000-000000000002', 'Mod', 10, false, false, 4 | 2),
   ('30000000-0000-4000-8000-000000000014', '20000000-0000-4000-8000-000000000002', 'Helper', 9, false, false, 2 | (1::bigint << 32));
+
+INSERT INTO public.server_roles (id, server_id, name, position, is_default, is_admin, permissions, color) VALUES
+  ('30000000-0000-4000-8000-000000000021', '20000000-0000-4000-8000-000000000001', 'Named', 4, false, false, 0, 'red'),
+  ('30000000-0000-4000-8000-000000000022', '20000000-0000-4000-8000-000000000001', 'Rgb', 4, false, false, 0, 'rgb(255,0,0)'),
+  ('30000000-0000-4000-8000-000000000023', '20000000-0000-4000-8000-000000000001', 'Bare', 4, false, false, 0, 'ff0000'),
+  ('30000000-0000-4000-8000-000000000024', '20000000-0000-4000-8000-000000000001', 'Hsl', 4, false, false, 0, 'hsl(0,100%,50%)'),
+  ('30000000-0000-4000-8000-000000000025', '20000000-0000-4000-8000-000000000001', 'Url', 4, false, false, 0, 'url(x)'),
+  ('30000000-0000-4000-8000-000000000026', '20000000-0000-4000-8000-000000000001', 'Alpha', 4, false, false, 0, 'rgba(0, 0, 255, 0.5)'),
+  ('30000000-0000-4000-8000-000000000027', '20000000-0000-4000-8000-000000000001', 'Hex', 4, false, false, 0, '#0F0');
 
 INSERT INTO public.user_roles (user_id, role_id, server_id) VALUES
   ('10000000-0000-4000-8000-000000000001', '30000000-0000-4000-8000-000000000002', '20000000-0000-4000-8000-000000000001'),

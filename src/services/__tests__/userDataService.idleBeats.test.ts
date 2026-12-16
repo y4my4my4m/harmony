@@ -3,7 +3,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 // An open client left without input: a heartbeat a minute, idle at five minutes, and from fifteen
 // minutes without input one heartbeat every five minutes, idle all along (presence_state keeps an
 // idle device live 390 s). Input brings back the minute beat at once. An instance without
-// presence-platforms keeps its 150 s window: the minute beat stays.
+// presence-platforms ends the device's presence at fifteen minutes instead.
 
 const db = vi.hoisted(() => ({
   calls: [] as Array<{ fn: string; args: any; at: number }>,
@@ -97,11 +97,12 @@ describe('heartbeats of an idle client', () => {
     expect(beats().slice(before).map((c) => c.args.p_idle)).toEqual([false, false, false, false, false])
   })
 
-  it('an instance without presence-platforms keeps the minute beat', async () => {
+  it('an instance without presence-platforms beats a minute apart, then goes offline at fifteen minutes', async () => {
     caps.presencePlatforms = false
     db.calls.length = 0
     await vi.advanceTimersByTimeAsync(60 * MINUTE)
-    expect(beats()).toHaveLength(61)
-    expect(beats().at(-1)?.args).toEqual({ p_device_id: 'tab-1', p_is_mobile: false, p_status: 2 })
+    expect(beats()).toHaveLength(14)
+    expect(beats().at(-1)?.args).toEqual({ p_device_id: 'tab-1', p_is_mobile: false, p_status: 1 })
+    expect(db.calls.filter((c) => c.fn === 'presence_offline').map((c) => (c.at - start) / 1000)).toEqual([900])
   })
 })

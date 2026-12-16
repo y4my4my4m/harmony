@@ -138,9 +138,10 @@ $$;
 -- The locks the DDL below takes on hot tables, taken together in the order a message insert takes
 -- them (messages, threads, channels, then the permission tables): an insert waits on messages
 -- holding none of the others. Each is the strongest the DDL needs: ACCESS EXCLUSIVE for ALTER
--- TABLE and policies, SHARE ROW EXCLUSIVE for triggers and foreign keys. The backfill above takes
--- row locks only.
-LOCK TABLE public.messages, public.threads IN ACCESS EXCLUSIVE MODE;
+-- TABLE, SHARE ROW EXCLUSIVE for triggers and foreign keys. The backfill above takes row locks
+-- only. The policies are in a transaction of their own, at the end.
+LOCK TABLE public.messages IN SHARE ROW EXCLUSIVE MODE;
+LOCK TABLE public.threads IN ACCESS EXCLUSIVE MODE;
 LOCK TABLE public.channels, public.server_roles, public.channel_permission_overrides IN SHARE ROW EXCLUSIVE MODE;
 
 -- Bit order of server_roles.permissions and channel_permission_overrides allow/deny. Index 1
@@ -313,20 +314,6 @@ CREATE OR REPLACE TRIGGER sanitize_forum_tag_name_trigger
 ALTER TABLE public.forum_settings ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.forum_tags ENABLE ROW LEVEL SECURITY;
 
-DROP POLICY IF EXISTS forum_settings_select_member ON public.forum_settings;
-CREATE POLICY forum_settings_select_member ON public.forum_settings FOR SELECT
-    USING (channel_id IN (SELECT public.current_user_viewable_channel_ids()));
-DROP POLICY IF EXISTS forum_settings_service_role ON public.forum_settings;
-CREATE POLICY forum_settings_service_role ON public.forum_settings TO service_role
-    USING (true) WITH CHECK (true);
-
-DROP POLICY IF EXISTS forum_tags_select_member ON public.forum_tags;
-CREATE POLICY forum_tags_select_member ON public.forum_tags FOR SELECT
-    USING (channel_id IN (SELECT public.current_user_viewable_channel_ids()));
-DROP POLICY IF EXISTS forum_tags_service_role ON public.forum_tags;
-CREATE POLICY forum_tags_service_role ON public.forum_tags TO service_role
-    USING (true) WITH CHECK (true);
-
 -- Clients read; RPCs and federation write.
 REVOKE ALL ON TABLE public.forum_settings, public.forum_tags FROM anon, authenticated;
 GRANT SELECT ON TABLE public.forum_settings, public.forum_tags TO anon, authenticated;
@@ -334,6 +321,9 @@ GRANT ALL ON TABLE public.forum_settings, public.forum_tags TO service_role;
 
 ALTER TABLE public.threads ADD COLUMN IF NOT EXISTS applied_tags uuid[] NOT NULL DEFAULT '{}';
 ALTER TABLE public.threads ADD COLUMN IF NOT EXISTS pinned boolean NOT NULL DEFAULT false;
+-- Described in 20261203100002, which adds it too: this file's thread triggers read it from the
+-- moment it commits.
+ALTER TABLE public.threads ADD COLUMN IF NOT EXISTS auto_archived boolean NOT NULL DEFAULT false;
 
 DO $$
 BEGIN
@@ -542,36 +532,6 @@ $$;
 REVOKE ALL ON FUNCTION harmony_private.thread_holds_only(uuid, uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION harmony_private.thread_holds_only(uuid, uuid) TO authenticated, service_role;
 
--- Update: the creator, or the owner or a MANAGE_THREADS holder of a server hosted here. Delete:
--- the owner or a MANAGE_THREADS holder of a server hosted here, or the creator while the thread
--- is unlocked and holds no one else's message, as Discord leaves a thread with others' replies
--- to Manage Threads.
-DO $$
-DECLARE
-    v_moderator CONSTANT text := $p$EXISTS (SELECT 1 FROM public.servers s
-                         WHERE s.id = (SELECT c.server_id FROM public.channels c WHERE c.id = threads.channel_id)
-                           AND s.is_local_server
-                           AND (s.owner = (SELECT public.get_current_profile_id())
-                                OR public.has_permission((SELECT public.get_current_profile_id()), s.id,
-                                                         'MANAGE_THREADS', threads.channel_id)))$p$;
-    v_update CONSTANT text := format($p$(
-        channel_id IN (SELECT public.current_user_viewable_channel_ids())
-        AND (created_by = (SELECT public.get_current_profile_id())
-             OR %s))$p$, v_moderator);
-    v_delete CONSTANT text := format($p$(
-        channel_id IN (SELECT public.current_user_viewable_channel_ids())
-        AND ((created_by = (SELECT public.get_current_profile_id())
-              AND locked IS NOT TRUE
-              AND harmony_private.thread_holds_only(id, created_by))
-             OR %s))$p$, v_moderator);
-BEGIN
-    DROP POLICY IF EXISTS threads_update_authorized ON public.threads;
-    EXECUTE format('CREATE POLICY threads_update_authorized ON public.threads FOR UPDATE TO authenticated USING %1$s WITH CHECK %1$s', v_update);
-    DROP POLICY IF EXISTS threads_delete_authorized ON public.threads;
-    EXECUTE format('CREATE POLICY threads_delete_authorized ON public.threads FOR DELETE TO authenticated USING %s', v_delete);
-END;
-$$;
-
 -- A deleted thread takes its messages, on a host and on a copy. In a forum the post's own
 -- 'started a thread' notice goes too (metadata thread_id names the post): a forum shows none.
 -- Outside a forum a thread that goes with its parent message (threads_parent_message_id_fkey: the
@@ -761,40 +721,6 @@ $$;
 
 REVOKE ALL ON FUNCTION public.channel_send_permission(uuid, uuid) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.channel_send_permission(uuid, uuid) TO authenticated, service_role;
-
--- As 20261111500001_dm_blocks.sql: a top-level message needs SEND_MESSAGES, a thread's message
--- what harmony_private.thread_send_permission names; the policy's own clauses hold the channel's
--- view and the thread's channel. A top-level insert calls no function beyond 1.9.9's.
-DROP POLICY IF EXISTS "messages_insert_member" ON public.messages;
-CREATE POLICY "messages_insert_member" ON public.messages
-    FOR INSERT
-    WITH CHECK (
-        user_id = (SELECT public.get_current_profile_id())
-        AND (
-            (channel_id IS NOT NULL
-             AND conversation_id IS NULL
-             AND channel_id IN (SELECT public.current_user_viewable_channel_ids())
-             AND (thread_id IS NULL OR EXISTS (
-                 SELECT 1 FROM public.threads t
-                  WHERE t.id = messages.thread_id AND t.channel_id = messages.channel_id
-             ))
-             AND public.has_permission(
-                 (SELECT public.get_current_profile_id()),
-                 (SELECT c.server_id FROM public.channels c WHERE c.id = messages.channel_id),
-                 CASE WHEN thread_id IS NULL THEN 'SEND_MESSAGES'
-                      ELSE harmony_private.thread_send_permission(thread_id, (SELECT public.get_current_profile_id())) END,
-                 channel_id))
-            OR (conversation_id IS NOT NULL
-                AND channel_id IS NULL
-                AND thread_id IS NULL
-                AND EXISTS (
-                    SELECT 1 FROM public.conversation_participants cp
-                     WHERE cp.conversation_id = messages.conversation_id
-                       AND cp.user_id = (SELECT public.get_current_profile_id())
-                       AND cp.left_at IS NULL
-                ))
-        )
-    );
 
 -- As 20261117900002_matrix_authors.sql, with the mirror of messages_insert_member asking
 -- channel_send_permission.
@@ -2129,5 +2055,142 @@ $$;
 
 REVOKE ALL ON FUNCTION public.save_forum_tags(uuid, jsonb, uuid[]) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.save_forum_tags(uuid, jsonb, uuid[]) TO authenticated, service_role;
+
+COMMIT;
+
+-- ---------------------------------------------------------------------------
+-- Policies
+-- ---------------------------------------------------------------------------
+
+-- CREATE, ALTER and DROP POLICY take ACCESS EXCLUSIVE, to COMMIT, on every table
+-- supautils.policy_grants names for the role (auth.users, auth.sessions, realtime.messages,
+-- storage.objects and others; supautils 2.6.0, supabase/postgres 15.8.1.060), whatever the
+-- policy's own table. A request takes messages or threads before it broadcasts, so the policies
+-- run in a transaction of their own, each only when absent or older than this file: a second run
+-- takes none of those locks. A change to the messages and threads policies locks those tables
+-- first, in a message insert's order, and retries rather than wait (below).
+BEGIN;
+
+SET LOCAL lock_timeout = '3s';
+
+-- p_name on p_table exists and its USING or WITH CHECK contains p_mark.
+CREATE OR REPLACE FUNCTION pg_temp.policy_holds(p_table regclass, p_name text, p_mark text)
+RETURNS boolean LANGUAGE sql STABLE AS $f$
+    SELECT EXISTS (SELECT 1 FROM pg_policy p
+                    WHERE p.polrelid = p_table AND p.polname = p_name
+                      AND concat(pg_get_expr(p.polqual, p.polrelid), pg_get_expr(p.polwithcheck, p.polrelid))
+                          LIKE '%' || p_mark || '%')
+$f$;
+
+-- ALTER POLICY p_name ON p_table p_rest when it exists, else CREATE POLICY with p_cmd before
+-- p_rest. ALTER POLICY sets the roles, USING and WITH CHECK and keeps the command.
+CREATE OR REPLACE FUNCTION pg_temp.policy_sql(p_table regclass, p_name text, p_cmd text, p_rest text)
+RETURNS text LANGUAGE sql STABLE AS $f$
+    SELECT CASE WHEN EXISTS (SELECT 1 FROM pg_policy p WHERE p.polrelid = p_table AND p.polname = p_name)
+                THEN format('ALTER POLICY %I ON %s %s', p_name, p_table, p_rest)
+                ELSE format('CREATE POLICY %I ON %s %s %s', p_name, p_table, p_cmd, p_rest) END
+$f$;
+
+-- threads, update: the creator, or the owner or a MANAGE_THREADS holder of a server hosted here.
+-- Delete: the owner or a MANAGE_THREADS holder of a server hosted here, or the creator while the
+-- thread is unlocked and holds no one else's message, as Discord leaves a thread with others'
+-- replies to Manage Threads. Before this file both named MANAGE_CHANNELS.
+-- messages, insert: as 20261111500001_dm_blocks.sql, a top-level message needs SEND_MESSAGES, a
+-- thread's message what harmony_private.thread_send_permission names; the policy's own clauses
+-- hold the channel's view and the thread's channel. A top-level insert calls no function beyond
+-- 1.9.9's.
+DO $$
+DECLARE
+    v_moderator CONSTANT text := $p$EXISTS (SELECT 1 FROM public.servers s
+                         WHERE s.id = (SELECT c.server_id FROM public.channels c WHERE c.id = threads.channel_id)
+                           AND s.is_local_server
+                           AND (s.owner = (SELECT public.get_current_profile_id())
+                                OR public.has_permission((SELECT public.get_current_profile_id()), s.id,
+                                                         'MANAGE_THREADS', threads.channel_id)))$p$;
+    v_update CONSTANT text := format($p$(
+        channel_id IN (SELECT public.current_user_viewable_channel_ids())
+        AND (created_by = (SELECT public.get_current_profile_id())
+             OR %s))$p$, v_moderator);
+    v_delete CONSTANT text := format($p$(
+        channel_id IN (SELECT public.current_user_viewable_channel_ids())
+        AND ((created_by = (SELECT public.get_current_profile_id())
+              AND locked IS NOT TRUE
+              AND harmony_private.thread_holds_only(id, created_by))
+             OR %s))$p$, v_moderator);
+    v_insert CONSTANT text := $p$(
+        user_id = (SELECT public.get_current_profile_id())
+        AND (
+            (channel_id IS NOT NULL
+             AND conversation_id IS NULL
+             AND channel_id IN (SELECT public.current_user_viewable_channel_ids())
+             AND (thread_id IS NULL OR EXISTS (
+                 SELECT 1 FROM public.threads t
+                  WHERE t.id = messages.thread_id AND t.channel_id = messages.channel_id
+             ))
+             AND public.has_permission(
+                 (SELECT public.get_current_profile_id()),
+                 (SELECT c.server_id FROM public.channels c WHERE c.id = messages.channel_id),
+                 CASE WHEN thread_id IS NULL THEN 'SEND_MESSAGES'
+                      ELSE harmony_private.thread_send_permission(thread_id, (SELECT public.get_current_profile_id())) END,
+                 channel_id))
+            OR (conversation_id IS NOT NULL
+                AND channel_id IS NULL
+                AND thread_id IS NULL
+                AND EXISTS (
+                    SELECT 1 FROM public.conversation_participants cp
+                     WHERE cp.conversation_id = messages.conversation_id
+                       AND cp.user_id = (SELECT public.get_current_profile_id())
+                       AND cp.left_at IS NULL
+                ))
+        )
+    )$p$;
+    v_tries integer := 0;
+BEGIN
+    IF NOT (pg_temp.policy_holds('public.threads', 'threads_update_authorized', 'MANAGE_THREADS')
+            AND pg_temp.policy_holds('public.threads', 'threads_delete_authorized', 'thread_holds_only')
+            AND pg_temp.policy_holds('public.messages', 'messages_insert_member', 'thread_send_permission')) THEN
+        -- Holding messages and threads, these statements wait on realtime.messages, which a request
+        -- can hold while it waits on threads. Each lock waits 100 ms at most, under
+        -- deadlock_timeout (1 s): a refused try releases every lock it took, and 50 tries run.
+        PERFORM set_config('lock_timeout', '100ms', true);
+        LOOP
+            BEGIN
+                LOCK TABLE public.messages, public.threads IN ACCESS EXCLUSIVE MODE;
+                EXECUTE pg_temp.policy_sql('public.threads', 'threads_update_authorized', 'FOR UPDATE',
+                                           format('TO authenticated USING %1$s WITH CHECK %1$s', v_update));
+                EXECUTE pg_temp.policy_sql('public.threads', 'threads_delete_authorized', 'FOR DELETE',
+                                           format('TO authenticated USING %s', v_delete));
+                EXECUTE pg_temp.policy_sql('public.messages', 'messages_insert_member', 'FOR INSERT',
+                                           format('TO public WITH CHECK %s', v_insert));
+                EXIT;
+            EXCEPTION WHEN lock_not_available THEN
+                v_tries := v_tries + 1;
+                IF v_tries = 50 THEN
+                    RAISE;
+                END IF;
+                PERFORM pg_sleep(0.1);
+            END;
+        END LOOP;
+        PERFORM set_config('lock_timeout', '3s', true);
+    END IF;
+
+    IF NOT pg_temp.policy_holds('public.forum_settings', 'forum_settings_select_member', '') THEN
+        CREATE POLICY forum_settings_select_member ON public.forum_settings FOR SELECT
+            USING (channel_id IN (SELECT public.current_user_viewable_channel_ids()));
+    END IF;
+    IF NOT pg_temp.policy_holds('public.forum_settings', 'forum_settings_service_role', '') THEN
+        CREATE POLICY forum_settings_service_role ON public.forum_settings TO service_role
+            USING (true) WITH CHECK (true);
+    END IF;
+    IF NOT pg_temp.policy_holds('public.forum_tags', 'forum_tags_select_member', '') THEN
+        CREATE POLICY forum_tags_select_member ON public.forum_tags FOR SELECT
+            USING (channel_id IN (SELECT public.current_user_viewable_channel_ids()));
+    END IF;
+    IF NOT pg_temp.policy_holds('public.forum_tags', 'forum_tags_service_role', '') THEN
+        CREATE POLICY forum_tags_service_role ON public.forum_tags TO service_role
+            USING (true) WITH CHECK (true);
+    END IF;
+END;
+$$;
 
 COMMIT;

@@ -2,9 +2,11 @@
  * Reads a DM open makes against its topic's join. The join reconciles a held list; a catch-up read
  * sent before the join covers less, so it is left to the join when one is under way on an open
  * socket. Rows the catch-up and the join's reconcile both read show once. A newest page asked for
- * before the join is reconciled once it answers, an empty one included.
+ * before the join is reconciled once it answers, an empty one included. The join of a list shown
+ * from the cache also re-reads its held rows, as a rejoin does.
  *
- * Requests per cached open while the topic joins: catch-up + reconcile -> reconcile.
+ * Requests per cached open while the topic joins: catch-up + reconcile -> reconcile, then the
+ * held-row re-read (change columns; reactions).
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
@@ -104,7 +106,8 @@ beforeEach(() => {
 })
 
 describe('DM cached open reads', () => {
-  it('while the topic joins: no read until the join, then one reconcile read', async () => {
+  it('while the topic joins: no read until the join, then one reconcile read and the held-row re-read', async () => {
+    h.serve([dbRow('m1', 1), dbRow('m2', 2), dbRow('m3', 3)])
     const dm = useDMStore()
     cacheC1(dm)
     await openCached(dm)
@@ -117,8 +120,12 @@ describe('DM cached open reads', () => {
     await settle()
 
     expect(h.messages.loadConversationMessages).not.toHaveBeenCalled()
-    expect(messageReads()).toHaveLength(1)
-    expect(messageReads()[0].calls).toContainEqual(['gt', ['created_at', at(3).toISOString()]])
+    expect(messageReads()).toHaveLength(2)
+    expect(messageReads().find((q) => q.calls.some(([name]) => name === 'gt'))!.calls)
+      .toContainEqual(['gt', ['created_at', at(3).toISOString()]])
+    expect(messageReads().find((q) => q.calls.some(([name]) => name === 'in'))!.calls)
+      .toContainEqual(['in', ['id', ['m3', 'm2', 'm1']]])
+    expect(ids(dm)).toEqual(['m1', 'm2', 'm3'])
   })
 
   it('a join that fails before it subscribes leaves the catch-up to a read at once', async () => {
@@ -141,7 +148,7 @@ describe('DM cached open reads', () => {
     let releaseProfiles: () => void = () => {}
     h.profiles.hold = new Promise<void>((r) => { releaseProfiles = r })
     h.messages.loadConversationMessages.mockImplementation(async () => ({ messages: missed.map((m) => ({ ...m })), hasMore: false }))
-    h.serve(missed)
+    h.serve([dbRow('m1', 1), dbRow('m2', 2), dbRow('m3', 3), ...missed])
     const dm = useDMStore()
     cacheC1(dm)
     await openCached(dm)

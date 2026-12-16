@@ -1,6 +1,6 @@
--- The rows of upgrade-seed.sql as the migrations leave them (scripts/check-upgrade.sh). Raises with
--- every difference. psql variable phase: 'update' after the update, 'replay' after the newer
--- migrations ran a second time, p1 having chosen away in between.
+-- The rows of seed.sql as the migrations leave them (scripts/check-upgrade.sh). Raises with every
+-- difference. psql variable phase: 'update' after the update, 'replay' after the newer migrations
+-- ran a second time, p1 having chosen away in between (before-replay.sql).
 \set ON_ERROR_STOP 1
 SELECT set_config('upgrade.phase', :'phase', false) \g /dev/null
 
@@ -31,6 +31,22 @@ BEGIN
          WHERE r.permissions IS DISTINCT FROM e.want
     LOOP
         v_bad := v_bad || format('role %s permissions %s, want %s', v_row.id, v_row.got, v_row.want);
+    END LOOP;
+
+    -- Role colours: hex, as css_color_hex reads them.
+    FOR v_row IN
+        SELECT e.id, e.want, r.color AS got
+          FROM (VALUES ('30000000-0000-4000-8000-000000000021'::uuid, '#ff0000'),
+                       ('30000000-0000-4000-8000-000000000022', '#ff0000'),
+                       ('30000000-0000-4000-8000-000000000023', '#ff0000'),
+                       ('30000000-0000-4000-8000-000000000024', '#ff0000'),
+                       ('30000000-0000-4000-8000-000000000025', NULL),
+                       ('30000000-0000-4000-8000-000000000026', '#0000ff80'),
+                       ('30000000-0000-4000-8000-000000000027', '#0F0')) e(id, want)
+          LEFT JOIN public.server_roles r ON r.id = e.id
+         WHERE r.id IS NULL OR r.color IS DISTINCT FROM e.want
+    LOOP
+        v_bad := v_bad || format('role %s colour %s, want %s', v_row.id, v_row.got, COALESCE(v_row.want, 'none'));
     END LOOP;
 
     -- Overrides: a row holding bit 32 alone grants and denies nothing without it and goes, in a

@@ -250,7 +250,7 @@
                 <div class="user-name-row">
                   <span
                     class="user-name"
-                    :style="memberNameStyle(item.nameColor || memberNameColor(item.user!.id))"
+                    :style="memberNameStyle(memberNameColor(item.user!.id))"
                   >
                     <DisplayName :user-id="item.user!.id" :truncate="true" />
                   </span>
@@ -417,6 +417,7 @@ import {
 import { useServerBots } from '@/composables/useServerBots';
 import { groupServerBots, type ServerBot } from '@/services/serverBotsService';
 import { BOT_NAME_COLOR } from '@/utils/botUtils';
+import { roleColor } from '@/utils/profileColor';
 import { runtimeConfig } from '@/services/runtimeConfig';
 import { stylePoint, styleRect } from '@/utils/appZoom';
 
@@ -438,8 +439,8 @@ const { t } = useI18n();
 const windowed = computed(() =>
   directory.mode === 'windowed' && directory.serverId === serverChannelStore.currentServerId);
 
-// The name colour of chat authors (useNameColor). Uncoloured members return undefined and take
-// the .user-name token.
+// The name colour of chat authors (useNameColor): the highest coloured role, whichever group
+// lists the member. Uncoloured members return undefined and take the .user-name token.
 const { nameColor } = useNameColor();
 const memberNameColor = (userId: string): string | undefined => {
   const color = nameColor(userId, serverChannelStore.currentServerId);
@@ -1201,21 +1202,21 @@ const sidebarDisplayItems = computed((): SidebarItem[] => {
   const items: SidebarItem[] = [];
 
   if (!isLoadingUsers.value) {
+  // A bridged name has the colour chat gives its author (bridgedAuthorColor), whichever group
+  // lists it.
   const addBridgedUsersToGroup = (
     groupKey: string,
     members: BridgedChannelUser[],
-    harmonyRoleColor?: string | null,
     opts: { showStatus?: 'full' | 'partial' | 'none'; isOffline?: boolean } = {},
   ) => {
     for (const bridgedUser of members) {
       const presenceMeta = getBridgedPresenceMeta(bridgedUser);
-      const hoistedRole = getHighestHoistedRoleForBridged(bridgedUser);
       items.push({
         type: 'user',
         key: `bd-${bridgedUserKey(bridgedUser)}-${groupKey}`,
         groupKey,
         bridgedUser,
-        nameColor: resolveBridgedUserColor(bridgedUser, harmonyRoleColor ?? hoistedRole?.color) ?? null,
+        nameColor: resolveBridgedUserColor(bridgedUser) ?? null,
         isOffline: opts.isOffline ?? presenceMeta.isOffline,
         showStatus: opts.showStatus ?? presenceMeta.showStatus,
       });
@@ -1227,7 +1228,7 @@ const sidebarDisplayItems = computed((): SidebarItem[] => {
     title: string,
     users: User[],
     bridgedMembers: BridgedChannelUser[] = [],
-    opts: { roleColor?: string; nameColor?: string | null; isOffline?: boolean; showStatus?: 'full' | 'partial' | 'none' } = {},
+    opts: { roleColor?: string; isOffline?: boolean; showStatus?: 'full' | 'partial' | 'none' } = {},
     bots: ServerBot[] = []
   ) => {
     if (users.length === 0 && bots.length === 0 && bridgedMembers.length === 0) return;
@@ -1240,7 +1241,6 @@ const sidebarDisplayItems = computed((): SidebarItem[] => {
       for (const user of users) {
         items.push({
           type: 'user', key: `u-${user.id}-${groupKey}`, groupKey, user,
-          nameColor: opts.nameColor ?? null,
           isOffline: opts.isOffline ?? false,
           showStatus: opts.showStatus ?? 'full'
         });
@@ -1252,12 +1252,7 @@ const sidebarDisplayItems = computed((): SidebarItem[] => {
           showStatus: opts.showStatus ?? 'full'
         });
       }
-      addBridgedUsersToGroup(
-        groupKey,
-        bridgedMembers,
-        opts.nameColor ?? opts.roleColor ?? null,
-        { showStatus: opts.showStatus, isOffline: opts.isOffline },
-      );
+      addBridgedUsersToGroup(groupKey, bridgedMembers, { showStatus: opts.showStatus, isOffline: opts.isOffline });
     }
   };
 
@@ -1286,7 +1281,7 @@ const sidebarDisplayItems = computed((): SidebarItem[] => {
       groupKey: string,
       title: string,
       bridgedMembers: BridgedChannelUser[],
-      opts: { roleColor?: string; nameColor?: string | null; isOffline?: boolean; showStatus?: 'full' | 'partial' | 'none' },
+      opts: { roleColor?: string; isOffline?: boolean; showStatus?: 'full' | 'partial' | 'none' },
       sectionBots: ServerBot[] = [],
     ) => {
       const section = sections.get(groupKey);
@@ -1301,7 +1296,7 @@ const sidebarDisplayItems = computed((): SidebarItem[] => {
       if (collapsed) return;
       for (const row of section?.rows ?? []) {
         items.push(row.type === 'user'
-          ? { ...row, nameColor: opts.nameColor ?? null, isOffline: opts.isOffline ?? false, showStatus: opts.showStatus ?? 'full' }
+          ? { ...row, isOffline: opts.isOffline ?? false, showStatus: opts.showStatus ?? 'full' }
           : row);
       }
       for (const bot of sectionBots) {
@@ -1310,13 +1305,12 @@ const sidebarDisplayItems = computed((): SidebarItem[] => {
           isOffline: opts.isOffline ?? false, showStatus: opts.showStatus ?? 'full',
         });
       }
-      addBridgedUsersToGroup(groupKey, bridgedMembers, opts.nameColor ?? opts.roleColor ?? null,
-        { showStatus: opts.showStatus, isOffline: opts.isOffline });
+      addBridgedUsersToGroup(groupKey, bridgedMembers, { showStatus: opts.showStatus, isOffline: opts.isOffline });
     };
 
     for (const role of hoistedRolesSorted.value) {
       addSection(`role:${role.id}`, role.name, bridgedGrouping.value.byRoleId[role.id] || [],
-        { roleColor: role.color || '#99AAB5', nameColor: role.color });
+        { roleColor: roleColor(role.color) ?? '#99AAB5' });
     }
     // A hoisted role the instance grouped by and this client has not loaded yet.
     for (const groupKey of [...sections.keys()]) {
@@ -1334,8 +1328,7 @@ const sidebarDisplayItems = computed((): SidebarItem[] => {
     const roleUsers = groupedUsers.value[`role:${role.id}`] || [];
     const bridgedInRole = bridgedGrouping.value.byRoleId[role.id] || [];
     addGroup(`role:${role.id}`, role.name, roleUsers, bridgedInRole, {
-      roleColor: role.color || '#99AAB5',
-      nameColor: role.color,
+      roleColor: roleColor(role.color) ?? '#99AAB5',
     });
   }
   addGroup('online', t('user.online'), groupedUsers.value.online, bridgedGrouping.value.byPresence.online, { showStatus: 'full' }, bots.online);

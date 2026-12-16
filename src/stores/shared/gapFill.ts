@@ -8,6 +8,18 @@ import { isPendingRow, rowTime } from '@/utils/messageWindow'
 
 type Row = Pick<Message, 'id' | 'created_at'> & { sending?: boolean }
 
+/** Cursor of a list that holds its channel, conversation or thread from the start: every row is after it. */
+export const LIST_START: Pick<Message, 'id' | 'created_at'> = { id: '', created_at: new Date(0) }
+
+/**
+ * Cursor of a gap read that follows a page read the topic joined during: the newest row of the page
+ * (oldest first), or LIST_START for an empty page. A row realtime delivered after the join is newer
+ * than rows committed between the page's snapshot and the join; as a cursor it skips them.
+ */
+export function pageCursor(page: readonly Pick<Message, 'id' | 'created_at'>[]): Pick<Message, 'id' | 'created_at'> {
+  return page.at(-1) ?? LIST_START
+}
+
 /**
  * Ids of rows shown from this client's own insert answer that neither realtime nor a read has
  * delivered. A send answered while the transport is down is newer than the messages others sent

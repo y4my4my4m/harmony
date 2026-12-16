@@ -211,11 +211,15 @@ One line per name: the domain, `DB_DOMAIN`, and `LIVEKIT_DOMAIN` with voice
 on. The checks follow the setup kind the first line names: `SETUP` in
 `self-host/.env` ([How will people reach this server?](/self-host/install#the-questions)),
 or for an instance installed before it existed, `CADDY_TLS` read with DNS
-and whether `cloudflared` runs on the server.
+and whether a Cloudflare Tunnel connector runs on the server (`cloudflared`
+with its `tunnel` command, in a container or as a service; a DNS-over-HTTPS
+proxy is none).
 With internal TLS and no tunnel (a LAN install), each FAIL here is a WARN,
 except a tunnel record set to DNS only, a name Cloudflare has no certificate
 for, and a missing API or voice name while the domain is public; a name
 pointing at another public address passes as a proxy in front of the server.
+With a certificate of your own, a name pointing at another public address
+passes too, and nothing asks for DNS only while certificates are issued.
 Behind a Cloudflare Tunnel (`SETUP=tunnel`), a name without records FAILs with
 the public hostname to add, and one resolving to any address outside
 Cloudflare's ranges, this server's included, is a WARN.
@@ -223,13 +227,15 @@ Cloudflare's ranges, this server's included, is a WARN.
 | Check | Tests | Result | Fix |
 |---|---|---|---|
 | `public IP` | The server's public IPv4 can be looked up | WARN when it cannot (not run with `--offline`) | `HARMONY_PUBLIC_IP=x.x.x.x harmony doctor` |
-| `cloudflared` | Behind a Cloudflare Tunnel, a running cloudflared container on a Docker network of its own has `host.docker.internal` among its extra hosts: Docker on Linux resolves that name only through `--add-host=host.docker.internal:host-gateway` | WARN without it: routes to `https://host.docker.internal:443` answer 502 | Recreate the container with `--add-host=host.docker.internal:host-gateway` (docker compose: `extra_hosts`); the fix gives the commands |
 | the name | Its A, AAAA and CNAME records | FAIL with no record; for the API or voice name of a public domain the fix is a record routed like the domain, and behind Cloudflare, for a name two or more levels below the zone, `HARMONY_DB_DOMAIN=` or `HARMONY_LIVEKIT_DOMAIN=` a name one level below it (`db.chat.example.com` becomes `db-chat.example.com`); FAIL when no A record holds the server's IPv4; WARN when an AAAA record differs from the server's IPv6; WARN when an AAAA record exists and the server has no public IPv6 (Let's Encrypt tries IPv6 first); FAIL for a Cloudflare Tunnel record set to DNS only: a CNAME to `<tunnel id>.cfargotunnel.com`, which resolves to `fd10:aec2:5dae::` only (when nothing resolves here, Cloudflare's DNS-over-HTTPS resolver is asked for the CNAME, except with `--offline`); FAIL for a name two or more levels below its Cloudflare zone whose TLS handshake fails with alert 40: Universal SSL covers the zone and `*.zone` only (the zone comes from the SOA over DNS-over-HTTPS; not run with `--offline`); WARN when the name resolves only to private addresses; behind a Cloudflare Tunnel, WARN when an address lies outside Cloudflare's ranges (an A record to this server, or elsewhere), private ones included. Loopback answers come from `/etc/hosts` (cloud-init writes `127.0.1.1 <fqdn>`) and are set aside: the public records are then read over DNS-over-HTTPS, or, with `--offline`, WARN | Create or correct the A record (DNS only, not proxied, while certificates are issued); correct or remove the AAAA record; set a tunnel record to Proxied ([Behind a Cloudflare Tunnel](/self-host/install#cloudflare-tunnel)); for a name without an edge certificate, `HARMONY_DB_DOMAIN=` or `HARMONY_LIVEKIT_DOMAIN=` a name one level below the zone and `harmony install`, or an Advanced certificate; for `/etc/hosts`, `dig +short NAME` from another machine; behind a tunnel, delete the A and AAAA records and add the name to the tunnel as a public hostname (`https://localhost:443`, from a cloudflared container on a network of its own `https://host.docker.internal:443`; **Origin Server Name** the name, **No TLS Verify** on), which creates its Proxied record |
 
 ### TLS certificates
 
 One line per name. The check reads the certificate served on 443 for the
-name, or through the server's own HTTPS port when that fails.
+name, or through the server's own HTTPS port when that fails. With a
+certificate and key of your own in `CADDY_TLS` (the first line names it
+`own certificate`), it reads the one Caddy serves through the server's own
+port, since a proxy in front serves another.
 
 | Result | Meaning | Fix |
 |---|---|---|
@@ -237,6 +243,8 @@ name, or through the server's own HTTPS port when that fails.
 | FAIL `served by Caddy's internal CA, not Let's Encrypt` | Issuance failed and Caddy fell back to its own CA | Check DNS and ports 80/443, then `harmony logs caddy` |
 | FAIL under 7 days left | Renewal is failing | `harmony logs caddy` |
 | WARN under 21 days left | Caddy renews 30 days ahead, so renewal is overdue | `harmony logs caddy` |
+| FAIL `the certificate CADDY_TLS names does not cover it` | A certificate of your own lacks the name | A certificate with the name among its names (a wildcard covers one level) |
+| FAIL under 7 days left, WARN under 21, with a certificate of your own | Caddy does not renew it | Replace the certificate and key `CADDY_TLS` names, then `docker compose restart caddy` |
 | OK | Days left and issuer; with internal TLS, Caddy's internal CA | |
 
 ### Federation
@@ -249,7 +257,7 @@ answer names one:
 | Public answer | Cause | Fix |
 |---|---|---|
 | A redirect to the same URL | A proxy or tunnel connects to Caddy over HTTP, and Caddy redirects every such request to HTTPS: browsers report too many redirects | A Cloudflare Tunnel: route the hostname to `https://localhost:443`, from a cloudflared container on a network of its own `https://host.docker.internal:443` (with `--add-host=host.docker.internal:host-gateway`), with **Origin Server Name** and **No TLS Verify** ([Behind a Cloudflare Tunnel](/self-host/install#cloudflare-tunnel)). A proxied record: SSL/TLS encryption mode **Full** with internal TLS, **Full (strict)** with Let's Encrypt, never **Flexible** |
-| Cloudflare 502 | A tunnel's request to the server failed | The tunnel route, as above; for a cloudflared container without `host.docker.internal`, the commands that recreate it |
+| Cloudflare 502 | A tunnel's request to the server failed; a cloudflared container on a Docker network of its own without `host.docker.internal` among its extra hosts is named: Docker on Linux resolves that name only through `--add-host=host.docker.internal:host-gateway` | The tunnel route, as above; for that container, the extra host `host.docker.internal:host-gateway`: in docker compose `extra_hosts` on its service, started by `docker run` a second connector of the same tunnel with `--add-host` (a token, or the first one's credentials file and arguments) before the first is removed |
 | Cloudflare 521, 522, 523 | Cloudflare cannot connect to the server | Port 443 open at the firewall and forwarded by the router, or a tunnel |
 | Cloudflare 525 | Caddy has no certificate for the name | `harmony logs caddy` |
 | Cloudflare 526 | Full (strict) refuses Caddy's certificate | With internal TLS, mode **Full**; with Let's Encrypt, `harmony logs caddy` |
@@ -266,9 +274,12 @@ For an answer of another proxy, the check's line carries its HTTP code and its
 With internal TLS, a domain on a LAN is checked through the server's own port
 only; one behind a proxy or tunnel (a public address that is not the server's)
 is requested publicly first. A public request whose certificate the system's
-roots refuse but Caddy's own root accepts reached the server's own Caddy (the
-domain resolves to the server here, through `/etc/hosts` or a second address):
-the check passes, noting `answered by this server's own Caddy`.
+roots refuse but Caddy's own root accepts reached the server's own Caddy. At a
+loopback or private address (the domain resolves to the server here, through
+`/etc/hosts` or the LAN) the check passes, noting `answered by this server's
+own Caddy`. At a public address it FAILs: everyone who connects there gets the
+certificate of Caddy's own CA, which browsers and other servers refuse; the fix
+is a proxy or tunnel in front of that address, or Let's Encrypt.
 
 | Check | Requests | Expects | Fix on failure |
 |---|---|---|---|

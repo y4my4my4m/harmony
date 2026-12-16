@@ -54,9 +54,6 @@ CREATE TABLE IF NOT EXISTS public.federation_deleted_thread_messages (
 );
 
 ALTER TABLE public.federation_deleted_thread_messages ENABLE ROW LEVEL SECURITY;
-DROP POLICY IF EXISTS federation_deleted_thread_messages_service_role ON public.federation_deleted_thread_messages;
-CREATE POLICY federation_deleted_thread_messages_service_role ON public.federation_deleted_thread_messages
-    AS PERMISSIVE FOR ALL TO service_role USING (true) WITH CHECK (true);
 REVOKE ALL ON public.federation_deleted_thread_messages FROM PUBLIC, anon, authenticated, service_role;
 GRANT SELECT, DELETE ON public.federation_deleted_thread_messages TO service_role;
 
@@ -115,5 +112,23 @@ REVOKE ALL ON FUNCTION public.capture_deleted_thread_messages() FROM PUBLIC, ano
 CREATE OR REPLACE TRIGGER "A_threads_capture_deleted_messages"
     AFTER DELETE ON public.threads
     FOR EACH ROW EXECUTE FUNCTION public.capture_deleted_thread_messages();
+
+COMMIT;
+
+-- The policy, in a transaction of its own, created when absent: a policy statement locks
+-- supautils' auth, realtime and storage tables to COMMIT (20261203100001).
+BEGIN;
+
+SET LOCAL lock_timeout = '3s';
+
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_policy WHERE polrelid = 'public.federation_deleted_thread_messages'::regclass
+                                              AND polname = 'federation_deleted_thread_messages_service_role') THEN
+        CREATE POLICY federation_deleted_thread_messages_service_role ON public.federation_deleted_thread_messages
+            AS PERMISSIVE FOR ALL TO service_role USING (true) WITH CHECK (true);
+    END IF;
+END;
+$$;
 
 COMMIT;

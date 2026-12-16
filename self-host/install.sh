@@ -494,7 +494,7 @@ tunnel_routes() {
 	done
 	info "Their records stay Proxied (orange cloud)."
 	if unresolved="$(cloudflared_unresolved)"; then
-		warn "cloudflared's container $unresolved cannot resolve host.docker.internal, and these routes answer 502 until it does: $(cloudflared_add_host "$unresolved")"
+		info "Routes to host.docker.internal need that name in cloudflared's container $unresolved, which lacks it: $(cloudflared_add_host "$unresolved")"
 	elif [[ "$host" == localhost ]]; then
 		info "cloudflared in a container reaches this server as host.docker.internal (--add-host=host.docker.internal:host-gateway), not localhost."
 	fi

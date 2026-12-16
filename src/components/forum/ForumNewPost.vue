@@ -13,7 +13,10 @@
       :placeholder="t('forum.newPost.titlePlaceholder')"
       :disabled="submitting"
       data-testid="forum-new-post-title"
-      @keydown.esc.stop.prevent="$emit('cancel')"
+      @keydown.esc.stop="onTitleEscape"
+      @compositionstart="titleIme.compositionStart()"
+      @compositionend="titleIme.compositionEnd($event)"
+      @blur="titleIme.reset()"
     />
     <ForumTagPicker
       v-if="tags.length"
@@ -109,6 +112,7 @@ import { useDraftsStore } from '@/stores/drafts'
 import { draftAttachments } from '@/stores/draftAttachments'
 import { channelComposerParts } from '@/utils/channelComposerParts'
 import { uid as makeUid } from '@/utils/a11y/focus'
+import { createImeKeyFilter } from '@/utils/editorShortcuts'
 import { getEmojiShortcodeForInsert } from '@/services/emojiShortcodeResolver'
 import { stickerMessageParts, type StickerPartSource } from '@/utils/stickerParts'
 import { isVideoMessageUrl } from '@/utils/klipyAttribution'
@@ -160,6 +164,15 @@ const tagMissing = computed(() => props.requireTag && props.tags.length > 0 && t
 const canSubmit = computed(() => title.value.trim().length > 0)
 
 const focus = () => titleInput.value?.focus()
+
+// Escape that cancels an input method's conversion stays in the title (ImeKeyFilter: Chromium's
+// isComposing, WebKit's keyCode 229 just after compositionend).
+const titleIme = createImeKeyFilter()
+const onTitleEscape = (event: KeyboardEvent) => {
+  if (titleIme.isImeKey(event)) return
+  event.preventDefault()
+  emit('cancel')
+}
 
 onMounted(() => {
   void nextTick(focus)

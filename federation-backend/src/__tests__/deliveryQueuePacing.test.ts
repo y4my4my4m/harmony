@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { queueRpc } from './helpers/deliveryQueueRpc.js'
 
 // Paced deliveries (DeliveryQueue.pace) and the retry worker's pass over them
 // (DeliveryQueue.processQueue): live rows first, paced rows within each domain's budget.
@@ -22,7 +23,7 @@ let seq = 0
 
 function fakeSupabase() {
   return {
-    rpc: () => Promise.resolve({ data: null, error: null }),
+    rpc: (fn: string, args: Row) => Promise.resolve(queueRpc(() => queue, fn, args) ?? { data: null, error: null }),
     from(table: string) {
       const filters: Array<(row: Row) => boolean> = []
       const orders: Array<{ col: string; ascending: boolean }> = []

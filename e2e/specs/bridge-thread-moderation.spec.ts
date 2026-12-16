@@ -6,8 +6,8 @@
 //     unlocked, the next relay lands;
 //   - a bridge installed with read and send only cannot lock, pin or retag a post or write the
 //     forum's tags; with manage_channels it can;
-//   - in a forum where @everyone may not send in threads, the bridge's relay into a member's post is
-//     refused, and the bridge still opens a post of its own with its first message;
+//   - in a forum where @everyone may not send in threads, the bridge relays into a member's post and
+//     into a post of its own: Send Messages is enough for a bridge, as on 1.9.9;
 //   - a Discord thread whose title AutoMod blocks opens as Thread and takes the replies relayed into
 //     it, with one AutoMod event.
 //
@@ -264,7 +264,7 @@ test('a bridge without manage_channels cannot lock, pin, retag or write tags; wi
   await expect(card.locator('.forum-post-flag')).toHaveCount(1)
 })
 
-test('where @everyone may not send in threads, a relay into a member\'s post is refused and the bridge\'s own post opens', async ({ page }) => {
+test('where @everyone may not send in threads, the bridge relays into a member\'s post and into its own', async ({ page }) => {
   test.setTimeout(120_000)
   const asOwner = await userClient(owner)
   const memberPost = await asOwner.rpc('create_forum_post', {
@@ -273,9 +273,9 @@ test('where @everyone may not send in threads, a relay into a member\'s post is 
   if (memberPost.error) throw new Error(`create_forum_post: ${memberPost.error.message}`)
   const announcementId = memberPost.data.thread_id
 
-  const refused = await relay(repliesId, announcementId, 'A Discord reply')
-  expect([refused.status, refused.json]).toEqual([403, { error: 'Missing permission in this channel: send_messages_in_threads' }])
-  expect(await threadMessageCount(announcementId)).toBe(1)
+  const relayed = await relay(repliesId, announcementId, 'A Discord reply')
+  expect([relayed.status, relayed.json.thread_id]).toEqual([201, announcementId])
+  expect(await threadMessageCount(announcementId)).toBe(2)
 
   const own = await api(`/channels/${repliesId}/threads`, {
     method: 'POST',
@@ -286,15 +286,16 @@ test('where @everyone may not send in threads, a relay into a member\'s post is 
   })
   expect([own.status, own.json.message?.content]).toEqual([201, 'Opened on Discord'])
   const second = await relay(repliesId, own.json.id, 'A second message')
-  expect([second.status, second.json.error]).toEqual([403, 'Missing permission in this channel: send_messages_in_threads'])
+  expect([second.status, second.json.thread_id]).toEqual([201, own.json.id])
+  expect(await threadMessageCount(own.json.id)).toBe(2)
 
   await signIn(page, member)
   await loadApp(page, `/chat/${server.id}/${repliesId}`, forumView(page))
   await dismissAnnouncements(page)
   await expect(forumView(page).locator('li[data-testid^="forum-post-"]')).toHaveCount(2, { timeout: 30_000 })
   await postCard(page, 'Announcement').locator('.forum-post-open').click()
-  await expect(postMessages(page).filter({ hasText: 'Read only' })).toHaveCount(1, { timeout: 30_000 })
-  await expect(postMessages(page)).toHaveCount(1)
+  await expect(postMessages(page).filter({ hasText: 'A Discord reply' })).toHaveCount(1, { timeout: 30_000 })
+  await expect(postMessages(page)).toHaveCount(2)
 })
 
 test('a Discord thread whose title AutoMod blocks opens as Thread and takes its replies', async ({ page }) => {

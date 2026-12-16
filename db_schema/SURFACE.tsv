@@ -600,9 +600,12 @@ federation_category_recipients	p_category_id uuid	TABLE(instance text, member_ap
 federation_channel_recipients	p_channel_id uuid	TABLE(instance text, member_ap_ids text[], member_count integer, shared_inbox text)	definer	public, extensions, pg_temp	service_role	client
 federation_conversation_access	p_conversation_id uuid, p_domain text	boolean	definer	public, pg_temp	service_role	client
 federation_drive_link_files	p_channel_id uuid, p_conversation_id uuid, p_tokens text[], p_file_ids uuid[]	TABLE(link_token text, file_id uuid, path text, name text, mime_type text, size_bytes bigint, server_share boolean)	definer	public, pg_temp	service_role	client
+federation_due_deliveries	p_now timestamp with time zone, p_live_rows integer, p_paced_rows integer, p_instance_rows integer	SETOF federation_delivery_queue	invoker	public, pg_temp	service_role	client
 federation_group_access	p_server_id uuid, p_actor_ap_id text	TABLE(is_public boolean, member_id uuid, everyone_channel_ids uuid[], member_channel_ids uuid[])	definer	public, extensions, pg_temp	service_role	client
 federation_history_cutoffs	p_server_id uuid, p_actor_ap_id text	jsonb	definer	public, pg_temp	service_role	client
 federation_media_access	p_name text, p_domain text	boolean	definer	public, pg_temp	service_role	client
+federation_paced_after	p_inbox text	timestamp with time zone	invoker	public, pg_temp	service_role	client
+federation_paced_hold	p_id uuid, p_step_ms integer	integer	invoker	public, pg_temp	service_role	client
 federation_post_access	p_post_id uuid, p_domain text	boolean	definer	public, pg_temp	service_role	client
 federation_room_media_access	p_kind text, p_room uuid, p_domain text	boolean	definer	public, pg_temp	service_role	unreferenced
 federation_server_directory	p_limit integer, p_offset integer	TABLE(id uuid, slug text, name text, description text, icon text, banner text, category text, created_at timestamp with time zone, updated_at timestamp with time zone, member_count bigint, total_count bigint)	invoker	public, pg_temp	service_role	client

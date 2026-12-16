@@ -437,10 +437,13 @@ describe('RoleManagement reload and save races', () => {
     await toggle()
 
     expect((nameInput(host).element as HTMLInputElement).value).toBe('Moderators')
+    expect(host.findComponent({ name: 'ColorPicker' }).props('color')).toBe('#E74C3C')
     echoUpdate()
     await host.find('.editor-footer .save-btn').trigger('click')
     await flushPromises()
-    expect(roleServiceMock.updateRole).toHaveBeenLastCalledWith('r-mod', expect.objectContaining({ name: 'Moderators', color: '#E74C3C' }))
+    expect(roleServiceMock.updateRole).toHaveBeenLastCalledWith('r-mod', expect.objectContaining({ name: 'Moderators' }))
+    // The colour stored elsewhere is not written back: the picker left it alone.
+    expect(roleServiceMock.updateRole.mock.lastCall![1]).not.toHaveProperty('color')
 
     await host.find('.role-pill[data-role-id="r-jr"]').trigger('click')
     await flushPromises()

@@ -27,9 +27,10 @@
  * refused only for that ChatThread's tags: before its message is relayed, it goes with it
  * (dropRefusedPost). Settled, it keeps the messages their authors could send there as its
  * creator or as repliers (channelWriteAuthz.ts postMessagesRefused); an opening message it does
- * not keep goes unrelayed. A post whose ChatThread is not had opens as its opener's would: the
- * opener needs SEND_MESSAGES there (mayOpenPost), else the message goes unrelayed with it. It
- * stays a stub with no creator, named by the message's text, its messages relayed: its
+ * not keep goes unrelayed. A post whose ChatThread the instance of its id answers is gone (404 or
+ * 410) opens as its opener's would: the opener needs SEND_MESSAGES there (mayOpenPost), else the
+ * message goes unrelayed with it. It stays a stub with no creator, named by the message's text,
+ * its messages relayed, and so does one whose read failed (timeout, 5xx, 429): its
  * ChatThread's Create settles it or removes it with the Group's Delete (dropUnsettledPost);
  * sweepUnsettledPosts settles it the same way, and removes it after UNSETTLED_POST_TTL_MS. A
  * failed read or write refuses nothing: the post waits. A ChatThread settles or claims a stub
@@ -334,11 +335,12 @@ export async function fetchStubThread(supabase: Supabase, serverId: string, thre
 }
 
 /**
- * 'unread': no ChatThread of the post was had. 'undecided': one was, and a failed read or write
- * left it unapplied. 'applied-without-opening': applied, and the post does not keep the message
- * that opened it.
+ * 'unread': no ChatThread of the post was had; its read failed or served no such document. 'gone':
+ * none was had, and the instance of its id answered 404 or 410, or the id is no thread URL.
+ * 'undecided': one was had, and a failed read or write left it unapplied.
+ * 'applied-without-opening': applied, and the post does not keep the message that opened it.
  */
-type PostOutcome = 'applied' | 'applied-without-opening' | 'refused' | 'unread' | 'undecided';
+type PostOutcome = 'applied' | 'applied-without-opening' | 'refused' | 'unread' | 'gone' | 'undecided';
 
 /** A post's ChatThread applied as its creator's Create; `openingMessage` is not relayed yet. */
 async function applyPost(activity: any, serverId: string, openingMessage?: string): Promise<PostOutcome> {
@@ -361,7 +363,7 @@ async function applyPost(activity: any, serverId: string, openingMessage?: strin
  * refused one stays; the caller removes it.
  */
 export async function readPost(serverId: string, threadApId: string, openingMessage?: string): Promise<PostOutcome> {
-  if (!isThreadUrl(threadApId)) return 'unread';
+  if (!isThreadUrl(threadApId)) return 'gone';
   const budget = new AbortController();
   const timer = setTimeout(() => budget.abort(new Error(`read of ${threadApId} took over ${POST_READ_TIMEOUT_MS} ms`)), POST_READ_TIMEOUT_MS);
   let document: any;
@@ -374,7 +376,7 @@ export async function readPost(serverId: string, threadApId: string, openingMess
     if (!response.ok) {
       logger.info(`Post ${threadApId} not read from its instance: ${response.status}`);
       await response.body?.cancel().catch(() => undefined);
-      return 'unread';
+      return response.status === 404 || response.status === 410 ? 'gone' : 'unread';
     }
     document = await response.json();
   } catch (err) {
@@ -415,7 +417,8 @@ async function settleUnderChatThread(
     : 'unread';
   if (outcome !== 'unread' && outcome !== 'undecided') return outcome;
   const read = await readPost(serverId, threadApId, openingMessage);
-  return read === 'unread' ? outcome : read;
+  if (read !== 'unread' && read !== 'gone') return read;
+  return outcome === 'undecided' ? outcome : read;
 }
 
 /** Where the next sweepUnsettledPosts pass resumes: the created_at and id of the last post read. */
@@ -517,9 +520,9 @@ export async function settleStub(
       const outcome = await settleUnderChatThread(supabase, ctx.serverId, ctx.threadApId, ctx.messageId);
       if (outcome === 'applied') return true;
       if (outcome === 'refused' || outcome === 'applied-without-opening') return false;
-      if (outcome === 'unread' && stub.authorId
+      if (outcome === 'gone' && stub.authorId
           && await mayOpenPost(supabase, stub.authorId, ctx.serverId, ctx.channelId) === false) {
-        logger.info(`Post ${ctx.threadApId} refused: no ChatThread had, and its opener lacks SEND_MESSAGES`);
+        logger.info(`Post ${ctx.threadApId} refused: its instance has no ChatThread of it, and its opener lacks SEND_MESSAGES`);
         return false;
       }
     } catch (err) {

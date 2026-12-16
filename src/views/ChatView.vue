@@ -51,6 +51,7 @@ import { syncRemoteServerCopy } from '@/utils/remoteServerSync'
 import CallChatElsewhere from '@/components/voice/CallChatElsewhere.vue'
 import { useCallChat } from '@/components/voice/callChat'
 import { channelListLoading, loadOlderChannelMessages, loadOlderConversationMessages } from '@/composables/chatPaging'
+import { holdReactionTopic } from '@/stores/shared/reactionTopic'
 
 import { useChatStore } from '@/stores/useChat'
 import { useDMStore } from '@/stores/useDM'
@@ -131,6 +132,14 @@ const callChatHere = computed(() => props.isDM
   ? callChat.hosts({ conversationId: route.params.conversationId as string })
   : callChat.hosts({ channelId: route.params.channelId as string }))
 
+// The open forum's reactions and poll votes: its posts' messages show in the thread panel.
+let forumTopic: { channelId: string; release: () => void } | null = null
+const holdForumTopic = (channelId: string | null) => {
+  if (forumTopic?.channelId === channelId) return
+  forumTopic?.release()
+  forumTopic = channelId ? { channelId, release: holdReactionTopic(channelId) } : null
+}
+
 const loadMessages = async () => {
   // Abort any in-flight fetch from a previous channel/conversation
   if (fetchAbortController) {
@@ -144,6 +153,7 @@ const loadMessages = async () => {
     // Clean up channel subscriptions when entering DM view to prevent leaks
     chatStore.unsubscribeFromMessages()
     chatStore.trimCachedChannel()
+    holdForumTopic(null)
 
     const conversationId = route.params.conversationId as string
     if (conversationId) {
@@ -207,13 +217,16 @@ const loadMessages = async () => {
         serverChannelStore.setCurrentChannel(channelId, serverId)
       }
 
-      // ForumView lists the posts: the channel's message list and its topic go unused.
+      // ForumView lists the posts: the channel's message list goes unused, and its topic carries
+      // reactions and poll votes only.
       if (forumChannelId.value === channelId) {
         chatStore.unsubscribeFromMessages()
         chatStore.trimCachedChannel()
+        holdForumTopic(channelId)
         isLoading.value = false
         return
       }
+      holdForumTopic(null)
 
       if (chatStore.isMessageCached(channelId)) {
         chatStore.loadCachedMessages(channelId)
@@ -238,6 +251,8 @@ const loadMessages = async () => {
       } finally {
         if (!signal.aborted) isLoading.value = false
       }
+    } else {
+      holdForumTopic(null)
     }
   }
 }
@@ -247,6 +262,7 @@ onUnmounted(() => {
     fetchAbortController.abort()
     fetchAbortController = null
   }
+  holdForumTopic(null)
   isLoading.value = false
 })
 

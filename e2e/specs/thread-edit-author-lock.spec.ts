@@ -23,6 +23,9 @@ import {
   type SpecUser,
 } from './harness'
 
+// The owner's test opens the thread the author's test renamed: one worker, in file order.
+test.describe.configure({ mode: 'serial' })
+
 const admin = adminClient()
 const RUN = Date.now().toString(36).slice(-6)
 let owner: SpecUser

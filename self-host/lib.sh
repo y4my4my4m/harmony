@@ -24,20 +24,31 @@ ok()   { printf "%s ✓ %s%s\n" "$c_green" "$*" "$c_reset"; }
 warn() { printf "%s ! %s%s\n" "$c_yellow" "$*" "$c_reset" >&2; }
 die()  { printf "%sError:%s %s\n" "$c_red" "$c_reset" "$*" >&2; exit 1; }
 
-# Value of KEY in an env file: the first KEY= line, one layer of matching
-# quotes removed. A missing file reads as empty.
+# Value of KEY in an env file as Docker Compose reads it (compose-go dotenv): the last KEY= line;
+# leading blanks skipped; a quoted value is what lies between its quotes; an unquoted one ends
+# before " #", with trailing blanks and CR removed. Compose also reads export KEY=, indented and
+# KEY = lines, and expands escapes and ${VAR}; this does not. A missing file reads as empty.
 env_get() {
 	[[ -f "$1" ]] || return 0
 	awk -v k="$2" '
 		index($0, k "=") == 1 {
 			v = substr($0, length(k) + 2)
-			if (v ~ /^".*"$/ || v ~ /^\047.*\047$/) v = substr(v, 2, length(v) - 2)
-			print v; exit
-		}' "$1"
+			sub(/^[ \t\r\v\f]+/, "", v)
+			q = substr(v, 1, 1); quoted = 0
+			if (q == "\"" || q == "\047")
+				for (i = 2; i <= length(v); i++)
+					if (substr(v, i, 1) == q && substr(v, i - 1, 1) != "\\") { v = substr(v, 2, i - 2); quoted = 1; break }
+			if (!quoted) {
+				if ((i = index(v, " #")) > 0) v = substr(v, 1, i - 1)
+				sub(/[ \t\r\v\f]+$/, "", v)
+			}
+			last = v; seen = 1
+		}
+		END { if (seen) print last }' "$1"
 }
 
-# env_set FILE KEY VALUE: replaces the first KEY= line, or appends one. The
-# file keeps its mode; a new one is created 600.
+# env_set FILE KEY VALUE: replaces the last KEY= line, the one Compose reads, or appends one.
+# Earlier KEY= lines stay; Compose ignores them. The file keeps its mode; a new one is created 600.
 env_set() {
 	local file="$1" key="$2" val="$3" tmp
 	[[ -f "$file" ]] || ( umask 077; : > "$file" )
@@ -47,8 +58,9 @@ env_set() {
 		chmod --reference="$file" "$tmp" 2>/dev/null || chmod 600 "$tmp"
 		K="$key" V="$val" awk '
 			BEGIN { k = ENVIRON["K"]; v = ENVIRON["V"] }
-			!done && index($0, k "=") == 1 { print k "=" v; done = 1; next }
-			{ print }' "$file" > "$tmp"
+			NR == FNR { if (index($0, k "=") == 1) last = FNR; next }
+			FNR == last { print k "=" v; next }
+			{ print }' "$file" "$file" > "$tmp"
 		mv "$tmp" "$file"
 	else
 		[[ ! -s "$file" || -z "$(tail -c 1 "$file")" ]] || echo >> "$file"
@@ -798,12 +810,14 @@ setup_from_tls() {
 # setup_installed NAME [doh]: the configured setup kind: SETUP in .env, else setup_from_tls of
 # CADDY_TLS, as for an install configured before SETUP existed. A CADDY_TLS edited by hand that
 # contradicts SETUP decides: internal beside public reads as that internal CA, an email beside
-# tunnel or lan as public. Empty without either.
+# tunnel or lan as public; a certificate and key pair contradicts no kind. docker-compose.yml
+# passes internal for an empty or absent CADDY_TLS once .env names a DOMAIN. Empty without either.
 setup_installed() {
 	local s tls
 	s="$(setup_kind "$(env_get "$ENV_FILE" SETUP)")"
 	tls="$(env_get "$ENV_FILE" CADDY_TLS)"
-	if [[ -n "$s" ]] && ! [[ ( "$s" == public && "$tls" == internal ) || ( "$s" != public && -n "$tls" && "$tls" != internal ) ]]; then
+	[[ -n "$tls" || -z "$(env_get "$ENV_FILE" DOMAIN)" ]] || tls=internal
+	if [[ -n "$s" ]] && ! [[ ( "$s" == public && "$tls" == internal ) || ( "$s" != public && -n "$tls" && "$tls" != internal && "$tls" != *[[:space:]]* ) ]]; then
 		echo "$s"; return 0
 	fi
 	[[ -z "$tls" ]] || setup_from_tls "$tls" "$1" "${2:-}"
@@ -835,18 +849,33 @@ setup_offer() {
 	esac
 }
 
-# cloudflared_container: a running container whose image names cloudflared, as one line: its
-# name, its network mode, then its extra hosts (HostConfig.ExtraHosts, NAME:ADDRESS; Docker stores
-# --add-host NAME=ADDRESS in that form too). Empty without one.
+# cloudflared_container: a running Cloudflare Tunnel connector container, as one line: its name,
+# its network mode, then its extra hosts (HostConfig.ExtraHosts, NAME:ADDRESS; Docker stores
+# --add-host NAME=ADDRESS in that form too). A connector is cloudflared run with its tunnel
+# command (tunnel run, tunnel --config FILE run, tunnel run --token TOKEN): its image or command
+# names cloudflared and its command holds the word tunnel. proxy-dns (a DNS-over-HTTPS proxy) and
+# access are no connectors. Empty without one.
 cloudflared_container() {
-	local name
-	name="$({ docker ps --format '{{.Names}} {{.Image}}' 2>/dev/null || true; } | awk '$2 ~ /cloudflared/ {print $1; exit}')"
-	[[ -z "$name" ]] ||
-		printf '%s %s\n' "$name" "$(docker inspect -f '{{.HostConfig.NetworkMode}}{{range .HostConfig.ExtraHosts}} {{.}}{{end}}' "$name" 2>/dev/null)"
+	local -a ids
+	read -r -a ids <<<"$({ docker ps -q 2>/dev/null || true; } | tr '\n' ' ')"
+	[[ ${#ids[@]} -gt 0 ]] || return 0
+	{ docker inspect -f '{{.Name}} {{.HostConfig.NetworkMode}}{{range .HostConfig.ExtraHosts}} {{.}}{{end}}|{{.Config.Image}} {{.Path}} {{join .Args " "}}' "${ids[@]}" 2>/dev/null || true; } |
+		awk '{
+			i = index($0, "|"); cmd = " " substr($0, i + 1) " "
+			if (cmd ~ /cloudflared/ && cmd ~ /[ \t\n]tunnel[ \t\n]/) { print substr($0, 2, i - 2); exit }
+		}'
 }
 
-# cloudflared_process: a process named cloudflared runs on this host (/proc/PID/comm).
-cloudflared_process() { grep -qsxF cloudflared /proc/[0-9]*/comm; }
+# cloudflared_process [ROOT]: a cloudflared process with the tunnel command runs on this host:
+# /proc/PID/comm is cloudflared, and /proc/PID/cmdline holds the word tunnel. ROOT replaces /proc.
+cloudflared_process() {
+	local comm args
+	while IFS= read -r comm; do
+		args="$(tr '\0' ' ' 2>/dev/null < "${comm%/comm}/cmdline")" || continue
+		[[ " $args " == *[[:space:]]tunnel[[:space:]]* ]] && return 0
+	done < <(grep -lsxF cloudflared "${1:-/proc}"/[0-9]*/comm)
+	return 1
+}
 
 # cloudflared_runs: a Cloudflare Tunnel connector runs on this host, in a container or as a service.
 cloudflared_runs() { [[ -n "$(cloudflared_container)" ]] || cloudflared_process; }
@@ -871,9 +900,11 @@ cloudflared_unresolved() {
 	printf '%s' "${c[0]}"
 }
 
-# cloudflared_add_host NAME: how cloudflared's container NAME gets host.docker.internal.
+# cloudflared_add_host NAME: how cloudflared's container NAME gets host.docker.internal while its
+# tunnel keeps running. Docker sets extra hosts at creation only; a second connector of the same
+# tunnel takes over before NAME goes.
 cloudflared_add_host() {
-	printf '%s' "recreate it with --add-host=host.docker.internal:host-gateway: docker rm -f $1, then docker run -d --name $1 --restart unless-stopped --add-host=host.docker.internal:host-gateway cloudflare/cloudflared tunnel run --token <tunnel token>; in docker compose, extra_hosts: [\"host.docker.internal:host-gateway\"]"
+	printf '%s' "give it the extra host host.docker.internal:host-gateway: in docker compose, extra_hosts: [\"host.docker.internal:host-gateway\"] on its service, then docker compose up -d; started by docker run, start a second connector of the same tunnel with --add-host=host.docker.internal:host-gateway (a token tunnel: cloudflare/cloudflared tunnel run --token <tunnel token>; a credentials-file tunnel: the image, arguments and mounts of $1, docker inspect $1 shows them), and once Cloudflare Zero Trust lists it, docker rm -f $1"
 }
 
 # Newest backup directory under backups/; empty when none. Names sort by time.

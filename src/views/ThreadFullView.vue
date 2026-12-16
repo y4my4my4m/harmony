@@ -332,18 +332,20 @@ import { resolveHarmonyBaseUrl } from '@/utils/discordBridgeSetup'
 import { isVideoMessageUrl } from '@/utils/klipyAttribution'
 import { realtimeConnectionManager } from '@/services/RealtimeConnectionManager'
 import { routeMessageEvent, type MessageEventHandlers } from '@/stores/shared/realtimeMessageEvent'
-import { useThreadsStore, mergeFreshThreadMessages, landThreadReply, fillThreadGap } from '@/stores/useThreads'
+import { useThreadsStore, mergeFreshThreadMessages, landThreadReply, fillThreadGap, noteAnsweredReply } from '@/stores/useThreads'
 import { usePinsStore } from '@/stores/usePins'
 import type { Message, MessagePart, Emoji, Gif } from '@/types'
 import type { ThreadWithDetails } from '@/services/ThreadService'
 import type { FilePreviewData } from '@/components/FilePreview.vue'
 import { attachmentParts, mediaRoom } from '@/services/privateMedia'
 import { insertMessageSorted } from '@/stores/shared/messageCacheUtils'
-import { joinUnderWay, noteAnswered, noteDelivered } from '@/stores/shared/gapFill'
+import { joinUnderWay, noteDelivered, pageCursor } from '@/stores/shared/gapFill'
+import { holdReactionTopic } from '@/stores/shared/reactionTopic'
 import { sendKeyForThread, takeSendTurn } from '@/stores/shared/sendOrder'
 import { useConfirmDialog } from '@/composables/useConfirmDialog'
 import { useOpenThreadGone } from '@/composables/useOpenThreadGone'
 import { useThreadDraft } from '@/composables/useThreadDraft'
+import { useDraftsStore } from '@/stores/drafts'
 import { useThreadMessageDecryption } from '@/composables/useThreadMessageDecryption'
 import { keepPendingEdit } from '@/stores/shared/optimisticEdit'
 
@@ -461,6 +463,7 @@ const hasMore = ref(false)
 const isMember = ref(true)
 const isMuted = ref(false)
 const showOptions = ref(false)
+const draftsStore = useDraftsStore()
 const { text: messageText, key: threadDraftKey } = useThreadDraft(() => ({
   threadId: props.threadId,
   parentMessageId: thread.value?.parent_message_id,
@@ -540,9 +543,11 @@ const readThreadDetails = async (seq: number, threadId: string) => {
 const refreshThreadMessages = async (seq: number, threadId: string, cachedShown: boolean) => {
   refreshInFlight = true
   arrivedDuringFetch.clear()
+  let gapFrom: Pick<Message, 'id' | 'created_at'> | undefined
   try {
     const fresh = await threadService.getThreadMessages(threadId, { force: true })
     if (seq !== loadSeq) return
+    gapFrom = pageCursor(fresh.messages)
     const before = messages.value.length
     messages.value = mergeFreshThreadMessages(messages.value, fresh.messages, {
       freshHasMore: fresh.has_more,
@@ -561,7 +566,7 @@ const refreshThreadMessages = async (seq: number, threadId: string, cachedShown:
       loading.value = false
       if (gapAfterRefresh) {
         gapAfterRefresh = false
-        void fillReplyGap()
+        void fillReplyGap(gapFrom)
       }
     }
   }
@@ -816,9 +821,15 @@ const handleSendMessage = async (content: string, files: FilePreviewData[] = [],
   clearReplyTarget()
   const shown = () => thread.value?.id === targetThreadId
   // The text and the reply bar come back together onto an empty composer; a reply target picked
-  // meanwhile stays.
+  // meanwhile stays. While another thread is shown, the text goes to the draft of the thread it was
+  // sent in when that draft is empty.
   const restoreDraft = () => {
-    if (!shown() || messageText.value.trim()) return
+    if (!shown()) {
+      const key = draftsStore.makeKey('thread', targetThreadId)
+      if (content && !draftsStore.getDraft(key)) draftsStore.saveDraft(key, content)
+      return
+    }
+    if (messageText.value.trim()) return
     if (content) messageText.value = content
     if (!replyTo || replyingToMessageId.value) return
     if (replyTarget.id === replyTo) {
@@ -856,7 +867,7 @@ const handleSendMessage = async (content: string, files: FilePreviewData[] = [],
 
       if (sendResult.status === 'ok' && sendResult.result) {
         const newMessage = sendResult.result
-        noteAnswered(newMessage.id)
+        noteAnsweredReply(targetThreadId, newMessage.id, thread.value?.id === targetThreadId ? messages.value : null)
         threadService.addMessageToCache(targetThreadId, newMessage)
         // The view is reused across threads: the list on screen is another thread's when the user
         // switched during the send.
@@ -1008,7 +1019,7 @@ const handleSendVoiceMessage = async (data: { url: string, path: string, duratio
 
     if (sendResult.status === 'ok' && sendResult.result) {
       const newMessage = sendResult.result
-      noteAnswered(newMessage.id)
+      noteAnsweredReply(targetThreadId, newMessage.id, thread.value?.id === targetThreadId ? messages.value : null)
       threadService.addMessageToCache(targetThreadId, newMessage)
       if (thread.value?.id === targetThreadId) {
         addSentReply(newMessage)
@@ -1055,7 +1066,7 @@ const sendPickedMedia = async (messageParts: MessagePart[]) => {
 
     if (sendResult.status === 'ok' && sendResult.result) {
       const newMessage = sendResult.result
-      noteAnswered(newMessage.id)
+      noteAnsweredReply(targetThreadId, newMessage.id, thread.value?.id === targetThreadId ? messages.value : null)
       threadService.addMessageToCache(targetThreadId, newMessage)
       if (thread.value?.id === targetThreadId) {
         addSentReply(newMessage)
@@ -1219,8 +1230,11 @@ const setupRealtimeSubscription = () => {
   debug.log(`Subscribed to thread messages: ${channelName}`)
 }
 
-/** Lands the replies a Realtime gap kept from the list, once a refresh in flight answers. */
-const fillReplyGap = async () => {
+/**
+ * Lands the replies a Realtime gap kept from the list, once a refresh in flight answers. `from`:
+ * the cursor after a refresh the topic joined during (pageCursor).
+ */
+const fillReplyGap = async (from?: Pick<Message, 'id' | 'created_at'>) => {
   const threadId = thread.value?.id
   if (!threadId) return
   // The refresh left to this join reads after it.
@@ -1233,6 +1247,7 @@ const fillReplyGap = async () => {
     const gap = await fillThreadGap(
       () => (thread.value?.id === threadId ? messages.value : null),
       (options) => threadService.getThreadMessages(threadId, options),
+      from,
     )
     if (!gap) return
     messages.value = gap.messages
@@ -1254,33 +1269,10 @@ const cleanupReactionsSubscription = () => {
   }
 }
 
-/**
- * Full thread route does not run ChatView.subscribeToMessages, so subscribe to
- * the parent channel's reaction broadcasts here. Reactions are published to the
- * channel-messages-{channel_id} topic (broadcast, not CDC); we listen
- * broadcast-only since this view has its own thread message stream.
- */
+/** The full thread route runs no chat store subscription: the replies' reactions and poll votes come on the channel's topic. */
 const setupReactionsSubscription = () => {
   cleanupReactionsSubscription()
-  if (!thread.value?.channel_id) return
-
-  const channelName = `channel-messages-${thread.value.channel_id}`
-
-  // If the channel chat view is already subscribed to this topic, its own
-  // reaction_event handler already feeds the shared reactions store - don't
-  // create (and later tear down) a competing subscription on the same channel.
-  if (realtimeConnectionManager.hasSubscription(channelName)) {
-    debug.log(`Reusing existing channel subscription for thread reactions: ${channelName}`)
-    return
-  }
-
-  reactionsSubscription.value = realtimeConnectionManager.subscribeBroadcast({
-    channelName,
-    broadcasts: [
-      { event: 'reaction_event', handler: (payload) => void reactionsStore.handleRealtimeUpdate(payload) },
-    ],
-  })
-  debug.log(`Subscribed to thread reactions (broadcast): ${channelName}`)
+  if (thread.value?.channel_id) reactionsSubscription.value = holdReactionTopic(thread.value.channel_id)
 }
 
 async function scrollToThreadMessage(messageId: string) {
