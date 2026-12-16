@@ -15,6 +15,8 @@ export interface BotConnection {
   botId: string
   username: string
   scopes: string[]
+  /** Date.now() of its IDENTIFY. */
+  connectedAt: number
   lastHeartbeat: number
   sessionId: string
   // SHA-256 hex of the IDENTIFY token; bot_tokens.token_hash.
@@ -383,6 +385,7 @@ export class WebSocketGateway {
       botId: verification.bot_id,
       username: verification.username,
       scopes: verification.scopes || [],
+      connectedAt: Date.now(),
       lastHeartbeat: Date.now(),
       sessionId: crypto.randomUUID(),
       tokenHash
@@ -536,12 +539,15 @@ export class WebSocketGateway {
 
   // EVENT BROADCASTING
   
-  /** Sends the event to every open connection of the bot here; returns the number of sockets written. */
-  sendToBot(botId: string, event: any): number {
+  /**
+   * Sends the event to every open connection of the bot here, or to those identified at `since`
+   * (Date.now()) or later; returns the number of sockets written.
+   */
+  sendToBot(botId: string, event: any, since?: number): number {
     let sent = 0
     
     for (const [ws, conn] of this.connections) {
-      if (conn.botId === botId && ws.readyState === WebSocket.OPEN) {
+      if (conn.botId === botId && ws.readyState === WebSocket.OPEN && (since === undefined || conn.connectedAt >= since)) {
         ws.send(JSON.stringify(event))
         sent++
       }
@@ -553,9 +559,9 @@ export class WebSocketGateway {
     return sent
   }
   
-  sendToMultipleBots(botIds: string[], event: any) {
+  sendToMultipleBots(botIds: string[], event: any, since?: number) {
     for (const botId of botIds) {
-      this.sendToBot(botId, event)
+      this.sendToBot(botId, event, since)
     }
   }
   

@@ -23,7 +23,7 @@
 import { supabase, SUPABASE_URL, SUPABASE_ANON_KEY } from '@/supabase'
 import type { DirectoryMember } from '@/services/memberDirectoryService'
 import { UserStatus, type UserData, type UserContext, type CustomUserStatus, type DisplayNamePart } from '@/types'
-import { activityTracker, type IdleChangeDetail } from '@/services/ActivityTracker'
+import { activityTracker, AWAY_AFTER_MS, type IdleChangeDetail } from '@/services/ActivityTracker'
 import { debug } from '@/utils/debug'
 import { userStorage } from '@/utils/userScopedStorage'
 import { loadEmojiData, isLoaded as unifiedEmojiLoaded } from '@/services/unifiedEmojiService'
@@ -80,6 +80,9 @@ const IDLE_BEAT_EVERY = 5
 // A presence request waits this long at most for the one in flight: a stalled connection does not
 // hold the tab's presence.
 const PRESENCE_WAIT_MS = 30 * 1000
+// presence_publish drops a change less than 1 s after the account's last one. An active heartbeat
+// this soon after an idle one goes again this much later.
+const IDLE_UNDO_MS = 1500
 
 interface PresenceRow {
   profile_id: string
@@ -148,9 +151,13 @@ class UserDataService extends EventTarget {
   private heartbeatTimer: NodeJS.Timeout | null = null
   // ms; the last heartbeat tick, or the timer's start.
   private lastTickAt = 0
+  // The last tick sent no heartbeat after a resume in the background; coming into view sends it.
+  private beatOwed = false
   // presence_offline sent for this tab, or in flight: its device row is gone until the next heartbeat.
   private presenceOfflineSent = false
   private deviceIdle = false
+  // ms; the last request sent while idle.
+  private idleSentAt = 0
   // Heartbeat intervals since this tab's last presence_heartbeat that succeeded.
   private intervalsSinceBeat = 0
   // Set by goOffline: nothing is published until cleanup.
@@ -349,8 +356,10 @@ class UserDataService extends EventTarget {
     self.isIdle = idle
     this.emitEvent('user-updated', { userId: self.id })
     // Without presence-platforms a heartbeat carries no idle flag.
-    if (idle && !hasCapability('presence-platforms') && !this.longIdle()) return
+    if (idle && !hasCapability('presence-platforms') && !this.legacyAway()) return
+    const undo = !idle && Date.now() - this.idleSentAt < IDLE_UNDO_MS
     await this.publishPresence()
+    if (undo) setTimeout(() => { void this.publishPresence() }, IDLE_UNDO_MS)
   }
 
   private async initializeCurrentUser(userId: string, username: string, avatarUrl?: string, existingProfile?: any): Promise<void> {
@@ -572,7 +581,11 @@ class UserDataService extends EventTarget {
     ]
     if (typeof document !== 'undefined') {
       const onVisible = () => {
-        if (document.visibilityState === 'visible') void this.refreshContextPresence(false)
+        if (document.visibilityState !== 'visible') return
+        // An idle device beats on ActivityTracker's idle-change.
+        if (this.beatOwed && !this.deviceIdle) void this.publishPresence()
+        this.beatOwed = false
+        void this.refreshContextPresence(false)
       }
       document.addEventListener('visibilitychange', onVisible)
       this.presenceOffs.push(() => document.removeEventListener('visibilitychange', onVisible))
@@ -624,18 +637,21 @@ class UserDataService extends EventTarget {
 
     const platforms = hasCapability('presence-platforms')
     // An instance without presence-platforms keeps the status of the last heartbeat of any of the
-    // account's devices: an idle device sends the account's status, as an active one does, and
-    // ends its presence IDLE_SLOW_AFTER_MS after its last input.
+    // account's devices. 1.9.9's client there sends Away for an Online account from AWAY_AFTER_MS
+    // after its last input and ends its presence at IDLE_SLOW_AFTER_MS; so does this one, since
+    // two idle devices on different rules publish a change each minute.
     const offline = userData.status === UserStatus.Offline || (!platforms && this.longIdle())
     if (offline && this.presenceOfflineSent) return
     this.presenceOfflineSent = offline
+    if (this.deviceIdle) this.idleSentAt = Date.now()
     const deviceId = getClientDeviceId()
     const platform = presencePlatform()
     // No status: a tab's cached status may be older than a choice made on another device. An
     // instance without presence-platforms takes the three-argument call and the status in it.
     const heartbeat = platforms
       ? { p_device_id: deviceId, p_is_mobile: platform === 'mobile', p_platform: platform, p_idle: this.deviceIdle }
-      : { p_device_id: deviceId, p_is_mobile: platform === 'mobile', p_status: userData.status }
+      : { p_device_id: deviceId, p_is_mobile: platform === 'mobile',
+          p_status: userData.status === UserStatus.Online && this.legacyAway() ? UserStatus.Away : userData.status }
     // An answer to a beat sent while a choice of this tab was on its way may predate it.
     const settled = this.statusChoicesInFlight === 0
     const choices = this.statusChoices
@@ -843,7 +859,9 @@ class UserDataService extends EventTarget {
    * visibilitychange: an idle device sends nothing then. Its idle heartbeat or presence_offline
    * would publish just ahead of the active heartbeat that follows, which presence_publish's 1 s
    * limit holds until presence_sweep. visibilitychange, input or the next tick decides, as
-   * ActivityTracker check does for a late check.
+   * ActivityTracker check does for a late check. A resumed page that is hidden and past its idle
+   * time (a phone woken for a push) sends nothing while ActivityTracker holds its idle check;
+   * coming into view sends the heartbeat.
    */
   private startHeartbeat(): void {
     if (this.heartbeatTimer) clearInterval(this.heartbeatTimer)
@@ -853,9 +871,11 @@ class UserDataService extends EventTarget {
       const now = Date.now()
       const resumed = now - this.lastTickAt > 2 * this.HEARTBEAT_INTERVAL
       this.lastTickAt = now
+      this.beatOwed = (resumed || this.beatOwed) && !this.deviceIdle
+        && typeof document !== 'undefined' && document.visibilityState === 'hidden' && activityTracker.isOverdue()
       if (this.currentUserId) {
         const userData = this.users.get(this.currentUserId)
-        if (!this.idleBeatHeld() && !(resumed && this.deviceIdle)) {
+        if (!this.idleBeatHeld() && !this.beatOwed && !(resumed && this.deviceIdle)) {
           if (userData) userData.lastHeartbeat = new Date().toISOString()
           await this.publishPresence()
         }
@@ -869,6 +889,11 @@ class UserDataService extends EventTarget {
   /** Idle, and IDLE_SLOW_AFTER_MS or more since this device's last input. */
   private longIdle(): boolean {
     return this.deviceIdle && Date.now() - activityTracker.lastActivityAt() >= IDLE_SLOW_AFTER_MS
+  }
+
+  /** Idle on 1.9.9's rule: AWAY_AFTER_MS or more since this device's last input, hidden or not. */
+  private legacyAway(): boolean {
+    return this.deviceIdle && Date.now() - activityTracker.lastActivityAt() >= AWAY_AFTER_MS
   }
 
   /**
@@ -2272,6 +2297,7 @@ class UserDataService extends EventTarget {
     }
     this.presenceOfflineSent = false
     this.deviceIdle = false
+    this.beatOwed = false
     this.intervalsSinceBeat = 0
     activityTracker.removeEventListener('idle-change', this.onIdleChange)
     activityTracker.stopTracking()

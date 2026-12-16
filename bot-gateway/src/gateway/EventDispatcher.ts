@@ -6,7 +6,7 @@ import { withSignedMessageMedia } from '../utils/messageMedia.js'
 import { absoluteAvatarUrl } from '../utils/avatarUrl.js'
 import { upstream } from '../utils/upstreamBackoff.js'
 import { archivedForInactivity, loadForums } from '../utils/forums.js'
-import { type FeedFailure, StampFeed, timestampMicros } from './stampFeed.js'
+import { type FeedFailure, type RepeatedSince, StampFeed, timestampMicros } from './stampFeed.js'
 import { bridgedMessageAuthor } from '../bridge/bridgeAuthors.js'
 import { bridgeMappingOf } from '../bridge/bridgeMapping.js'
 import {
@@ -294,7 +294,8 @@ export class EventDispatcher {
 
   /**
    * Sends an event to its reading bots' connections and queues it for the webhooks taking it. The
-   * readers in `reduced` get its `d` instead.
+   * readers in `reduced` get its `d` instead. With `since` (StampFeed), only the connections opened
+   * since get it, and no webhook.
    */
   private async dispatch(
     type: string,
@@ -303,9 +304,11 @@ export class EventDispatcher {
     botIds: string[],
     d: Record<string, unknown>,
     reduced: { readers: ReadonlySet<string>; d: Record<string, unknown> } | null = null,
+    since?: number,
   ) {
     const full = reduced ? botIds.filter(id => !reduced.readers.has(id)) : botIds
-    if (full.length > 0) this.gateway.sendToMultipleBots(full, { op: 0, t: type, d })
+    if (full.length > 0) this.gateway.sendToMultipleBots(full, { op: 0, t: type, d }, since)
+    if (since !== undefined) return
     await this.webhooks.enqueue(type, serverId, channelId, full, d)
     if (!reduced || full.length === botIds.length) return
     const rest = botIds.filter(id => reduced.readers.has(id))
@@ -457,11 +460,11 @@ export class EventDispatcher {
   // Threads and forums
 
   private pollThreadChanges() {
-    return this.threadFeed.poll(rows => this.dispatchThreadUpdates(rows))
+    return this.threadFeed.poll((rows, since) => this.dispatchThreadUpdates(rows, since))
   }
 
   private pollForumChanges() {
-    return this.forumFeed.poll(rows => this.dispatchForumUpdates(rows))
+    return this.forumFeed.poll((rows, since) => this.dispatchForumUpdates(rows, since))
   }
 
   /**
@@ -471,7 +474,7 @@ export class EventDispatcher {
    * whose server, readers, name consent or dispatch failed: an unknown consent sends no name.
    * Throws when the pairs cannot be read.
    */
-  private async dispatchThreadUpdates(rows: ThreadStateRow[]): Promise<FeedFailure<ThreadStateRow>[]> {
+  private async dispatchThreadUpdates(rows: ThreadStateRow[], since: RepeatedSince<ThreadStateRow>): Promise<FeedFailure<ThreadStateRow>[]> {
     this.refuseClosedGateway()
     const pairs = await this.discordThreadPairs(rows.map((r) => r.id))
     // The page's starter messages, one read, made for the first row a bridge reads.
@@ -513,12 +516,12 @@ export class EventDispatcher {
         }
         // The named, unpaired payload also goes to the server's webhooks; the others to bots only.
         const plain = groups.get('true:false')
-        await this.dispatch('THREAD_UPDATE', serverId, row.channel_id, plain?.ids ?? [], payload(true, false))
+        await this.dispatch('THREAD_UPDATE', serverId, row.channel_id, plain?.ids ?? [], payload(true, false), null, since(row))
         for (const [key, group] of groups) {
           if (key === 'true:false') continue
           const d = payload(group.named, group.paired)
-          this.gateway.sendToMultipleBots(group.ids, { op: 0, t: 'THREAD_UPDATE', d })
-          await this.webhooks.enqueue('THREAD_UPDATE', serverId, row.channel_id, group.ids, d, true)
+          this.gateway.sendToMultipleBots(group.ids, { op: 0, t: 'THREAD_UPDATE', d }, since(row))
+          if (since(row) === undefined) await this.webhooks.enqueue('THREAD_UPDATE', serverId, row.channel_id, group.ids, d, true)
         }
       } catch (error) {
         failed.push({ row, error })
@@ -561,7 +564,7 @@ export class EventDispatcher {
    * Answers the rows whose server, readers or dispatch failed; throws when the forums cannot be
    * read.
    */
-  private async dispatchForumUpdates(rows: ForumStampRow[]): Promise<FeedFailure<ForumStampRow>[]> {
+  private async dispatchForumUpdates(rows: ForumStampRow[], since: RepeatedSince<ForumStampRow>): Promise<FeedFailure<ForumStampRow>[]> {
     this.refuseClosedGateway()
     const forums = await loadForums([...new Set(rows.map((r) => r.channel_id))])
     const failed: FeedFailure<ForumStampRow>[] = []
@@ -572,7 +575,7 @@ export class EventDispatcher {
         const serverId = await this.readServerId(row.channel_id)
         if (!serverId) continue
         const readers = await this.resolveReaders(serverId, row.channel_id, undefined, true)
-        if (readers.length > 0) await this.dispatch('FORUM_UPDATE', serverId, row.channel_id, readers, forum)
+        if (readers.length > 0) await this.dispatch('FORUM_UPDATE', serverId, row.channel_id, readers, forum, null, since(row))
       } catch (error) {
         failed.push({ row, error })
       }

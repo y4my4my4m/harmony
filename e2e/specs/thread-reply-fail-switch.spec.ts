@@ -3,12 +3,15 @@
 // - A reply that fails after the switch leaves the shown thread's composer empty; its text waits in
 //   its own thread's draft and is in the composer when that thread is opened again.
 // - A GIF answered after the switch shows in its own thread, once, and not in the one shown.
+// A reply that fails after its full view is left waits in the thread's draft too. A reply typed in
+// another thread while a new one is being created lands in that other thread.
 
 import { test, expect, type Locator, type Page, type Route } from '@playwright/test'
 import {
   adminClient,
   createUser,
   deleteUser,
+  dismissAnnouncements,
   openChannel,
   seedServer,
   signIn,
@@ -24,6 +27,7 @@ const THREAD_B = `Elsewhere ${marker}`
 let owner: SpecUser
 let server: SeededServer
 let threadA = ''
+let threadB = ''
 
 const panel = (page: Page) => page.locator('.thread-panel')
 const editorIn = (scope: Locator) => scope.locator('[data-testid="message-input"] .rich-text-editor')
@@ -103,7 +107,7 @@ test.beforeAll(async () => {
   owner = await createUser(admin, 'trfs')
   server = await seedServer(admin, owner, `Reply switch ${marker}`)
   threadA = await startThread(THREAD_A)
-  await startThread(THREAD_B)
+  threadB = await startThread(THREAD_B)
 })
 
 test.afterAll(async () => {
@@ -168,4 +172,68 @@ test('a reply or a GIF answered after a switch stays with the thread it was sent
     await expect(list.locator('.message-item')).toHaveCount(2, { timeout: 15_000 })
     await expect(list.locator(`img[src*="thread-switch"]`)).toHaveCount(1)
   })
+})
+
+test('a reply that fails after its full view is left is in the composer at the next open', async ({ page }) => {
+  test.setTimeout(120_000)
+  await signIn(page, owner)
+  await page.goto(`/chat/${server.id}/thread/${threadA}`)
+  await dismissAnnouncements(page)
+  const view = page.locator('.thread-full-view')
+  await expect(view.locator('[data-testid="message-list"]').getByText(`first in ${THREAD_A}`)).toHaveCount(1, { timeout: 30_000 })
+  const refusal = await holdNextReply(page)
+  await editorIn(view).click()
+  await editorIn(view).pressSequentially(`left before ${marker}`, { delay: 10 })
+  await page.keyboard.press('Enter')
+  await refusal.sent
+  await view.locator('.back-btn').click()
+  await expect(view).toHaveCount(0, { timeout: 15_000 })
+  refusal.fail()
+  await expect(page.locator('.Vue-Toastification__toast')).toHaveCount(1, { timeout: 15_000 })
+
+  await openPanel(page, THREAD_A)
+  await expect.poll(() => textIn(panel(page)), { timeout: 15_000 }).toBe(`left before ${marker}`)
+  await editorIn(panel(page)).click()
+  await page.keyboard.press('ControlOrMeta+A')
+  await page.keyboard.press('Backspace')
+})
+
+test('a reply typed in another thread while a new one is created lands in that other thread', async ({ page }) => {
+  test.setTimeout(120_000)
+  const starter = `new starter ${marker}`
+  const { error } = await admin.from('messages')
+    .insert({ channel_id: server.generalChannelId, user_id: owner.id, content: [{ type: 'text', text: starter }] })
+  if (error) throw new Error(`starter: ${error.message}`)
+  await signIn(page, owner)
+  await openChannel(page, server.id, server.generalChannelId)
+
+  let create!: () => void
+  const held = new Promise<void>((resolve) => { create = resolve })
+  await page.route('**/rest/v1/rpc/create_thread', async (route: Route) => {
+    await held
+    await route.continue()
+  })
+  const row = page.locator('[data-testid="message-list"]').getByRole('article').filter({ hasText: starter }).first()
+  // The list settling under the pointer drops the hovered row's buttons.
+  await expect(async () => {
+    await page.mouse.move(0, 0)
+    await row.hover({ timeout: 2_000 })
+    await row.getByRole('button', { name: 'Create thread', exact: true }).click({ timeout: 2_000 })
+  }).toPass({ timeout: 30_000 })
+  await expect(panel(page).locator('.draft-hint')).toBeVisible({ timeout: 15_000 })
+  await typeAndSend(page, `first reply ${marker}`)
+  await expect(panel(page).locator('.draft-hint')).toHaveCount(0, { timeout: 15_000 })
+
+  await closePanel(page)
+  await openPanel(page, THREAD_B)
+  await typeAndSend(page, `for the other ${marker}`)
+  const threadOf = async (text: string) => {
+    const { data } = await admin.from('messages').select('thread_id, content').eq('channel_id', server.generalChannelId).not('thread_id', 'is', null)
+    return (data ?? []).filter((m) => (m.content as any[])?.[0]?.text === text).map((m) => m.thread_id)
+  }
+  await expect.poll(() => threadOf(`for the other ${marker}`), { timeout: 15_000 }).toEqual([threadB])
+  create()
+  await expect.poll(async () => (await threadOf(`first reply ${marker}`)).length, { timeout: 15_000 }).toBe(1)
+  expect((await threadOf(`first reply ${marker}`))[0]).not.toBe(threadB)
+  await expect(panel(page).locator('[data-testid="message-list"]').getByText(`first reply ${marker}`)).toHaveCount(0)
 })

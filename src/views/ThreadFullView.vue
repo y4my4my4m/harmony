@@ -333,6 +333,7 @@ import { isVideoMessageUrl } from '@/utils/klipyAttribution'
 import { realtimeConnectionManager } from '@/services/RealtimeConnectionManager'
 import { routeMessageEvent, type MessageEventHandlers } from '@/stores/shared/realtimeMessageEvent'
 import { useThreadsStore, mergeFreshThreadMessages, landThreadReply, fillThreadGap, noteAnsweredReply } from '@/stores/useThreads'
+import { rereadThreadReplies } from '@/stores/shared/threadReread'
 import { usePinsStore } from '@/stores/usePins'
 import type { Message, MessagePart, Emoji, Gif } from '@/types'
 import type { ThreadWithDetails } from '@/services/ThreadService'
@@ -819,10 +820,10 @@ const handleSendMessage = async (content: string, files: FilePreviewData[] = [],
   const room = mediaRoom({ channelId })
   // MessageInput cleared the text on Enter; the reply bar clears with it.
   clearReplyTarget()
-  const shown = () => thread.value?.id === targetThreadId
+  const shown = () => !unmounted && thread.value?.id === targetThreadId
   // The text and the reply bar come back together onto an empty composer; a reply target picked
-  // meanwhile stays. While another thread is shown, the text goes to the draft of the thread it was
-  // sent in when that draft is empty.
+  // meanwhile stays. While another thread or none is shown, the text goes to the draft of the thread
+  // it was sent in when that draft is empty.
   const restoreDraft = () => {
     if (!shown()) {
       const key = draftsStore.makeKey('thread', targetThreadId)
@@ -1213,14 +1214,21 @@ const setupRealtimeSubscription = () => {
   }
 
   const subscribedId = thread.value.id
+  let joined = false
   // broadcast_message_event sends each reply to its thread's topic.
   threadSubscription.value = realtimeConnectionManager.subscribeBroadcast({
     channelName,
     broadcasts: [{ event: 'message_event', handler: (payload) => routeMessageEvent(payload, handlers) }],
     // Replies committed between the page read and the first join reach no transport.
     gapFillOnJoin: true,
-    // Replies sent while the topic was down reach no transport.
-    onReconnected: () => fillReplyGap(),
+    // Replies sent while the topic was down reach no transport, nor do edits, deletes and reactions
+    // of the replies held.
+    onReconnected: async () => {
+      const rejoin = joined
+      joined = true
+      await fillReplyGap()
+      if (rejoin && thread.value?.id === subscribedId) await rereadThreadReplies(messages.value, handlers, props.serverId)
+    },
     // A join that failed before it subscribed leaves the refresh it was to make to a read now.
     onStatusChange: (status) => {
       if (status === 'error' || status === 'disconnected') takeRefreshAtJoin(subscribedId)
@@ -1347,7 +1355,9 @@ onMounted(() => {
   // Focus will be handled by MessageInput component
 })
 
+let unmounted = false
 onUnmounted(() => {
+  unmounted = true
   if (threadSubscription.value) {
     threadSubscription.value()
     threadSubscription.value = null

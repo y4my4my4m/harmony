@@ -3251,7 +3251,7 @@ async function main() {
     })
     await caseForumReplyReadFailure({
       db, peer, localUrl, instanceDomain: INSTANCE_DOMAIN, post, signedHeaders, assert, eq,
-      ids: { remote: REMOTE, hostedServer: PRIV_SERVER },
+      ids: { alice: ALICE, remote: REMOTE, hostedServer: PRIV_SERVER },
     })
     await caseForumStubChannel({
       db, peer, localUrl, instanceDomain: INSTANCE_DOMAIN, post, signedHeaders, assert, eq,

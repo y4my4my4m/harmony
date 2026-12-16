@@ -33,7 +33,7 @@ import {
   notAfterNow,
   logDenied,
 } from './channelWriteAuthz.js';
-import { dropEmptyStub, dropRefusedPost, openStubThread, settleStub } from './threadStubs.js';
+import { admitToPost, dropEmptyStub, dropRefusedPost, openStubThread, requireOpenedPost, settleStub } from './threadStubs.js';
 import { HARMONY_CONTEXT } from './harmonyContext.js';
 import { parseChannelPosition } from './copyMirror.js';
 import { applyForumToCopy, FORUM_CHANNEL_TYPE, parseForum } from './forumFederation.js';
@@ -1017,6 +1017,11 @@ async function processCreateActivity(
     }
   }
 
+  const postDocument = authz.unsettled
+    ? await admitToPost(supabase, { threadId: resolvedThreadId, threadApId: threadApIdValue!, serverId, channelId: channel.id }, author.id)
+    : undefined;
+  if (postDocument === 'gone') return;
+
   const hosted = authz.server.is_local_server !== false;
   const stub = opensThread
     ? await openStubThread(supabase, {
@@ -1068,12 +1073,15 @@ async function processCreateActivity(
   if (stub && threadApIdValue) {
     const kept = await settleStub(supabase, stub, {
       serverId, channelId: channel.id, hosted, forum: authz.forum,
-      threadApId: threadApIdValue, messageId: insertedMessage.id, content: messageContent,
+      threadApId: threadApIdValue, messageId: insertedMessage.id, content: messageContent, postDocument,
     });
     if (!kept) {
       await dropRefusedPost(supabase, stub, insertedMessage.id);
       return;
     }
+  }
+  if (authz.unsettled && resolvedThreadId) {
+    await requireOpenedPost(supabase, { threadId: resolvedThreadId, serverId, channelId: channel.id }, insertedMessage.id);
   }
 
   // Link preview enrichment is detached; failures do not affect the insert.

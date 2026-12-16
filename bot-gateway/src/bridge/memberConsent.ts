@@ -47,11 +47,14 @@ export async function isBridgeBot(botId: string): Promise<boolean> {
   return (await bridgeCandidates([botId])).has(botId)
 }
 
-/** The bridge platform `botId` relays `channelId` to, or null. Throws when unavailable. */
-export function bridgeChannelPlatform(botId: string, channelId: string): Promise<BridgePlatform | null> {
+/**
+ * The bridge platform `botId` relays `channelId` to, or null. Throws when unavailable. An answer
+ * older than `maxAgeMs` is read again.
+ */
+export function bridgeChannelPlatform(botId: string, channelId: string, maxAgeMs = PLATFORM_TTL_MS): Promise<BridgePlatform | null> {
   const key = `${botId}:${channelId}`
   const cached = platforms.get(key)
-  if (fresh(cached, PLATFORM_TTL_MS)) return cached.value
+  if (fresh(cached, maxAgeMs)) return cached.value
   const value = (async () => {
     const { data, error } = await supabase.rpc('bridge_channel_platform', { p_bot_id: botId, p_channel_id: channelId })
     if (error || (data !== null && data !== 'matrix' && data !== 'discord')) throw new Error('Bridge registration unavailable')

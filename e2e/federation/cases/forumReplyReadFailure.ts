@@ -1,14 +1,17 @@
 // A forum post another member's reply opens on the host when the post cannot be read from its
-// id (federation-backend threadStubs.ts settleStub, readPost): only an answer that the post is
-// gone (404, 410) applies its opener's Send Messages; a failed read leaves the post waiting.
+// id (federation-backend threadStubs.ts admitToPost, settleStub, requireOpenedPost): the post
+// opens as its opener's would, so a member without Send Messages opens none.
 //
 // Hosted here (the private server): fx_remote (C) and fx_dina (D) are accounts of the peer and
-// members of a forum where C holds Send Messages and D Send Messages in Threads alone. D's reply
-// reaches the host before the post's own Create, naming a post whose id the peer:
-//   - answers 503: the reply is taken and the post waits with no creator; C's Create then settles
-//     it under C, and D's reply stays;
-//   - answers more than 5 s late: the same, the post waiting;
-//   - answers 404, and 410: D opens nothing; no post, no message.
+// members of a forum where C holds Send Messages and Send Messages in Threads, D Send Messages in
+// Threads alone. D's reply reaches the host before the post's own Create, naming a post whose id
+// the peer:
+//   - answers 503: the inbox answers 503 three times, stores nothing and notifies nobody of the
+//     mention in it; C's Create then waits, and D's reply, delivered again, opens the post under
+//     C: one message, one notification of each kind, one unread mention;
+//   - answers more than 5 s late: the same, also for a second reply of D sent meanwhile;
+//   - answers 404, 410, a web page or another document: 202, and D opens nothing.
+// A post C's own message opens while its id answers 503 waits, and D's reply to it stays.
 
 import crypto from 'node:crypto'
 import type http from 'node:http'
@@ -25,6 +28,9 @@ const UNAVAILABLE = 'fed00456-0000-0000-0000-0000000000c1'
 const SLOW = 'fed00456-0000-0000-0000-0000000000c2'
 const MISSING = 'fed00456-0000-0000-0000-0000000000c3'
 const GONE = 'fed00456-0000-0000-0000-0000000000c4'
+const PAGE = 'fed00456-0000-0000-0000-0000000000c5'
+const OTHER = 'fed00456-0000-0000-0000-0000000000c6'
+const OWN = 'fed00456-0000-0000-0000-0000000000c7'
 
 // Bits of permission_bit_names(): VIEW_CHANNEL 1, SEND_MESSAGES 12, SEND_MESSAGES_IN_THREADS 13.
 const VIEW = 2
@@ -53,13 +59,13 @@ export interface ForumReplyReadFailureContext {
   signedHeaders: (url: string, body: string, privateKey: string, keyId: string) => Record<string, string>
   assert: (cond: unknown, msg: string, detail?: unknown) => void
   eq: (actual: unknown, expected: unknown, msg: string) => void
-  ids: { remote: string; hostedServer: string }
+  ids: { alice: string; remote: string; hostedServer: string }
 }
 
 const same = (actual: unknown, expected: unknown) => JSON.stringify(actual) === JSON.stringify(expected)
 
 export async function caseForumReplyReadFailure(ctx: ForumReplyReadFailureContext): Promise<void> {
-  console.log('\nForum reply, post unread -> a failed read of the post refuses nothing; a post gone opens nothing')
+  console.log('\nForum reply, post unread -> without Send Messages it opens nothing: 503 on a failed read, 202 when the post is gone')
   const { db, peer, localUrl, instanceDomain, ids, assert, eq } = ctx
   const peerHost = new URL(peer.base).host
   const dinaUrl = `${peer.base}/users/fx_dina`
@@ -79,15 +85,26 @@ export async function caseForumReplyReadFailure(ctx: ForumReplyReadFailureContex
     '@context': [AS, HARMONY], id: `${peer.base}/activities/${crypto.randomUUID()}`, type, actor,
     published: new Date().toISOString(), object,
   })
-  const reply = (threadId: string, text: string) => activity(dinaUrl, 'Create', {
-    type: 'Note', id: `${peer.base}/messages/${crypto.randomUUID()}`, attributedTo: dinaUrl, content: `<p>${text}</p>`,
+  const reply = (threadId: string, text: string, author = dinaUrl, mentions: unknown[] = []) => activity(author, 'Create', {
+    type: 'Note', id: `${peer.base}/messages/${crypto.randomUUID()}`, attributedTo: author, content: `<p>${text}</p>`,
     context: forumUrl, published: new Date().toISOString(), 'harmony:serverId': ids.hostedServer,
-    'harmony:threadId': threadUrl(threadId), 'harmony:rawContent': [{ type: 'text', text }],
+    'harmony:threadId': threadUrl(threadId), 'harmony:rawContent': [...mentions, { type: 'text', text }],
   })
   const thread = async (id: string) => (await db.from('threads')
     .select('federation_status, name, created_by, message_count').eq('id', id).maybeSingle()).data
   const messages = async (id: string) => ((await db.from('messages').select('user_id, is_deleted').eq('thread_id', id)).data ?? [])
     .map((m: { user_id: string; is_deleted: boolean | null }) => [m.user_id, m.is_deleted === true])
+  /** Posts and messages of the forum, the posts' notices included. */
+  const held = async () => [
+    (await db.from('threads').select('id').eq('channel_id', FORUM)).data?.length,
+    (await db.from('messages').select('id').eq('channel_id', FORUM)).data?.length,
+  ]
+  let since = ''
+  /** Types of the notifications written since `since`, and fx_alice's unread mentions in the forum. */
+  const told = async () => [
+    ((await db.from('notifications').select('type').gte('created_at', since)).data ?? []).map((n: { type: string }) => n.type).sort(),
+    (await db.from('unread_counts').select('unread_mentions').eq('user_id', ids.alice).eq('channel_id', FORUM).maybeSingle()).data?.unread_mentions ?? 0,
+  ]
 
   peer.extraGet = (req, res) => {
     if (req.url === '/users/fx_dina') {
@@ -98,7 +115,7 @@ export async function caseForumReplyReadFailure(ctx: ForumReplyReadFailureContex
       return true
     }
     const id = /^\/threads\/([0-9a-f-]{36})$/.exec(req.url ?? '')?.[1]
-    if (id === UNAVAILABLE) {
+    if (id === UNAVAILABLE || id === OWN) {
       res.writeHead(503, { 'Content-Type': 'application/json' }).end('{"error":"Unavailable"}')
       return true
     }
@@ -108,6 +125,14 @@ export async function caseForumReplyReadFailure(ctx: ForumReplyReadFailureContex
     }
     if (id === MISSING || id === GONE) {
       res.writeHead(id === GONE ? 410 : 404, { 'Content-Type': 'application/json' }).end('{"error":"Not found"}')
+      return true
+    }
+    if (id === PAGE) {
+      res.writeHead(200, { 'Content-Type': 'text/html' }).end('<!doctype html><title>Peer</title>')
+      return true
+    }
+    if (id === OTHER) {
+      res.writeHead(200, { 'Content-Type': 'application/activity+json' }).end(JSON.stringify({ '@context': AS, type: 'Note', id: threadUrl(OTHER) }))
       return true
     }
     return previousGet?.(req, res) ?? false
@@ -127,37 +152,60 @@ export async function caseForumReplyReadFailure(ctx: ForumReplyReadFailureContex
       server_id: ids.hostedServer, user_id: DINA, status: 'accepted', member_instance: peerHost,
     })
     assert(!member.error, 'and a member of the private server', member.error?.message)
+    const owner = await db.from('user_servers').insert({ server_id: ids.hostedServer, user_id: ids.alice, status: 'accepted' })
+    assert(!owner.error, 'as fx_alice is', owner.error?.message)
     const perms = await db.from('channel_permission_overrides').insert([
-      { channel_id: FORUM, target_type: 'user', user_id: ids.remote, allow_permissions: VIEW + SEND, deny_permissions: 0 },
+      { channel_id: FORUM, target_type: 'user', user_id: ids.remote, allow_permissions: VIEW + SEND + IN_THREADS, deny_permissions: 0 },
       { channel_id: FORUM, target_type: 'user', user_id: DINA, allow_permissions: VIEW + IN_THREADS, deny_permissions: SEND },
     ])
-    assert(!perms.error, 'C holds Send Messages in the forum; D Send Messages in Threads alone', perms.error?.message)
+    assert(!perms.error, 'C holds Send Messages and Send Messages in Threads in the forum; D the latter alone', perms.error?.message)
 
-    eq(await asD(reply(UNAVAILABLE, 'D answers while the post cannot be read')), 202,
-      'D\'s reply to a post whose id answers 503 arrives first (202)')
-    const waiting = await thread(UNAVAILABLE)
-    assert(same(waiting && [waiting.federation_status, waiting.created_by, waiting.message_count], ['stub', null, 1]),
-      'the post waits with no creator, holding D\'s reply', waiting)
-    eq(same(await messages(UNAVAILABLE), [[DINA, false]]), true, 'which stays')
+    since = new Date().toISOString()
+    const early = reply(UNAVAILABLE, ' D answers while the post cannot be read', dinaUrl,
+      [{ type: 'mention', userId: crypto.randomUUID(), username: 'fx_alice', domain: instanceDomain, isLocal: false }])
+    for (const time of ['first', 'second', 'third']) {
+      eq(await asD(early), 503, `D's reply naming fx_alice, to a post whose id answers 503, arrives first (${time} delivery): 503`)
+    }
+    eq(same(await held(), [0, 0]), true, 'and the forum holds no post, message or notice')
+    const refused = await told()
+    assert(same(refused, [[], 0]), 'nobody is notified, and fx_alice has no unread mention', refused)
 
-    eq(await asD(reply(SLOW, 'D answers while the post is slow')), 202, 'D\'s reply to a post whose id answers after 6 s (202)')
-    const slow = await thread(SLOW)
-    assert(same(slow && [slow.federation_status, slow.created_by, slow.message_count], ['stub', null, 1]),
-      'the read gives up at 5 s and the post waits the same', slow)
+    const first = asD(reply(SLOW, 'D answers while the post is slow'))
+    await new Promise((resolve) => setTimeout(resolve, 2_000))
+    eq(same(await held(), [0, 0]), true, 'nothing is stored while a post whose id answers after 6 s is read')
+    eq(await asD(reply(SLOW, 'and once more meanwhile')), 503, 'a second reply of D to it meanwhile: 503')
+    eq(await first, 503, 'the read gives up at 5 s: 503 for the first too')
+    eq(same(await held(), [0, 0]), true, 'and neither is kept')
 
-    eq(await asD(reply(MISSING, 'D answers a post that is not there')), 202, 'D\'s reply to a post whose id answers 404 (202)')
-    eq(same([await thread(MISSING), await messages(MISSING)], [null, []]), true, 'opens nothing: D lacks Send Messages')
-    eq(await asD(reply(GONE, 'D answers a post that is gone')), 202, 'D\'s reply to a post whose id answers 410 (202)')
-    eq(same([await thread(GONE), await messages(GONE)], [null, []]), true, 'opens nothing either')
+    for (const [id, what] of [[MISSING, '404'], [GONE, '410'], [PAGE, 'a web page'], [OTHER, 'another document']] as const) {
+      eq(await asD(reply(id, `D answers a post whose id answers ${what}`)), 202, `D's reply to a post whose id answers ${what} (202)`)
+      eq(same(await held(), [0, 0]), true, 'opens nothing: D lacks Send Messages')
+    }
 
-    eq(await asC(activity(peer.actorUrl, 'Create', {
-      type: 'ChatThread', id: threadUrl(UNAVAILABLE), name: 'Asked by C', context: forumUrl, attributedTo: peer.actorUrl,
+    const create = (id: string, name: string) => activity(peer.actorUrl, 'Create', {
+      type: 'ChatThread', id: threadUrl(id), name, context: forumUrl, attributedTo: peer.actorUrl,
       'harmony:standalone': true, 'harmony:serverId': ids.hostedServer, 'harmony:appliedTags': [],
-    })), 202, 'C\'s Create of the waiting post arrives (202)')
+    })
+    eq(await asC(create(UNAVAILABLE, 'Asked by C')), 202, 'C\'s Create of the first post arrives (202)')
+    eq(same(await held(), [0, 0]), true, 'and waits for a message')
+    eq(await asD(early), 202, 'D\'s reply, delivered again (202)')
     const settled = await thread(UNAVAILABLE)
     assert(same(settled && [settled.federation_status, settled.created_by, settled.name, settled.message_count], ['synced', ids.remote, 'Asked by C', 1]),
-      'and settles it under C', settled)
-    eq(same(await messages(UNAVAILABLE), [[DINA, false]]), true, 'D\'s reply stays: a reply needs Send Messages in Threads')
+      'opens it under C', settled)
+    eq(same(await messages(UNAVAILABLE), [[DINA, false]]), true, 'and stays: a reply needs Send Messages in Threads')
+    const once = await told()
+    assert(same(once, [['mention', 'newcomer_message', 'thread_reply'], 1]),
+      'fx_alice is notified once of each kind (mention, newcomer, thread reply), with one unread mention', once)
+
+    eq(await asC(reply(OWN, 'C asks', peer.actorUrl)), 202, 'C\'s message opens a post whose id answers 503 (202)')
+    eq(await asD(reply(OWN, 'D answers C')), 202, 'D replies to it (202)')
+    const own = await thread(OWN)
+    assert(same(own && [own.federation_status, own.created_by, own.message_count], ['stub', null, 2]),
+      'the post waits with no creator, holding both', own)
+    eq(await asC(create(OWN, 'Asked by C too')), 202, 'its Create arrives (202)')
+    const ownSettled = await thread(OWN)
+    assert(same(ownSettled && [ownSettled.federation_status, ownSettled.created_by, ownSettled.message_count], ['synced', ids.remote, 2]),
+      'and settles it with both', ownSettled)
   } finally {
     peer.extraGet = previousGet
     for (const t of timers) clearTimeout(t)
@@ -165,6 +213,7 @@ export async function caseForumReplyReadFailure(ctx: ForumReplyReadFailureContex
     await db.from('messages').delete().eq('channel_id', FORUM)
     await db.from('channels').delete().eq('id', FORUM)
     await db.from('user_servers').delete().eq('user_id', DINA)
+    await db.from('user_servers').delete().eq('user_id', ids.alice).eq('server_id', ids.hostedServer)
     await db.from('profiles').delete().eq('id', DINA)
   }
 }

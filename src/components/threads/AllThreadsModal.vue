@@ -61,7 +61,10 @@
                   autocomplete="off"
                   :placeholder="$t('threadCreate.placeholder')"
                   :disabled="submitting"
-                  @keydown.esc.stop.prevent="cancelCreating"
+                  @keydown.esc.stop="onNameEscape"
+                  @compositionstart="nameIme.compositionStart()"
+                  @compositionend="nameIme.compositionEnd($event)"
+                  @blur="nameIme.reset()"
                 />
                 <button type="button" class="new-thread-cancel" :disabled="submitting" @click="cancelCreating">
                   {{ $t('common.cancel') }}
@@ -177,6 +180,7 @@ import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import type { ThreadWithDetails } from '@/services/ThreadService'
 import Icon from '@/components/common/Icon.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
+import { createImeKeyFilter } from '@/utils/editorShortcuts'
 
 interface Props {
   isVisible: boolean
@@ -309,6 +313,15 @@ const cancelCreating = () => {
   creating.value = false
   newThreadName.value = ''
   createError.value = ''
+}
+
+// Escape that cancels an input method's conversion stays in the name (ImeKeyFilter: Chromium's
+// isComposing, WebKit's keyCode 229 just after compositionend).
+const nameIme = createImeKeyFilter()
+const onNameEscape = (event: KeyboardEvent) => {
+  if (nameIme.isImeKey(event)) return
+  event.preventDefault()
+  cancelCreating()
 }
 
 const submitNewThread = async () => {

@@ -2,7 +2,7 @@
  * RoleManagement.vue saves a role's colour only when the picker changed it. A stored colour
  * roleColor refuses (CSS names and rgb() from the free-text editor of 1.1-1.2, bot REST) draws as
  * the default #99AAB5 in the editor and survives a save of any other field; a picked colour is
- * sent.
+ * sent. The picker is the real one: its hex field left without a change picks nothing.
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -56,7 +56,6 @@ async function stub(name: string) {
 vi.mock('@/components/common/Avatar.vue', () => stub('Avatar'))
 vi.mock('@/components/DisplayName.vue', () => stub('DisplayName'))
 vi.mock('@/components/common/EmptyState.vue', () => stub('EmptyState'))
-vi.mock('@/components/common/ColorPicker.vue', () => stub('ColorPicker'))
 vi.mock('@/components/common/ToggleSwitch.vue', () => stub('ToggleSwitch'))
 vi.mock('@/components/common/Icon.vue', () => stub('Icon'))
 vi.mock('vuedraggable', async () => {
@@ -117,6 +116,8 @@ beforeEach(() => {
     role('r-rgb', 'Rgbs', 3, 'rgb(255, 0, 0)'),
     role('r-hex', 'Hexes', 2, '#ff0000'),
     role('r-none', 'Plain', 1, null),
+    role('r-alpha', 'Alphas', 1, '#ff000080'),
+    role('r-upper', 'Uppers', 1, '#1ABC9C'),
     role('r-everyone', '@everyone', 0, null, { is_default: true }),
   ]
   vi.mocked(supabase.from).mockImplementation(chain as any)
@@ -144,6 +145,41 @@ describe('RoleManagement role colour on save', () => {
     expect(savedId).toBe(id)
     expect(patch).toMatchObject({ name: `${name} renamed` })
     expect(patch).not.toHaveProperty('color')
+  })
+
+  it.each([
+    ['Hexes', '#ff0000'],
+    ['Plain', '#99aab5'],
+    ['Alphas', '#ff0000'],
+    ['Uppers', '#1abc9c'],
+  ])('leaving the hex field of %s leaves the role clean, and a rename sends no colour', async (name, shown) => {
+    state.roles.unshift(role('r-blue', 'Blues', 5, '#0000ff'))
+    const w = await mountRoles()
+    await pill(w, 'Blues').trigger('click')
+    await flushPromises()
+    await pill(w, name).trigger('click')
+    await flushPromises()
+    const hex = w.find('[data-testid="color-hex"]')
+    expect((hex.element as HTMLInputElement).value).toBe(shown)
+    await hex.trigger('blur')
+    await flushPromises()
+    expect(w.emitted('dirty-change')).toEqual([[false]])
+    await renameAndSave(w, name, `${name} renamed`)
+    expect(roleServiceMock.updateRole).toHaveBeenCalledTimes(1)
+    expect(roleServiceMock.updateRole.mock.calls[0][1]).not.toHaveProperty('color')
+  })
+
+  it('a role picked back to its stored colour in another case is clean', async () => {
+    const w = await mountRoles()
+    await pill(w, 'Uppers').trigger('click')
+    await flushPromises()
+    const hex = w.find('[data-testid="color-hex"]')
+    for (const color of ['#00ff00', '#1abc9c']) {
+      await hex.setValue(color)
+      await hex.trigger('blur')
+      await flushPromises()
+    }
+    expect(w.emitted('dirty-change')).toEqual([[false], [true], [false]])
   })
 
   it('sends a colour picked for a role whose stored colour the editor shows as the default', async () => {

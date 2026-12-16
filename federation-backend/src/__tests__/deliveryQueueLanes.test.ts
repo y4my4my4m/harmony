@@ -3,7 +3,8 @@ import { queueRpc } from './helpers/deliveryQueueRpc.js'
 
 // The retry worker's pass (DeliveryQueue.processQueue) by instance: each instance's live and paced
 // rows are read apart from every other's, a paced row that fails holds the rows of its batch
-// behind its next attempt, and an instance that cannot be reached stops its lane for the pass.
+// behind its next attempt, an instance that cannot be reached stops its lane for the pass, and no
+// number of such instances keeps another one's rows out.
 
 vi.mock('../utils/logger.js', () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
@@ -130,14 +131,20 @@ describe('paced rows are read by instance', () => {
     expect(rowsOf('a.test').filter((r) => r.attempts === 0 && r.status === 'pending')).toHaveLength(999)
   })
 
-  it('a blocked instance\'s paced rows fail together on the pass that finds it, with nothing sent', async () => {
-    await pace('a.test', 'a', 400)
+  it('a blocked instance\'s due paced rows fail together with nothing sent; unblocked, it gets the others, the ChatThread\'s Delete last', async () => {
+    await DeliveryQueue.pace([...activities('a', 40), { type: 'Delete', id: 'thread' }], 'https://a.test/inbox', { serverId: 'srv' })
     await pace('b.test', 'b', 400)
     isBlocked.mockImplementation((domain: string) => domain === 'a.test')
     await pass()
     expect(to('a.test')).toEqual([])
-    expect(rowsOf('a.test').map((r) => `${r.status}:${r.error_message}`)).toEqual(Array(400).fill('failed:Instance is blocked'))
+    // Due 2 s apart from 0 s: 16 by 30 s.
+    expect(rowsOf('a.test').map((r) => `${r.status}:${r.error_message}`))
+      .toEqual([...Array(16).fill('failed:Instance is blocked'), ...Array(25).fill('pending:undefined')])
     expect(to('b.test')).toHaveLength(15)
+
+    isBlocked.mockImplementation(() => false)
+    for (let i = 0; i < 3; i++) await pass()
+    expect(to('a.test')).toEqual([...activities('a', 40).slice(16).map((a) => a.id), 'thread'])
   })
 
   it('an endpoint marked dead has its paced rows failed together', async () => {
@@ -150,13 +157,38 @@ describe('paced rows are read by instance', () => {
     expect(to('b.test')).toHaveLength(15)
   })
 
-  it('with outbound federation off, each inbox\'s paced rows are cancelled together', async () => {
+  it('with outbound federation off, each inbox\'s due paced rows are cancelled together; on again, the others go', async () => {
     await pace('a.test', 'a', 40)
     await pace('b.test', 'b', 40)
     outboundAllows.mockImplementation(async () => false)
     await pass()
     expect(sent).toEqual([])
-    expect(queue.map((r) => `${r.status}:${r.error_message}`)).toEqual(Array(80).fill('cancelled:Outbound federation is off'))
+    const each = [...Array(16).fill('cancelled:Outbound federation is off'), ...Array(24).fill('pending:undefined')]
+    expect(queue.map((r) => `${r.status}:${r.error_message}`)).toEqual([...each, ...each])
+
+    outboundAllows.mockImplementation(async () => true)
+    for (let i = 0; i < 2; i++) await pass()
+    expect(to('a.test')).toEqual(activities('a', 40).slice(16).map((a) => a.id))
+    expect(to('b.test')).toEqual(activities('b', 40).slice(16).map((a) => a.id))
+  })
+
+  it('twenty unreachable instances with three overdue batches each hold another\'s paced rows back three passes, one a batch', async () => {
+    for (let k = 0; k < 20; k++) {
+      for (let batch = 0; batch < 3; batch++) {
+        await pace(`down${k}.test`, `d${k}-${batch}-`, 100)
+        vi.setSystemTime(new Date(Date.now() + 1))
+      }
+    }
+    vi.setSystemTime(new Date(Date.now() + 3 * 3_600_000))
+    await pace('ok.test', 'ok', 60)
+    answer = (host) => (host === 'ok.test' ? 202 : new Error('connect ECONNREFUSED'))
+    let passes = 0
+    while (to('ok.test').length < 60 && passes < 3000) {
+      await pass()
+      passes++
+    }
+    // 60 rows are four passes of 15.
+    expect(passes).toBe(4 + 3)
   })
 
   it('a live retry to a blocked instance fails alone', async () => {
@@ -222,6 +254,38 @@ describe('live rows', () => {
     await pass(0)
     expect(to('a.test')).toEqual(Array.from({ length: 15 }, (_, i) => `a${i}`))
     expect(to('b.test')).toEqual(['b0', 'b1', 'b2', 'b3', 'b4'])
+  })
+
+  it.each([[5, 1], [60, 3]])('%i unreachable instances with older rows keep another\'s retries out of at most %i passes', async (down, most) => {
+    for (let k = 0; k < down; k++) {
+      for (let i = 0; i < 40; i++) live(`down${k}.test`, `d${k}-${i}`, 3_600_000 - i)
+    }
+    for (let i = 0; i < 3; i++) live('ok.test', `ok${i}`, 60_000 - i)
+    answer = (host) => (host === 'ok.test' ? 202 : new Error('connect ECONNREFUSED'))
+    let passes = 0
+    while (to('ok.test').length < 3 && passes < 100) {
+      await pass()
+      passes++
+    }
+    expect(to('ok.test')).toEqual(['ok0', 'ok1', 'ok2'])
+    expect(passes).toBeLessThanOrEqual(most)
+  })
+
+  it.each([[20, 3], [60, 5]])('beside %i unreachable instances, one that is back gets 15 rows in each pass it is read: 45 rows in at most %i', async (down, most) => {
+    for (let k = 0; k < down; k++) {
+      for (let i = 0; i < 40; i++) live(`down${k}.test`, `d${k}-${i}`, 3_600_000 - i)
+    }
+    for (let i = 0; i < 45; i++) live('ok.test', `ok${i}`, 60_000 - i)
+    answer = (host) => (host === 'ok.test' ? 202 : new Error('connect ECONNREFUSED'))
+    let passes = 0
+    while (to('ok.test').length < 45 && passes < 100) {
+      const before = to('ok.test').length
+      await pass()
+      passes++
+      expect([0, 15]).toContain(to('ok.test').length - before)
+    }
+    expect(to('ok.test')).toEqual(Array.from({ length: 45 }, (_, i) => `ok${i}`))
+    expect(passes).toBeLessThanOrEqual(most)
   })
 
   it('an instance that cannot be reached stops its lane at the first failure; one that answers 503 does not', async () => {

@@ -7,8 +7,12 @@
 //     whose 299 untried rows then follow its next attempt; the second pass gives the second its
 //     other 15 and the first nothing;
 //   - an endpoint marked dead: its 40 paced rows fail together, nothing sent;
+//   - outbound federation off for one pass: the 5 paced rows due are cancelled, the 5 later ones
+//     stay and leave once it is on;
 //   - live retries: 20 due to one instance leave 15 in a pass; of 6 due to a port nobody listens
 //     on, the first is tried and the lane stops;
+//   - five ports nobody listens on, 20 older live retries each: one pass still delivers another
+//     instance's three;
 //   - a thread's Deletes paced to an inbox that answers the second one 503: the rows after it,
 //     the ChatThread's last, follow its retry; another thread's Deletes paced then start at once
 //     and leave on the next pass; once the retry is due the held ones leave in their order;
@@ -82,6 +86,7 @@ export async function caseDeliveryLanes(ctx: DeliveryLanesContext): Promise<void
   const { db, peer, ids, assert, eq } = ctx
   const backend = (p: string) => import(pathToFileURL(path.join(ctx.backendRoot, 'src', p)).href)
   const { DeliveryQueue } = await backend('activitypub/DeliveryQueue.ts')
+  const { invalidateFederationSwitches } = await backend('services/FederationSwitches.ts')
   const { handleVoiceJoinJob, handleVoiceLeaveJob } = await backend('queue/handlers/voiceHandler.ts')
   const host = new URL(peer.base).hostname
   const actor = `https://${ctx.instanceDomain}/users/fx_alice`
@@ -108,10 +113,10 @@ export async function caseDeliveryLanes(ctx: DeliveryLanesContext): Promise<void
       next_attempt_at: at(firstDue + i * stepMs),
     }))
   }
-  const live = (url: string, prefix: string, n: number) => Array.from({ length: n }, (_, i) => ({
+  const live = (url: string, prefix: string, n: number, queued = -600_000) => Array.from({ length: n }, (_, i) => ({
     target_inbox_url: url, target_domain: host, activity_data: activity(`${prefix}${i}`), sender_id: ids.alice,
     priority: 5, status: 'pending', attempts: 1, max_attempts: 17,
-    created_at: at(-600_000 + i * 1000), next_attempt_at: at(-60_000),
+    created_at: at(queued + i * 1000), next_attempt_at: at(-60_000),
   }))
   const seed = async (rows: Record<string, unknown>[], what: string) => {
     let failure: string | undefined
@@ -123,6 +128,12 @@ export async function caseDeliveryLanes(ctx: DeliveryLanesContext): Promise<void
   const rowsOf = async (url: string) => ((await db.from('federation_delivery_queue')
     .select('id, status, attempts, next_attempt_at, error_message, activity_data')
     .eq('target_inbox_url', url).order('next_attempt_at', { ascending: true })).data ?? []) as any[]
+  const outbound = async (on: boolean) => {
+    const r = await db.from('instance_config').upsert(
+      { config_key: 'enable_outbound_federation', config_value: on }, { onConflict: 'config_key' })
+    assert(!r.error, `outbound federation ${on ? 'on' : 'off'}`, r.error?.message)
+    invalidateFederationSwitches()
+  }
   const tagOf = (row: { activity_data: { id: string } }) => row.activity_data.id.split('/lanes-').pop() ?? ''
   const tags = (s: Inbox) => s.posts.map((p) => p.tag).join(' ')
   const range = (prefix: string, from: number, to: number) => Array.from({ length: to - from }, (_, i) => `${prefix}${from + i}`).join(' ')
@@ -162,6 +173,24 @@ export async function caseDeliveryLanes(ctx: DeliveryLanesContext): Promise<void
     eq((await rowsOf(dead.url)).map((r) => `${r.status}:${r.error_message}`).filter((s) => s !== 'failed:Endpoint marked as dead').length, 0,
       'and fails its 40 paced rows together')
 
+    // Outbound federation off for one pass.
+    const paused = await serve()
+    await seed([...paced(paused.url, 'p', 5, -60_000), ...paced(paused.url, 'q', 5, 3600_000)], '5 paced rows due and 5 due in an hour')
+    await outbound(false)
+    try {
+      await DeliveryQueue.processQueue()
+    } finally {
+      await outbound(true)
+    }
+    eq(paused.posts.length, 0, 'with outbound federation off a pass sends nothing')
+    eq((await rowsOf(paused.url)).map((r) => `${tagOf(r)}:${r.status}`).join(' '),
+      [...range('p', 0, 5).split(' ').map((t) => `${t}:cancelled`), ...range('q', 0, 5).split(' ').map((t) => `${t}:pending`)].join(' '),
+      'cancels the rows due and keeps the later ones')
+    await db.from('federation_delivery_queue').update({ next_attempt_at: at(-1000) })
+      .eq('target_inbox_url', paused.url).eq('status', 'pending')
+    await DeliveryQueue.processQueue()
+    eq(paused.posts.map((p) => p.tag).sort().join(' '), range('q', 0, 5), 'which leave once it is on and they are due')
+
     // Live retries.
     const busy = await serve()
     const refused = await closedPort(host)
@@ -172,6 +201,16 @@ export async function caseDeliveryLanes(ctx: DeliveryLanesContext): Promise<void
     eq(tags(busy), range('b', 0, 15), 'a pass delivers 15 of one instance\'s live retries, oldest first')
     eq((await rowsOf(refused)).map((r) => `${tagOf(r)}:${r.attempts}`).sort().join(' '), 'r0:2 r1:1 r2:1 r3:1 r4:1 r5:1',
       'and tries the unreachable instance once: its lane stops at the failure')
+
+    for (let k = 0; k < 5; k++) {
+      const down = await closedPort(host)
+      urls.push(down)
+      await seed(live(down, `z${k}-`, 20, -3600_000), `20 live retries an hour old to closed port ${k + 1} of 5`)
+    }
+    const well = await serve()
+    await seed(live(well.url, 'w', 3, -60_000), 'and 3 a minute old to a listening one')
+    await DeliveryQueue.processQueue()
+    eq(tags(well), range('w', 0, 3), 'which a single pass delivers')
 
     // A thread's Deletes paced to an inbox that answers the second one 503 once.
     const flaky = await serve((tag, seen) => (tag === 'm1' && seen === 0 ? 503 : 202))

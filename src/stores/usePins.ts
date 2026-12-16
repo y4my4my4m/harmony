@@ -347,24 +347,27 @@ export const usePinsStore = defineStore('pins', {
       this._settle(scope)
     },
 
-    /** Realtime UPDATE (either transport). Duplicate deliveries are no-ops. */
-    applyRealtimeRow(row: PinRow | null | undefined): void {
+    /**
+     * Realtime UPDATE (either transport). Duplicate deliveries are no-ops. `counted`: a row read
+     * again, whose change the scope's last count read holds; the count stays.
+     */
+    applyRealtimeRow(row: PinRow | null | undefined, counted = false): void {
       if (!row?.id) return
       const scope = pinScopeKey(row.channel_id, row.conversation_id)
       if (!scope) return
       const pinned = !!row.is_pinned && !row.is_deleted
-      this._applyServerState(row.id, scope, pinned, this._priorFor(row.id, scope))
+      this._applyServerState(row.id, scope, pinned, counted && !this.pending[row.id] ? pinned : this._priorFor(row.id, scope))
     },
 
-    /** Realtime DELETE. postgres_changes may deliver the primary key alone. */
-    applyRealtimeDelete(row: PinRow | null | undefined): void {
+    /** Realtime DELETE. postgres_changes may deliver the primary key alone. `counted`: as applyRealtimeRow. */
+    applyRealtimeDelete(row: PinRow | null | undefined, counted = false): void {
       if (!row?.id) return
       const loaded = findLoadedMessage(row.id)
       const scope = pinScopeKey(row.channel_id, row.conversation_id)
         ?? this.known[row.id]?.scope
         ?? pinScopeKey(loaded?.channel_id, loaded?.conversation_id)
       if (!scope) return
-      this._applyServerState(row.id, scope, false, this._priorFor(row.id, scope))
+      this._applyServerState(row.id, scope, false, counted && !this.pending[row.id] ? false : this._priorFor(row.id, scope))
     },
 
     /** A realtime copy of a message with a pending op keeps the optimistic pin state. */

@@ -57,8 +57,9 @@ Every request addressed by a channel, message or thread needs a channel the bot 
 |---|---|---|
 | Receive message and reaction events; read messages, threads, bridged lookups | `read_messages` | `VIEW_CHANNEL` (seeing the channel) |
 | Create, edit, silently patch or merge metadata on a message; create a forum post; trigger typing | `send_messages` | `SEND_MESSAGES` |
-| Reply in a thread (`SEND_MESSAGES` takes its place for a bridge bot, a reply to an interaction and the first message of a forum post the bot opened) | `send_messages` | `SEND_MESSAGES_IN_THREADS` |
-| Create a thread outside a forum (`SEND_MESSAGES` takes its place for a bridge bot) | `send_messages` | `CREATE_PUBLIC_THREADS` |
+| Edit, silently patch or merge metadata on a message in a thread | `send_messages` | `SEND_MESSAGES_IN_THREADS` or `SEND_MESSAGES` |
+| Reply in a thread (`SEND_MESSAGES` takes its place for a bot whose bridge relays the channel, a reply to an interaction and the first message of a forum post the bot opened) | `send_messages` | `SEND_MESSAGES_IN_THREADS` |
+| Create a thread outside a forum (`SEND_MESSAGES` takes its place for a bot whose bridge relays the channel) | `send_messages` | `CREATE_PUBLIC_THREADS` |
 | Write in a locked thread; lock, close, pin or tag a bridged thread | `send_messages`, or none for a bridged thread | `MANAGE_THREADS` |
 | Write a forum's tags or settings | `manage_channels` | `MANAGE_CHANNELS` |
 | Delete another author's message | `manage_messages` | `MANAGE_MESSAGES` |
@@ -76,6 +77,8 @@ A refused request answers `403`:
 | `Channel not visible to this bot` | The bot holds the flag but cannot see the channel. |
 | `Missing permission in this channel: <flag>` | The bot sees the channel, and @everyone's override there denies the flag's bit. A thread reply names `send_messages_in_threads`, a thread outside a forum `create_public_threads`. |
 | `Thread is locked` | A message in a locked thread from a bot without `MANAGE_THREADS` there, or a relayed message: one from a bridge bot or naming a relayed author. |
+
+A write whose check could not be read answers `503` `Channel access unavailable`; send it again.
 
 ## Permissions by route
 

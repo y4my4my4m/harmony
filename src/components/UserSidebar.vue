@@ -16,6 +16,9 @@
             class="search-input"
             data-testid="member-search"
             @keydown.escape="onSearchEscape"
+            @compositionstart="searchIme.compositionStart()"
+            @compositionend="searchIme.compositionEnd($event)"
+            @blur="searchIme.reset()"
           />
           <button 
             v-if="searchQuery"
@@ -418,6 +421,7 @@ import { useServerBots } from '@/composables/useServerBots';
 import { groupServerBots, type ServerBot } from '@/services/serverBotsService';
 import { BOT_NAME_COLOR } from '@/utils/botUtils';
 import { roleColor } from '@/utils/profileColor';
+import { createImeKeyFilter } from '@/utils/editorShortcuts';
 import { runtimeConfig } from '@/services/runtimeConfig';
 import { stylePoint, styleRect } from '@/utils/appZoom';
 
@@ -1445,8 +1449,11 @@ watch(() => (windowed.value && directory.query && directory.answered ? `${direct
   polite(t('chatNav.members.found', { count: found }, found), { key: 'member-search' });
 });
 
+// Escape that cancels an input method's conversion stays in the search (ImeKeyFilter: Chromium's
+// isComposing, WebKit's keyCode 229 just after compositionend).
+const searchIme = createImeKeyFilter();
 const onSearchEscape = (event: KeyboardEvent) => {
-  if (!searchQuery.value) return;
+  if (!searchQuery.value || searchIme.isImeKey(event)) return;
   event.preventDefault();
   searchQuery.value = '';
 };

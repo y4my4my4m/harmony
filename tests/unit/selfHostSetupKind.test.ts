@@ -675,6 +675,18 @@ final_summary`)
     expect(r.stdout).toContain('https://docs.mony.lol/self-host/install#install-on-a-lan')
   })
 
+  it('names the certificates each kind uses, and a certificate and key pair that stays', () => {
+    const shown = (setup: string, env?: string) => run({ env, vars: vars('chat.example.com', { T_SETUP: setup }) }, `${names}\nsetup_shown`).stdout.trim()
+    expect(shown('public')).toBe("its public IP; Let's Encrypt certificates")
+    expect(shown('public', 'CADDY_TLS=admin@example.com\n')).toBe("its public IP; Let's Encrypt certificates")
+    expect(shown('tunnel')).toBe("a Cloudflare Tunnel; Caddy's own certificates")
+    expect(shown('lan', 'CADDY_TLS=internal\n')).toBe("this network only; Caddy's own certificates")
+    const pair = 'CADDY_TLS=/certs/fullchain.pem /certs/privkey.pem  # own\n'
+    expect(shown('public', pair)).toBe('its public IP; the certificate and key CADDY_TLS names')
+    expect(shown('tunnel', pair)).toBe('a Cloudflare Tunnel; the certificate and key CADDY_TLS names')
+    expect(shown('lan', pair)).toBe('this network only; the certificate and key CADDY_TLS names')
+  })
+
   it('keeps the public firewall line', () => {
     const r = summary('public', { T_VOICE: 'y' })
     expect(r.stdout).toContain('   Firewall         allow 80/tcp, 443/tcp, 443/udp, 7881/tcp, 7882/udp\n')
@@ -840,6 +852,39 @@ describe('configure.sh setup kind', () => {
       expect(state()).toBe('public certs@example.net')
       ok(configure({}, 'SETUP=tunnel\nCADDY_TLS=certs@example.net\n'))
       expect(state()).toBe('public certs@example.net')
+    })
+
+    describe('a new ADMIN_EMAIL', () => {
+      const OLD = 'admin@chat.example.org'
+      const NEW = 'new@chat.example.org'
+      const fedEnv = () => join(root, 'self-host', 'federation.env')
+      const subject = () => /^VAPID_SUBJECT=(.*)$/m.exec(readFileSync(fedEnv(), 'utf8'))?.[1]
+
+      it('reaches a CADDY_TLS that holds the old one, given as HARMONY_ADMIN_EMAIL', () => {
+        writeFileSync(fedEnv(), `VAPID_SUBJECT=${OLD}\n`)
+        ok(configure({ HARMONY_ADMIN_EMAIL: NEW }, `SETUP=public\nCADDY_TLS=${OLD}\n`))
+        expect(`${state()} ${value('ADMIN_EMAIL')} ${subject()}`).toBe(`public ${NEW} ${NEW} ${NEW}`)
+      })
+
+      it('reaches it after an edit of .env, the old one read from VAPID_SUBJECT', () => {
+        for (const old of [OLD, `mailto:${OLD}`]) {
+          writeFileSync(fedEnv(), `VAPID_SUBJECT=${old}\n`)
+          writeFileSync(envFile, `DOMAIN=chat.example.org\nADMIN_EMAIL=${NEW}\nSETUP=public\nCADDY_TLS=${OLD}\n`)
+          ok(configure({ HARMONY_ADMIN_EMAIL: '' }))
+          expect(`${state()} ${value('ADMIN_EMAIL')} ${subject()}`, old).toBe(`public ${NEW} ${NEW} ${NEW}`)
+        }
+      })
+
+      it('leaves every other CADDY_TLS as written', () => {
+        for (const [setup, tls] of [['public', 'certs@example.net'], ['public', pair], ['tunnel', 'internal']]) {
+          writeFileSync(fedEnv(), `VAPID_SUBJECT=${OLD}\n`)
+          ok(configure({ HARMONY_ADMIN_EMAIL: NEW }, `SETUP=${setup}\nCADDY_TLS=${tls}\n`))
+          expect(`${value('SETUP')} ${subject()}`, tls).toBe(`${setup} ${NEW}`)
+          expect(raw()).toContain(`\nCADDY_TLS=${tls}\n`)
+        }
+        ok(configure({}, `SETUP=public\nCADDY_TLS=${OLD} # contact\n`))
+        expect(raw()).toContain(`\nCADDY_TLS=${OLD} # contact\n`)
+      })
     })
 
     const absent = (cases: string[][]) => {

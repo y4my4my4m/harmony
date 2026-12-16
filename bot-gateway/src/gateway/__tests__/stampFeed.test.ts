@@ -30,6 +30,8 @@ let snapshots: number
 let failSnapshots: boolean
 // bot_gateway_feeds (20261214100003).
 let db: FakeDb
+// Rows handed over once more for the connections opened since: id and that time, Date.now() ms.
+let repeats: Array<[string, number]>
 
 // feed_snapshot (20261214100003) over nextXid and running: the call takes an id and commits.
 function feedSnapshot() {
@@ -70,6 +72,7 @@ beforeEach(() => {
   running = []
   snapshots = 0
   failSnapshots = false
+  repeats = []
   db = new FakeDb({ bot_gateway_feeds: [] })
   mocks.from.mockReset()
   mocks.from.mockImplementation((table: string) => db.from(table))
@@ -88,11 +91,15 @@ function feed(options: { page?: number; pagesPerTick?: number; overlapMs?: numbe
   return f
 }
 
-/** One poll; the ids handed over. `failing` ids are answered as not delivered. */
+/** One poll; the ids handed over, repeats apart. `failing` ids are answered as not delivered. */
 async function poll(f: StampFeed<Item>, failing: string[] = []): Promise<string[]> {
   const handed: string[] = []
-  await f.poll(async (rows) => {
-    handed.push(...rows.map((r) => r.id))
+  await f.poll(async (rows, since) => {
+    for (const r of rows) {
+      const after = since(r)
+      if (after === undefined) handed.push(r.id)
+      else repeats.push([r.id, after])
+    }
     return rows.filter((r) => failing.includes(r.id)).map((row): FeedFailure<Item> => ({ row, error: new Error('lookup failed') }))
   })
   return handed
@@ -430,10 +437,83 @@ describe('StampFeed saved position', () => {
     expect(await poll(after)).toEqual([id(4)])
     expect(saved()!.position).toBe(microsTimestamp(T0 + 2 * SECOND))
 
-    // The grace over: the backlog, and nothing handed over already.
+    // The grace over: the backlog, and what went out during the hold once more, for the
+    // connections opened since its handover.
+    expect(repeats).toEqual([])
     wall += GRACE
     expect(await poll(after)).toEqual([id(2)])
+    expect(repeats).toEqual([[id(3), 1_002_000], [id(1), 1_002_000], [id(4), 1_006_000]])
     expect(await poll(after)).toEqual([])
+    expect(repeats).toHaveLength(3)
+
+    // No hold runs any more: a row goes out once.
+    items.push({ id: id(5), at: stamp(20 * SECOND) })
+    clock = 21 * SECOND
+    expect(await poll(after)).toEqual([id(5)])
+    expect(await poll(after)).toEqual([])
+    expect(repeats).toHaveLength(3)
+  })
+
+  describe('a row handed over during the hold', () => {
+    /** A feed resumed at 10 s that handed id(1) over 2 s into its hold. */
+    async function holding(options: { attempts?: number } = {}) {
+      const before = gatewayFeed()
+      await before.resume(stamp(0))
+      clock = SECOND
+      await poll(before)
+      await before.close()
+      clock = 10 * SECOND
+      const f = gatewayFeed(undefined, options)
+      await f.resume(stamp(10 * SECOND))
+      items.push({ id: id(1), at: stamp(11 * SECOND) })
+      clock = 12 * SECOND
+      wall += 2_000
+      expect(await poll(f)).toEqual([id(1)])
+      return f
+    }
+
+    it('goes to everyone, not as a repeat, when its stamp moves before the pass after the hold', async () => {
+      const f = await holding()
+      items[0].at = stamp(80 * SECOND)
+      clock = 90 * SECOND
+      wall += GRACE
+      expect(await poll(f)).toEqual([id(1)])
+      expect(await poll(f)).toEqual([])
+      expect(repeats).toEqual([])
+    })
+
+    it('is repeated until its handler delivers it, its attempts at most', async () => {
+      const f = await holding({ attempts: 3 })
+      wall += GRACE
+      for (let tick = 0; tick < 2; tick++) expect(await poll(f, [id(1)])).toEqual([])
+      expect(await poll(f)).toEqual([])
+      expect(await poll(f)).toEqual([])
+      expect(repeats).toEqual(Array(3).fill([id(1), 1_002_000]))
+    })
+
+    it('is repeated after the hold of another restart inside it', async () => {
+      const f = await holding()
+      await f.close()
+      clock = 20 * SECOND
+      wall += 10_000
+      const after = gatewayFeed()
+      await after.resume(stamp(20 * SECOND))
+      expect(await poll(after)).toEqual([])
+      expect(repeats).toEqual([])
+      wall += GRACE
+      expect(await poll(after)).toEqual([])
+      expect(await poll(after)).toEqual([])
+      expect(repeats).toEqual([[id(1), 1_002_000]])
+      await after.close()
+
+      // Repeated: a later restart has nothing of it left.
+      clock = 100 * SECOND
+      const last = gatewayFeed()
+      await last.resume(stamp(100 * SECOND))
+      wall += GRACE
+      expect(await poll(last)).toEqual([])
+      expect(repeats).toHaveLength(1)
+    })
   })
 
   it('keeps the rows it handed over during the hold across another restart inside it', async () => {

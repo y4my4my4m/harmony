@@ -586,12 +586,6 @@ $$;
 
 REVOKE ALL ON FUNCTION public.delete_thread_messages() FROM PUBLIC, anon, authenticated;
 
--- The name sorts before RI_ConstraintTrigger_*: the trigger fires before the action of
--- messages_thread_id_fkey, while thread_id still names the thread.
-CREATE OR REPLACE TRIGGER "A_threads_delete_messages"
-    AFTER DELETE ON public.threads
-    FOR EACH ROW EXECUTE FUNCTION public.delete_thread_messages();
-
 -- A forum post goes with its 'started a thread' notice (threads_parent_message_id_fkey), so a
 -- client deletes the notice of a post that exists under threads_delete_authorized's rule. The
 -- post's own delete removes the notice below a trigger.
@@ -698,25 +692,16 @@ $$;
 REVOKE ALL ON FUNCTION harmony_private.thread_send_permission(uuid, uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION harmony_private.thread_send_permission(uuid, uuid) TO authenticated, service_role;
 
--- As harmony_private.thread_send_permission, for any caller: a caller with a profile hears
--- SEND_MESSAGES_IN_THREADS, as for an unknown thread, of a thread in a channel it cannot view
--- (can_view_channel).
-CREATE OR REPLACE FUNCTION public.channel_send_permission(p_thread_id uuid, p_user_id uuid)
-RETURNS text
-LANGUAGE sql
-STABLE
-SECURITY DEFINER
-SET search_path = public, pg_temp
-AS $$
-    SELECT CASE
-        WHEN p_thread_id IS NULL OR v.permission = 'SEND_MESSAGES_IN_THREADS' THEN v.permission
-        WHEN public.get_current_profile_id() IS NOT NULL
-             AND NOT public.can_view_channel(public.get_current_profile_id(), t.channel_id)
-            THEN 'SEND_MESSAGES_IN_THREADS'
-        ELSE v.permission
-    END
-      FROM (SELECT harmony_private.thread_send_permission(p_thread_id, p_user_id) AS permission) v
-      LEFT JOIN public.threads t ON t.id = p_thread_id
+-- The permission messages_insert_member asks: 1.9.9's until the policies' transaction, at the end,
+-- states this file's.
+DO $$
+BEGIN
+    IF to_regprocedure('public.channel_send_permission(uuid, uuid)') IS NULL THEN
+        CREATE FUNCTION public.channel_send_permission(p_thread_id uuid, p_user_id uuid)
+        RETURNS text LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp
+        AS $f$ SELECT CASE WHEN p_thread_id IS NULL THEN 'SEND_MESSAGES' ELSE 'SEND_MESSAGES_IN_THREADS' END $f$;
+    END IF;
+END;
 $$;
 
 REVOKE ALL ON FUNCTION public.channel_send_permission(uuid, uuid) FROM PUBLIC, anon;
@@ -2150,10 +2135,12 @@ BEGIN
             AND pg_temp.policy_holds('public.threads', 'threads_delete_authorized', 'thread_holds_only')
             AND pg_temp.policy_holds('public.messages', 'messages_insert_member', 'thread_send_permission')) THEN
         -- Holding messages and threads, these statements wait on realtime.messages, which a request
-        -- can hold while it waits on threads. Each lock waits 100 ms at most, under
-        -- deadlock_timeout (1 s): a refused try releases every lock it took, and 50 tries run.
-        PERFORM set_config('lock_timeout', '100ms', true);
+        -- can hold while it waits on threads. Each lock waits 100 ms at most in the first 47 of
+        -- 50 tries, under deadlock_timeout (1 s): a refused try releases every lock it took. The
+        -- last 3 wait 1.5 s: Postgres cancels an autovacuum that holds a table once a waiter has
+        -- waited deadlock_timeout. A deadlock met in that time refuses the try.
         LOOP
+            PERFORM set_config('lock_timeout', CASE WHEN v_tries < 47 THEN '100ms' ELSE '1500ms' END, true);
             BEGIN
                 LOCK TABLE public.messages, public.threads IN ACCESS EXCLUSIVE MODE;
                 EXECUTE pg_temp.policy_sql('public.threads', 'threads_update_authorized', 'FOR UPDATE',
@@ -2163,7 +2150,7 @@ BEGIN
                 EXECUTE pg_temp.policy_sql('public.messages', 'messages_insert_member', 'FOR INSERT',
                                            format('TO public WITH CHECK %s', v_insert));
                 EXIT;
-            EXCEPTION WHEN lock_not_available THEN
+            EXCEPTION WHEN lock_not_available OR deadlock_detected THEN
                 v_tries := v_tries + 1;
                 IF v_tries = 50 THEN
                     RAISE;
@@ -2192,5 +2179,33 @@ BEGIN
     END IF;
 END;
 $$;
+
+-- As harmony_private.thread_send_permission, for any caller: a caller with a profile hears
+-- SEND_MESSAGES_IN_THREADS, as for an unknown thread, of a thread in a channel it cannot view
+-- (can_view_channel).
+CREATE OR REPLACE FUNCTION public.channel_send_permission(p_thread_id uuid, p_user_id uuid)
+RETURNS text
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+    SELECT CASE
+        WHEN p_thread_id IS NULL OR v.permission = 'SEND_MESSAGES_IN_THREADS' THEN v.permission
+        WHEN public.get_current_profile_id() IS NOT NULL
+             AND NOT public.can_view_channel(public.get_current_profile_id(), t.channel_id)
+            THEN 'SEND_MESSAGES_IN_THREADS'
+        ELSE v.permission
+    END
+      FROM (SELECT harmony_private.thread_send_permission(p_thread_id, p_user_id) AS permission) v
+      LEFT JOIN public.threads t ON t.id = p_thread_id
+$$;
+
+-- In this transaction: threads_delete_authorized keeps a creator from deleting others' messages.
+-- The name sorts before RI_ConstraintTrigger_*: the trigger fires before the action of
+-- messages_thread_id_fkey, while thread_id still names the thread.
+CREATE OR REPLACE TRIGGER "A_threads_delete_messages"
+    AFTER DELETE ON public.threads
+    FOR EACH ROW EXECUTE FUNCTION public.delete_thread_messages();
 
 COMMIT;

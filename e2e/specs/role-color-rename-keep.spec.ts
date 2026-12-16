@@ -3,7 +3,9 @@
 //     (999, #e74c3c): the owner's name is red in the member list and in chat;
 //   - the owner renames Painted and saves: the PATCH carries no colour, the stored colour stays
 //     #ff0000, and the member list and chat still draw the name red;
-//   - a colour picked in the editor is sent and stored.
+//   - a colour picked in the editor is sent and stored;
+//   - the hex field of a #rrggbbaa role and of one stored in upper case, clicked and left, changes
+//     nothing: no unsaved mark, Save stays disabled, and a rename sends no colour.
 
 import { test, expect, type Page } from '@playwright/test'
 import {
@@ -25,8 +27,9 @@ let owner: SpecUser
 let server: SeededServer
 let roleId = ''
 
-const storedRole = async () =>
-  (await admin.from('server_roles').select('name, color').eq('id', roleId).single()).data as { name: string; color: string | null }
+const extraIds: Record<string, string> = {}
+const storedRole = async (id = roleId) =>
+  (await admin.from('server_roles').select('name, color').eq('id', id).single()).data as { name: string; color: string | null }
 
 const chatName = (page: Page) =>
   messageList(page).locator('.message-item').filter({ hasText: `paint check ${RUN}` }).locator('.username')
@@ -67,6 +70,13 @@ test.beforeAll(async () => {
   if (role.error || !role.data) throw new Error(`role: ${role.error?.message}`)
   roleId = role.data.id
   await assignRole(admin, server.id, owner, roleId)
+  for (const [name, color, position] of [['Glass', '#ff000080', 3], ['Upper', '#1ABC9C', 2]] as const) {
+    const extra = await admin.from('server_roles')
+      .insert({ server_id: server.id, name: `${name} ${RUN}`, color, position, permissions: 0 })
+      .select('id').single()
+    if (extra.error || !extra.data) throw new Error(`role ${name}: ${extra.error?.message}`)
+    extraIds[name] = extra.data.id
+  }
   const { error } = await admin.from('messages').insert({
     channel_id: server.generalChannelId,
     user_id: owner.id,
@@ -116,5 +126,28 @@ test('renaming a role keeps its colour; the member list and chat draw the same c
     const body = await saveRole(page)
     expect(String(body.color).toLowerCase()).toBe('#00aa00')
     expect((await storedRole()).color?.toLowerCase()).toBe('#00aa00')
+  })
+
+  await test.step('a hex field clicked and left changes nothing; a rename keeps the stored colour', async () => {
+    const pill = (name: string) => page.locator('.role-rail .role-pill').filter({ hasText: name })
+    const hex = page.locator('.role-editor').getByTestId('color-hex')
+    const save = page.locator('.editor-footer .save-btn')
+    const name = page.locator('.role-editor input[type="text"]').first()
+    for (const [role, shown, stored] of [['Glass', '#ff0000', '#ff000080'], ['Upper', '#1abc9c', '#1ABC9C']]) {
+      await pill(`${role} ${RUN}`).click()
+      await expect(name).toHaveValue(`${role} ${RUN}`, { timeout: 15000 })
+      await expect(hex).toHaveValue(shown)
+      await hex.click()
+      await hex.press('Tab')
+      await expect(hex).not.toBeFocused()
+      await page.waitForTimeout(300)
+      await expect(hex).toHaveValue(shown)
+      await expect(page.locator('.role-rail .role-pill-dot')).toHaveCount(0)
+      await expect(save).toHaveAttribute('aria-disabled', 'true')
+      await name.fill(`${role} renamed ${RUN}`)
+      const body = await saveRole(page)
+      expect(Object.keys(body)).not.toContain('color')
+      expect(await storedRole(extraIds[role])).toEqual({ name: `${role} renamed ${RUN}`, color: stored })
+    }
   })
 })

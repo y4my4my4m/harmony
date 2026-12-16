@@ -283,7 +283,7 @@ SQL
 	fi
 done
 docker exec "$DB_CONTAINER" rm -rf /tmp/db_schema 2>/dev/null || true
-[[ $failed -eq 0 ]] || die "migration failed - database is at the last migration that succeeded"
+[[ $failed -eq 0 ]] || die "migration failed - database is at the last migration that succeeded; the failed one may be partly applied, and running it again completes it"
 if [[ $pending -eq 0 ]]; then ok "Migrations up to date"; else ok "Applied $pending migration(s)"; fi
 
 # --- scheduled jobs ------------------------------------------------------------

@@ -415,6 +415,7 @@ import {
   noteAnsweredReply,
   type StoredThread,
 } from '@/stores/useThreads'
+import { rereadThreadReplies } from '@/stores/shared/threadReread'
 import { getRandomId } from '@/stores/shared/optimisticMessages'
 import { usePinsStore } from '@/stores/usePins'
 import { useI18n } from 'vue-i18n'
@@ -792,6 +793,7 @@ const takeRefreshAtJoin = (threadId: string): boolean => {
 
 interface DraftThreadStart {
   tempId: string
+  entry: StoredThread
   created: Promise<StoredThread | null>
 }
 
@@ -840,7 +842,7 @@ const startDraftThread = (): DraftThreadStart | null => {
       return null
     })
 
-  const start = { tempId, created }
+  const start = { tempId, entry: optimistic, created }
   pendingDraft = start
   void created.finally(() => { if (pendingDraft === start) pendingDraft = null })
   return start
@@ -849,9 +851,14 @@ const startDraftThread = (): DraftThreadStart | null => {
 /** The draft a send made while create_thread runs waits for, so it reaches the created thread. */
 let pendingDraft: DraftThreadStart | null = null
 
-/** The draft a send attaches to: a new one in draft mode, else the one still being created. */
-const draftForSend = (): DraftThreadStart | null =>
-  isDraftMode.value ? startDraftThread() : pendingDraft
+/**
+ * The draft a send attaches to: a new one in draft mode, else the one still being created while its
+ * thread is the one shown.
+ */
+const draftForSend = (): DraftThreadStart | null => {
+  if (isDraftMode.value) return startDraftThread()
+  return pendingDraft && thread.value === pendingDraft.entry ? pendingDraft : null
+}
 
 /** Send order key of the thread: its parent message, the same before and after create_thread. */
 const threadOrderKey = (): string =>
@@ -1100,10 +1107,12 @@ const handleSendMessage = async (content: string, files: FilePreviewData[] = [],
   // The thread the send was made in, the created one once a draft's create answers. A draft whose
   // create failed shows again under the composer key the send started with.
   let sentIn: ThreadWithDetails | null = null
-  const shown = () => thread.value === sentIn || (!thread.value && threadDraftKey.value === sentKey)
+  // A closed panel on a thread with no starter message has no composer key.
+  const shown = () => !unmounted && !!threadDraftKey.value
+    && (thread.value === sentIn || (!thread.value && threadDraftKey.value === sentKey))
   // The text and the reply bar come back together onto an empty composer of the thread the send
-  // was made in; a reply target picked meanwhile stays. While another thread is shown, the text
-  // goes to the draft of the thread it was sent in, when that draft is empty.
+  // was made in; a reply target picked meanwhile stays. While another thread or none is shown, the
+  // text goes to the draft of the thread it was sent in, when that draft is empty.
   const restoreDraft = () => {
     if (!shown()) {
       const key = sentIn && !isOptimisticThreadId(sentIn.id) ? draftsStore.makeKey('thread', sentIn.id) : sentKey
@@ -1694,14 +1703,21 @@ const setupRealtimeSubscription = () => {
   }
 
   const subscribedId = thread.value.id
+  let joined = false
   // broadcast_message_event sends each reply to its thread's topic.
   threadSubscription.value = realtimeConnectionManager.subscribeBroadcast({
     channelName,
     broadcasts: [{ event: 'message_event', handler: (payload) => routeMessageEvent(payload, handlers) }],
     // Replies committed between the page read and the first join reach no transport.
     gapFillOnJoin: true,
-    // Replies sent while the topic was down reach no transport.
-    onReconnected: () => fillReplyGap(),
+    // Replies sent while the topic was down reach no transport, nor do edits, deletes and reactions
+    // of the replies held.
+    onReconnected: async () => {
+      const rejoin = joined
+      joined = true
+      await fillReplyGap()
+      if (rejoin && thread.value?.id === subscribedId) await rereadThreadReplies(messages.value, handlers, threadServerId.value)
+    },
     // A join that failed before it subscribed leaves the refresh it was to make to a read now.
     onStatusChange: (status) => {
       if (status === 'error' || status === 'disconnected') takeRefreshAtJoin(subscribedId)
@@ -1784,7 +1800,9 @@ onMounted(() => {
   }
 })
 
+let unmounted = false
 onUnmounted(() => {
+  unmounted = true
   cleanupSubscription()
 })
 </script>

@@ -555,8 +555,13 @@ function setRoleCanView(roleId: string, canView: boolean) {
   setPermState(roleId, Permission.VIEW_CHANNEL, canView ? 'allow' : 'inherit')
 }
 
+// Compared per permission: a key setPermState deletes and sets again moves to the end of its map.
 const dirtyRoleIds = computed(() => new Set(serverRoles.value
-  .filter(role => JSON.stringify(initialPermState.value[role.id] ?? {}) !== JSON.stringify(workingPermState.value[role.id] ?? {}))
+  .filter(({ id }) => {
+    const before = initialPermState.value[id] ?? {}
+    const after = workingPermState.value[id] ?? {}
+    return (Object.keys({ ...before, ...after }) as Permission[]).some(perm => before[perm] !== after[perm])
+  })
   .map(role => role.id)))
 
 function resetRole(roleId: string) {
@@ -565,9 +570,7 @@ function resetRole(roleId: string) {
   )
 }
 
-const permissionsDirty = computed(() => {
-  return JSON.stringify(initialPermState.value) !== JSON.stringify(workingPermState.value)
-})
+const permissionsDirty = computed(() => dirtyRoleIds.value.size > 0)
 
 function getPermState(roleId: string, perm: Permission): TriState {
   return workingPermState.value[roleId]?.[perm] ?? 'inherit'

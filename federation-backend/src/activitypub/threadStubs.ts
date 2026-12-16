@@ -27,18 +27,21 @@
  * refused only for that ChatThread's tags: before its message is relayed, it goes with it
  * (dropRefusedPost). Settled, it keeps the messages their authors could send there as its
  * creator or as repliers (channelWriteAuthz.ts postMessagesRefused); an opening message it does
- * not keep goes unrelayed. A post whose ChatThread the instance of its id answers is gone (404 or
- * 410) opens as its opener's would: the opener needs SEND_MESSAGES there (mayOpenPost), else the
- * message goes unrelayed with it. It stays a stub with no creator, named by the message's text,
- * its messages relayed, and so does one whose read failed (timeout, 5xx, 429): its
- * ChatThread's Create settles it or removes it with the Group's Delete (dropUnsettledPost);
- * sweepUnsettledPosts settles it the same way, and removes it after UNSETTLED_POST_TTL_MS. A
- * failed read or write refuses nothing: the post waits. A ChatThread settles or claims a stub
- * only when it names the stub's channel under the server's Group (ThreadActivityHandler).
+ * not keep goes unrelayed. A post whose ChatThread the instance of its id answers is gone (404,
+ * 410 or another document) opens as its opener's would: the opener needs SEND_MESSAGES there
+ * (mayOpenPost), else the message goes unrelayed with it. It stays a stub with no creator, named
+ * by the message's text, its messages relayed, and so does one whose read failed (timeout, 5xx,
+ * 429): its ChatThread's Create settles it or removes it with the Group's Delete
+ * (dropUnsettledPost); sweepUnsettledPosts settles it the same way, and removes it after
+ * UNSETTLED_POST_TTL_MS. A failed read or write refuses nothing: the post waits, once a member
+ * who may open it wrote in it; until then a replier's message is to be delivered again, refused
+ * before it is stored (admitToPost) or after (requireOpenedPost). A ChatThread settles or claims a
+ * stub only when it names the stub's channel under the server's Group (ThreadActivityHandler).
  */
 
 import { randomUUID } from 'crypto';
 import { getSupabaseClient } from '../config/supabase.js';
+import { AppError } from '../middleware/errorHandler.js';
 import { logger } from '../utils/logger.js';
 import { sameOrigin, sameUrl } from '../utils/apOrigin.js';
 import { SignatureService } from './SignatureService.js';
@@ -335,8 +338,8 @@ export async function fetchStubThread(supabase: Supabase, serverId: string, thre
 }
 
 /**
- * 'unread': no ChatThread of the post was had; its read failed or served no such document. 'gone':
- * none was had, and the instance of its id answered 404 or 410, or the id is no thread URL.
+ * 'unread': no ChatThread of the post was had; its read failed. 'gone': none was had, and the
+ * instance of its id answered 404, 410 or another document, or the id is no thread URL.
  * 'undecided': one was had, and a failed read or write left it unapplied.
  * 'applied-without-opening': applied, and the post does not keep the message that opened it.
  */
@@ -356,13 +359,12 @@ async function applyPost(activity: any, serverId: string, openingMessage?: strin
 }
 
 /**
- * Post `threadApId` of server `serverId` hosted here, read from its id on the instance that
- * named it (signed as this instance's actor; threadRoutes.ts serves a thread a member opened in
- * a copy to a signer on the server's host) and applied as the Create of its attributedTo, an
- * account of that instance. The read, body included, takes at most POST_READ_TIMEOUT_MS. A
- * refused one stays; the caller removes it.
+ * The ChatThread at `threadApId`, read from the instance that named it (signed as this
+ * instance's actor; threadRoutes.ts serves a thread a member opened in a copy to a signer on the
+ * server's host), its attributedTo an account of that instance. The read, body included, takes
+ * at most POST_READ_TIMEOUT_MS.
  */
-export async function readPost(serverId: string, threadApId: string, openingMessage?: string): Promise<PostOutcome> {
+async function fetchPost(threadApId: string): Promise<any | 'unread' | 'gone'> {
   if (!isThreadUrl(threadApId)) return 'gone';
   const budget = new AbortController();
   const timer = setTimeout(() => budget.abort(new Error(`read of ${threadApId} took over ${POST_READ_TIMEOUT_MS} ms`)), POST_READ_TIMEOUT_MS);
@@ -381,34 +383,48 @@ export async function readPost(serverId: string, threadApId: string, openingMess
     document = await response.json();
   } catch (err) {
     logger.info(`Post ${threadApId} not read from its instance: ${(err as Error)?.message ?? err}`);
-    return 'unread';
+    // SyntaxError: the whole body was read and is no JSON.
+    return err instanceof SyntaxError ? 'gone' : 'unread';
   } finally {
     clearTimeout(timer);
   }
-  const creatorUrl = typeof document?.attributedTo === 'string' ? document.attributedTo : null;
   if (document?.type !== 'ChatThread' || !sameUrl(document.id, threadApId)
-      || !creatorUrl || !sameOrigin(creatorUrl, threadApId)) {
-    return 'unread';
+      || typeof document.attributedTo !== 'string' || !sameOrigin(document.attributedTo, threadApId)) {
+    return 'gone';
   }
+  return document;
+}
+
+/**
+ * Post `threadApId` of server `serverId` hosted here: its ChatThread (`document`, else
+ * fetchPost's) applied as the Create of its attributedTo. A refused one stays; the caller
+ * removes it.
+ */
+export async function readPost(
+  serverId: string, threadApId: string, openingMessage?: string, document?: any,
+): Promise<PostOutcome> {
+  document ??= await fetchPost(threadApId);
+  if (document === 'unread' || document === 'gone') return document;
   return applyPost({
     '@context': 'https://www.w3.org/ns/activitystreams',
     id: `${threadApId}#read`,
     type: 'Create',
-    actor: creatorUrl,
+    actor: document.attributedTo,
     published: new Date().toISOString(),
     object: document,
   }, serverId, openingMessage);
 }
 
 /**
- * Post `threadApId` settled under its ChatThread: the held Create, else the document at its id.
- * Throws when the held Create could not be read.
+ * Post `threadApId` settled under its ChatThread: the held Create, else the document at its id
+ * (`document` when it is already read). Throws when the held Create could not be read.
  */
 async function settleUnderChatThread(
   supabase: Supabase,
   serverId: string,
   threadApId: string,
   openingMessage?: string,
+  document?: unknown,
 ): Promise<PostOutcome> {
   const held = await heldThreadCreate(supabase, threadApId);
   const outcome = held
@@ -416,7 +432,7 @@ async function settleUnderChatThread(
     ? await applyPost({ ...held.activity, actor: held.actorUrl }, serverId, openingMessage)
     : 'unread';
   if (outcome !== 'unread' && outcome !== 'undecided') return outcome;
-  const read = await readPost(serverId, threadApId, openingMessage);
+  const read = await readPost(serverId, threadApId, openingMessage, document);
   if (read !== 'unread' && read !== 'gone') return read;
   return outcome === 'undecided' ? outcome : read;
 }
@@ -503,21 +519,21 @@ export async function sweepUnsettledPosts(supabase: Supabase, now = Date.now()):
  * channel is a forum. False when the caller removes the message, which it relays to no instance
  * (dropRefusedPost): with its post, a post of a forum hosted here its ChatThread refused; alone,
  * from a post that settled and does not keep it. A post whose settle fails on a read or write
- * waits unsettled for the sweep.
+ * waits unsettled for the sweep. `postDocument`: the ChatThread admitToPost read.
  */
 export async function settleStub(
   supabase: Supabase,
   stub: StubThread,
   ctx: {
     serverId: string; channelId: string; hosted: boolean; forum: boolean; threadApId: string;
-    messageId: string; content: unknown;
+    messageId: string; content: unknown; postDocument?: unknown;
   },
 ): Promise<boolean> {
   if (!stub.made) return true;
   const name = stubName(ctx.content);
   if (ctx.hosted && ctx.forum) {
     try {
-      const outcome = await settleUnderChatThread(supabase, ctx.serverId, ctx.threadApId, ctx.messageId);
+      const outcome = await settleUnderChatThread(supabase, ctx.serverId, ctx.threadApId, ctx.messageId, ctx.postDocument);
       if (outcome === 'applied') return true;
       if (outcome === 'refused' || outcome === 'applied-without-opening') return false;
       if (outcome === 'gone' && stub.authorId
@@ -546,4 +562,65 @@ export async function settleStub(
       logger.info(`ChatThread ${ctx.threadApId} not read: ${(err as Error)?.message ?? err}`));
   }
   return true;
+}
+
+interface ForumPost {
+  threadId: string;
+  serverId: string;
+  channelId: string;
+}
+
+/** Post `threadId` is settled, or a member who may open it (mayOpenPost) wrote in it. */
+async function postOpened(supabase: Supabase, post: ForumPost): Promise<boolean> {
+  const { data: thread } = await supabase
+    .from('threads').select('federation_status').eq('id', post.threadId).maybeSingle();
+  if (thread?.federation_status !== THREAD_STUB_STATUS) return true;
+  const { data: messages, error } = await supabase
+    .from('messages').select('user_id').eq('thread_id', post.threadId).not('user_id', 'is', null);
+  if (error) return true;
+  for (const author of new Set((messages ?? []).map((m: { user_id: string }) => m.user_id))) {
+    if (await mayOpenPost(supabase, author, post.serverId, post.channelId) !== false) return true;
+  }
+  return false;
+}
+
+/** A 503: the sending instance delivers the message again, to the settled post. */
+const postNotOpen = () =>
+  new AppError(503, 'The post is not open: no ChatThread of it was read, and no member who may open it wrote in it');
+
+/**
+ * Before a message of `authorId` to an unsettled post of a forum hosted here is stored: its
+ * insert notifies people, and bots read the row. An author who may open the post (mayOpenPost)
+ * goes on, and one who may not where postOpened holds (`threadId`: a post held here) or the
+ * post's Create waits (heldThreadCreate). Else a post held here throws a 503, and one not held
+ * is read now: its ChatThread goes to settleStub, 'gone' refuses the message for good, a failed
+ * read throws a 503.
+ */
+export async function admitToPost(
+  supabase: Supabase,
+  post: Omit<ForumPost, 'threadId'> & { threadId: string | null; threadApId: string },
+  authorId: string,
+): Promise<any | 'gone' | undefined> {
+  const { threadId } = post;
+  if (await mayOpenPost(supabase, authorId, post.serverId, post.channelId) !== false) return undefined;
+  if (threadId) {
+    if (await postOpened(supabase, { ...post, threadId })) return undefined;
+    throw postNotOpen();
+  }
+  if (await heldThreadCreate(supabase, post.threadApId).catch(() => null)) return undefined;
+  const document = await fetchPost(post.threadApId);
+  if (document === 'unread') throw postNotOpen();
+  if (document === 'gone') logger.info(`Post ${post.threadApId} refused: its instance has no ChatThread of it, and its opener lacks SEND_MESSAGES`);
+  return document;
+}
+
+/**
+ * For message `messageId` stored in unsettled post `threadId` of a forum hosted here, before it
+ * is relayed: where postOpened does not hold, the message goes, the post with it when it holds
+ * no other, and a 503 is thrown. What admitToPost read has changed since, or a read failed.
+ */
+export async function requireOpenedPost(supabase: Supabase, post: ForumPost, messageId: string): Promise<void> {
+  if (await postOpened(supabase, post)) return;
+  await dropRefusedPost(supabase, { id: post.threadId, made: true, noticeId: null }, messageId);
+  throw postNotOpen();
 }

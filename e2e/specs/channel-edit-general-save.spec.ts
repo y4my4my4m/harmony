@@ -6,7 +6,8 @@
 //   - from the chat header's More options, on a text channel: Private switched on the Permissions
 //     tab, then a rename saved on General: the rename is stored, one prompt, Cancel keeps the
 //     dialog and the switch; Escape and Discard close it with no override stored;
-//   - with nothing unsaved elsewhere, a General save closes at once.
+//   - with nothing unsaved elsewhere, a General save closes at once, also after the Private switch of
+//     a channel with several @everyone overrides went off and on again.
 
 import { test, expect, type Page } from '@playwright/test'
 import {
@@ -16,6 +17,7 @@ import {
   createUser,
   deleteUser,
   openChannel,
+  permissionMask,
   seedServer,
   signIn,
   type SeededServer,
@@ -139,5 +141,32 @@ test('from the chat header, a General save over an unsaved Permissions tab asks 
     await expect(dialog(page)).toHaveCount(0, { timeout: 15000 })
     await expect(discardPrompt(page)).toHaveCount(0)
     await expect.poll(() => storedName(textId), { timeout: 15000 }).toBe(`den-${RUN}`)
+  })
+
+  await test.step('the Private switch back at its stored state asks nothing and stores nothing', async () => {
+    const { data: everyone } = await admin.from('server_roles').select('id').eq('server_id', server.id).eq('is_default', true).single()
+    const deny = permissionMask(['VIEW_CHANNEL', 'SEND_MESSAGES'])
+    const override = await admin.from('channel_permission_overrides')
+      .insert({ channel_id: textId, target_type: 'role', role_id: everyone!.id, allow_permissions: 0, deny_permissions: deny })
+    if (override.error) throw new Error(`override: ${override.error.message}`)
+    await page.locator('.chat-header').getByRole('button', { name: 'More options' }).click()
+    await page.getByRole('menuitem', { name: 'Edit channel' }).click()
+    await dialog(page).getByRole('tab', { name: 'Permissions' }).click()
+    await expect(privateSwitch).toHaveAttribute('aria-checked', 'true', { timeout: 30000 })
+    const savePermissions = dialog(page).getByRole('button', { name: 'Save permissions' })
+    await privateSwitch.click()
+    await expect(privateSwitch).toHaveAttribute('aria-checked', 'false')
+    await expect(savePermissions).not.toHaveAttribute('aria-disabled', 'true')
+    await privateSwitch.click()
+    await expect(privateSwitch).toHaveAttribute('aria-checked', 'true')
+    await expect(savePermissions).toHaveAttribute('aria-disabled', 'true')
+    await dialog(page).getByRole('tab', { name: 'General' }).click()
+    await dialog(page).locator('#channel-name').fill(`nook-${RUN}`)
+    await dialog(page).getByRole('button', { name: 'Save changes' }).click()
+    await expect(dialog(page)).toHaveCount(0, { timeout: 15000 })
+    await expect(discardPrompt(page)).toHaveCount(0)
+    await expect.poll(() => storedName(textId), { timeout: 15000 }).toBe(`nook-${RUN}`)
+    const { data } = await admin.from('channel_permission_overrides').select('deny_permissions').eq('channel_id', textId)
+    expect(data?.map((row) => Number(row.deny_permissions))).toEqual([deny])
   })
 })

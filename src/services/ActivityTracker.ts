@@ -14,6 +14,9 @@ export const AWAY_AFTER_MS = 5 * 60 * 1000
 // Below presence_state's 150 s live window.
 export const HIDDEN_AWAY_AFTER_MS = 120 * 1000
 const CHECK_INTERVAL_MS = 30 * 1000
+// A timer that runs longer than this after its last run ran in a page the OS suspended. The
+// timers of a background tab run once a minute, some engines' less often.
+const SUSPENDED_AFTER_MS = 120 * 1000
 const INPUT_EVENTS = ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchstart'] as const
 
 export interface IdleChangeDetail {
@@ -30,6 +33,8 @@ class ActivityTracker extends EventTarget {
   private hiddenTimer: ReturnType<typeof setTimeout> | null = null
   // ms; a timer's check before this time leaves the device as it is.
   private idleHeldUntil = 0
+  // ms; the last check a timer ran, or the start of tracking.
+  private lastTimerCheck = 0
   private pointerX: number | null = null
   private pointerY: number | null = null
   private readonly onInput = (event: Event) => {
@@ -60,6 +65,7 @@ class ActivityTracker extends EventTarget {
     this.lastActivity = Date.now()
     this.idle = false
     this.idleHeldUntil = 0
+    this.lastTimerCheck = Date.now()
     if (document.visibilityState === 'hidden') this.markHidden()
     for (const name of INPUT_EVENTS) {
       document.addEventListener(name, this.onInput, { passive: true, capture: true })
@@ -90,6 +96,18 @@ class ActivityTracker extends EventTarget {
     return this.lastActivity
   }
 
+  /** Past the time this device turns idle; a held check leaves isIdle false meanwhile. */
+  isOverdue(): boolean {
+    return Date.now() >= this.idleDue()
+  }
+
+  private idleDue(): number {
+    return Math.min(
+      this.lastActivity + AWAY_AFTER_MS,
+      this.hiddenIsIdle && this.hiddenSince !== null ? this.hiddenSince + HIDDEN_AWAY_AFTER_MS : Infinity,
+    )
+  }
+
   /** Moves the last input back by ms and re-evaluates; for the status debugger. */
   rewind(ms: number): void {
     this.lastActivity = Date.now() - ms
@@ -117,16 +135,21 @@ class ActivityTracker extends EventTarget {
    * `timer`: run by the check interval or the hidden timer. A page the OS suspended runs its
    * overdue timers when it resumes, possibly before visibilitychange: a timer that runs more than
    * CHECK_INTERVAL_MS after the device was due to turn idle leaves it as it is, and the check one
-   * interval later decides from visibility and input.
+   * interval later decides from visibility and input. In a hidden page every resume holds the
+   * checks, for SUSPENDED_AFTER_MS: a page a push woke is often suspended again before the next
+   * check and opened within that time.
    */
   private check(timer = false): void {
     const now = Date.now()
-    const due = Math.min(
-      this.lastActivity + AWAY_AFTER_MS,
-      this.hiddenIsIdle && this.hiddenSince !== null ? this.hiddenSince + HIDDEN_AWAY_AFTER_MS : Infinity,
-    )
+    const due = this.idleDue()
+    const resumed = timer && this.hiddenSince !== null && now - this.lastTimerCheck > SUSPENDED_AFTER_MS
+    if (timer) this.lastTimerCheck = now
     if (timer && !this.idle && now >= due) {
       if (now < this.idleHeldUntil) return
+      if (resumed) {
+        this.idleHeldUntil = now + SUSPENDED_AFTER_MS
+        return
+      }
       if (now - due > CHECK_INTERVAL_MS && this.idleHeldUntil < due) {
         this.idleHeldUntil = now + CHECK_INTERVAL_MS
         return

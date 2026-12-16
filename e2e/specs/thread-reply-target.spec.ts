@@ -181,7 +181,8 @@ test('a refused reply in the thread panel keeps its reply target, and the resend
   const replyBar = panel.locator('.message-input .replyBar')
   const input = panel.locator('[data-testid="message-input"] .rich-text-editor')
 
-  const row = list.locator('.message-item').filter({ hasText: `owner reply 1 ${stamp}` })
+  // By id: the reply of the test before quotes the same text.
+  const row = list.locator(`.message-item[data-message-id="${target.id}"]`)
   await row.hover()
   await row.getByRole('button', { name: /reply/i }).first().click()
   await expect(replyBar).toHaveCount(1)

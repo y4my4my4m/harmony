@@ -4,7 +4,8 @@ import { activityTracker, AWAY_AFTER_MS, HIDDEN_AWAY_AFTER_MS } from '@/services
 // A page the OS suspended runs its overdue timers when it resumes, possibly before
 // visibilitychange. A timer that runs more than one check interval (30 s) after the device was due
 // to turn idle leaves it as it is; the check after it, 30 s later, decides from visibility and
-// input. `suspend` moves the page's clock ahead of its timers: the timers due meanwhile run late.
+// input. In a hidden page each resume (a timer more than 120 s after its last run) leaves it for
+// 120 s. `suspend` moves the page's clock ahead of its timers: the timers due meanwhile run late.
 
 let visibility: 'visible' | 'hidden' = 'visible'
 const setVisibility = (state: 'visible' | 'hidden') => {
@@ -50,17 +51,36 @@ describe('ActivityTracker after a suspension', () => {
     expect(activityTracker.isIdle()).toBe(false)
   })
 
-  it('a phone woken still in the background is idle at the next check', async () => {
+  it('a phone woken still in the background is idle two minutes later', async () => {
     activityTracker.startTracking({ hiddenIsIdle: true })
     setVisibility('hidden')
     await vi.advanceTimersByTimeAsync(100_000)
     suspend(10 * 60_000)
     await vi.advanceTimersByTimeAsync(HIDDEN_AWAY_AFTER_MS - 100_000)
     expect(changes).toEqual([])
-    await vi.advanceTimersByTimeAsync(29_999)
+    await vi.advanceTimersByTimeAsync(119_999)
     expect(changes).toEqual([])
+    expect(activityTracker.isOverdue()).toBe(true)
     await vi.advanceTimersByTimeAsync(1)
     expect(changes).toEqual([true])
+  })
+
+  it('a phone woken for a push and suspended again is held on every resume', async () => {
+    activityTracker.startTracking({ hiddenIsIdle: true })
+    setVisibility('hidden')
+    await vi.advanceTimersByTimeAsync(10_000)
+    for (let wake = 0; wake < 3; wake++) {
+      suspend(10 * 60_000)
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(changes).toEqual([])
+    }
+    suspend(60_000)
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(changes).toEqual([])
+    setVisibility('visible')
+    expect(activityTracker.isOverdue()).toBe(false)
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(changes).toEqual([])
   })
 
   it('a computer woken from an hour asleep waits one check for input', async () => {

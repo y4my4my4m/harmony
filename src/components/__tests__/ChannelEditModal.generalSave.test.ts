@@ -10,11 +10,12 @@ import { DOMWrapper, flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import type { Channel } from '@/types'
 
-const { confirm, getForum, updateChannel, getRolesForServer } = vi.hoisted(() => ({
+const { confirm, getForum, updateChannel, getRolesForServer, getChannelOverrides } = vi.hoisted(() => ({
   confirm: vi.fn(),
   getForum: vi.fn(),
   updateChannel: vi.fn(),
   getRolesForServer: vi.fn(),
+  getChannelOverrides: vi.fn(),
 }))
 
 vi.mock('vue-i18n', async (importOriginal) => ({
@@ -38,11 +39,13 @@ vi.mock('@/stores/useServerChannel', () => ({
 }))
 vi.mock('@/services/userDataService', () => ({ userDataService: { getCurrentUser: () => ({ isAdmin: false }) } }))
 vi.mock('@/services/RoleService', () => ({
-  roleService: { getRolesForServer, getChannelOverrides: vi.fn().mockResolvedValue([]) },
-  Permission: { VIEW_CHANNEL: 'VIEW_CHANNEL' },
-  bitmaskToPermissions: () => ({}),
+  roleService: { getRolesForServer, getChannelOverrides },
+  Permission: { VIEW_CHANNEL: 'VIEW_CHANNEL', SEND_MESSAGES: 'SEND_MESSAGES' },
+  bitmaskToPermissions: (mask: bigint) => (mask ? { VIEW_CHANNEL: true, SEND_MESSAGES: true } : {}),
 }))
-vi.mock('@/services/channelPermissionGroups', () => ({ channelPermissionGroups: () => [] }))
+vi.mock('@/services/channelPermissionGroups', () => ({
+  channelPermissionGroups: () => [{ id: 'text', permissions: [{ key: 'VIEW_CHANNEL' }, { key: 'SEND_MESSAGES' }] }],
+}))
 vi.mock('@/services/ForumService', () => ({
   FORUM_TAG_LIMIT: 20,
   FORUM_TAG_NAME_MAX: 20,
@@ -59,7 +62,7 @@ async function stub(name: string) {
   return {
     default: defineComponent({
       name,
-      props: ['channelId', 'channel', 'canManage', 'modelValue', 'label', 'describedby'],
+      props: ['channelId', 'channel', 'canManage', 'modelValue', 'label', 'describedby', 'dirtyRoleIds'],
       emits: ['change'],
       render: () => h('span', { class: name }),
     }),
@@ -118,6 +121,8 @@ beforeEach(() => {
   updateChannel.mockResolvedValue(undefined)
   getRolesForServer.mockReset()
   getRolesForServer.mockResolvedValue([])
+  getChannelOverrides.mockReset()
+  getChannelOverrides.mockResolvedValue([])
   getForum.mockReset()
   getForum.mockResolvedValue({
     settings: {
@@ -188,6 +193,31 @@ describe('ChannelEditModal General save over unsaved edits of another tab', () =
     await flushPromises()
     expect(confirm).toHaveBeenCalledTimes(1)
     expect(wrapper.emitted('close')).toBeUndefined()
+  })
+
+  it('asks nothing once the Permissions edits are back at the stored state', async () => {
+    getRolesForServer.mockResolvedValue([{ id: 'everyone', name: '@everyone', position: 0, is_default: true, color: null }])
+    getChannelOverrides.mockResolvedValue([{ target_type: 'role', role_id: 'everyone', allow_permissions: 0, deny_permissions: 3 }])
+    const wrapper = mountModal()
+    await flushPromises()
+    await tab('permissions').trigger('click')
+    await flushPromises()
+    const dirtyRoles = () => [...wrapper.findComponent({ name: 'PermissionRoleEditor' }).props('dirtyRoleIds')]
+    const switchPrivate = async (on: boolean) => {
+      wrapper.findComponent({ name: 'ToggleSwitch' }).vm.$emit('change', on)
+      await flushPromises()
+    }
+    await switchPrivate(false)
+    expect(dirtyRoles()).toEqual(['everyone'])
+    await switchPrivate(true)
+    expect(dirtyRoles()).toEqual([])
+    await tab('general').trigger('click')
+    await rename('faq')
+    await saveButton().trigger('click')
+    await flushPromises()
+    expect(updateChannel).toHaveBeenCalledTimes(1)
+    expect(confirm).not.toHaveBeenCalled()
+    expect(wrapper.emitted('close')).toHaveLength(1)
   })
 
   it('closes at once with `updated` when no other tab holds an edit', async () => {

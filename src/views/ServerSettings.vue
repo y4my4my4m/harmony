@@ -1,5 +1,9 @@
 <template>
-  <div class="server-settings">
+  <div
+    class="server-settings"
+    @compositionstart="fieldIme.compositionStart()"
+    @compositionend="fieldIme.compositionEnd($event)"
+  >
     <!-- Mobile Navigation Header -->
     <div class="mobile-nav" v-if="isMobile" ref="mobileNavEl">
       <button
@@ -307,6 +311,7 @@
 
 <script setup lang="ts">
 import { hasOpenLayer } from '@/utils/a11y/layers'
+import { createImeKeyFilter } from '@/utils/editorShortcuts'
 import { hasCapability } from '@/services/instanceCapabilities'
 import { onMounted, ref, shallowRef, computed, watch, onUnmounted, defineAsyncComponent, nextTick, useId } from 'vue'
 import { badgeCount, refreshServerPendingReports, useReportQueueCounts } from '@/composables/useReportQueueCounts'
@@ -867,9 +872,12 @@ const handleBeforeUnload = (e: BeforeUnloadEvent) => {
 }
 
 // Escape closes the server settings view (matches the close-button
-// behavior). Skipped if a modal-overlay is currently open above us.
+// behavior). Skipped if a modal-overlay is currently open above us. Escape that cancels an input
+// method's conversion stays in the field (ImeKeyFilter: Chromium's isComposing, WebKit's keyCode
+// 229 just after compositionend).
+const fieldIme = createImeKeyFilter()
 const handleSettingsKeydown = (event: KeyboardEvent) => {
-  if (event.key !== 'Escape') return
+  if (event.key !== 'Escape' || fieldIme.isImeKey(event)) return
   const target = event.target as HTMLElement | null
   // A dialog, menu or drawer above the view owns this Escape (utils/a11y/layers.ts).
   if (event.defaultPrevented || hasOpenLayer() || target?.closest('.modal-overlay')) return

@@ -1,6 +1,6 @@
 -- Rows v1.9.9 accepts that later migrations read or rewrite (scripts/check-upgrade.sh). Fixed
--- uuids; assert.sql and at-20261203100001.sql name them. Loaded as supabase_admin into a database
--- at v1.9.9.
+-- uuids; assert.sql, stopped-20261203100001.sql and at-20261203100001.sql name them. Loaded as
+-- supabase_admin into a database at v1.9.9.
 --
 --   s1  server hosted here, owner p1, member p2; s2 a copy of a remote server, member p3
 --   roles of s1  r01 @everyone, r02 Admin (2^41 - 1), r03 MANAGE_CHANNELS, r04 bit 32 without

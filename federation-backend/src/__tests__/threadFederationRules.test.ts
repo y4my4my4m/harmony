@@ -4,9 +4,10 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 // remote actor may change of a thread, who signs what leaves, and what a remote ChatThread may
 // say of its last message (ThreadActivityHandler, threadStubs, queue/handlers/threadHandler).
 //
-// The store below runs the three rules of the schema these paths meet:
+// The store below runs the rules of the schema these paths meet:
 //   refuse_forum_top_level_message   a forum takes no message outside a post (20261203100002)
 //   thread_message_handler           a thread counts its messages and takes the newest one's time
+//   delete_thread_messages           a forum post goes with its messages and its notice (20261203100001)
 //   automod_message_guard            a blocked message is dropped: the insert returns no row
 //   automod_thread_name_guard        a new thread outside a forum whose name is blocked, written
 //                                    for an actor (x-harmony-actor), raises AUTOMOD_BLOCKED
@@ -159,6 +160,12 @@ function fakeSupabase() {
           for (const m of matched) {
             const t = m.thread_id ? (tables.threads ?? []).find((r) => r.id === m.thread_id) : null
             if (t) t.message_count = Math.max(0, (t.message_count ?? 0) - 1)
+          }
+        }
+        if (op === 'delete' && table === 'threads') {
+          for (const t of matched) {
+            if (Number((tables.channels ?? []).find((c) => c.id === t.channel_id)?.type) !== FORUM) continue
+            tables.messages = (tables.messages ?? []).filter((m) => m.thread_id !== t.id && m.metadata?.thread_id !== t.id)
           }
         }
         if (op === 'update') matched.forEach((row) => Object.assign(row, patch))
@@ -1355,30 +1362,95 @@ describe('a post another member\'s reply opens on the host, before its own first
     expect(tables.messages.filter((m) => m.channel_id === F)).toEqual([])
   })
 
-  it('a reply arriving first from a member holding Send Messages in Threads alone waits with the post when the read fails', async () => {
+  it('a reply arriving first from a member holding Send Messages in Threads alone is kept nowhere when the read fails; delivered again once the post settled, it is taken', async () => {
     grant('dan', F, ['VIEW_CHANNEL', 'SEND_MESSAGES_IN_THREADS'])
     requireTag()
+    readers[F] = [{ instance: 'third.test', member_count: 1, member_ap_ids: [TIA], shared_inbox: 'https://third.test/inbox' }]
     const failures: Array<() => Promise<Response>> = [
       async () => new Response('', { status: 503 }),
       async () => new Response('', { status: 500 }),
+      async () => new Response('', { status: 403 }),
       async () => new Response('', { status: 429 }),
       async () => { throw new Error('safeFetch: timeout after 5000ms') },
-      async () => new Response('{"type":"Note"}', { status: 200 }),
     ]
-    for (const [k, failure] of failures.entries()) {
-      const id = `00000000-0000-4000-8000-00000000f0${k}0`
+    const again = reply()
+    for (const failure of failures) {
       threadFetch.mockImplementation(failure)
-      await processServerInboxActivity(S, note(DAN, S, F, `Reply ${k}`, { 'harmony:threadId': `https://peer.test/threads/${id}` }))
-      expect(thread(id)).toMatchObject({ federation_status: 'stub', name: `Reply ${k}`, message_count: 1 })
-      expect(thread(id)!.created_by ?? null).toBeNull()
-      expect(messagesOf(id).map((m) => [m.user_id, m.is_deleted === true])).toEqual([['dan', false]])
+      await expect(processServerInboxActivity(S, again)).rejects.toMatchObject({ statusCode: 503 })
+      // No row at any time: an insert notifies the people it mentions, and bots read it.
+      expect(everStored).toEqual([])
     }
+    expect(DeliveryQueue.enqueue).not.toHaveBeenCalled()
 
-    const waiting = '00000000-0000-4000-8000-00000000f000'
-    const created = chatThread('Create', EVE, postObject(S, F, `https://peer.test/threads/${waiting}`, EVE, { 'harmony:appliedTags': [TAG] }))
-    expect((await handleThreadActivity(received(created), { serverId: S })).success).toBe(true)
-    expect(thread(waiting)).toMatchObject({ federation_status: 'synced', created_by: 'eve', message_count: 1 })
-    expect(messagesOf(waiting).filter((m) => m.is_deleted !== true).map((m) => m.user_id)).toEqual(['dan'])
+    // The post's Create waits for a message; the reply, delivered again, opens it.
+    expect((await handleThreadActivity(received(create()), { serverId: S })).pending).toBe(true)
+    await processServerInboxActivity(S, again)
+    expect(thread(POST)).toMatchObject({ federation_status: 'synced', created_by: 'eve', message_count: 1 })
+    expect(authors()).toEqual(['dan'])
+    expect(DeliveryQueue.enqueue).toHaveBeenCalled()
+  })
+
+  it('a 200 with any other document is no post: the reply of a member without Send Messages opens nothing, for good', async () => {
+    grant('dan', F, ['VIEW_CHANNEL', 'SEND_MESSAGES_IN_THREADS'])
+    for (const body of ['{"type":"Note"}', '<!doctype html><title>Peer</title>', JSON.stringify({ type: 'ChatThread', ...postObject(S, F, postUrl, TIA) })]) {
+      threadFetch.mockImplementation(async () => new Response(body, { status: 200 }))
+      await processServerInboxActivity(S, reply())
+      expect(everStored).toEqual([])
+    }
+    // A member who may open posts waits with it, as after a 404.
+    await processServerInboxActivity(S, first())
+    expect(thread(POST)).toMatchObject({ federation_status: 'stub', message_count: 1 })
+  })
+
+  it('one member without Send Messages after another: a post held here that no member with it wrote in is not read again, and takes neither', async () => {
+    grant('dan', F, ['VIEW_CHANNEL', 'SEND_MESSAGES_IN_THREADS'])
+    grant('tia', F, ['VIEW_CHANNEL', 'SEND_MESSAGES_IN_THREADS'])
+    tables.threads.push({ id: POST, channel_id: F, ap_id: postUrl, federation_status: 'stub', created_by: null, message_count: 0 })
+    for (const actor of [DAN, TIA]) {
+      await expect(processServerInboxActivity(S, reply(actor))).rejects.toMatchObject({ statusCode: 503 })
+    }
+    expect(everStored).toEqual([])
+    expect(threadFetch).not.toHaveBeenCalled()
+  })
+
+  it('a reply whose post another reply is opening at that moment is taken back and delivered again', async () => {
+    grant('dan', F, ['VIEW_CHANNEL', 'SEND_MESSAGES_IN_THREADS'])
+    threadFetch.mockImplementation(async () => new Response(JSON.stringify({ type: 'ChatThread', ...postObject(S, F, postUrl, EVE) }), { status: 200 }))
+    const raced = reply()
+    beforeThreadInsert = () => {
+      tables.threads.push({ id: POST, channel_id: F, ap_id: postUrl, federation_status: 'stub', created_by: null, message_count: 0 })
+    }
+    await expect(processServerInboxActivity(S, raced)).rejects.toMatchObject({ statusCode: 503 })
+    expect(messagesOf(POST)).toEqual([])
+
+    await processServerInboxActivity(S, raced)
+    expect(thread(POST)).toMatchObject({ federation_status: 'synced', created_by: 'eve', message_count: 1 })
+    expect(authors()).toEqual(['dan'])
+  })
+
+  it('a post that can be read is read once, also for a member without Send Messages', async () => {
+    grant('dan', F, ['VIEW_CHANNEL', 'SEND_MESSAGES_IN_THREADS'])
+    threadFetch.mockImplementation(async () => new Response(JSON.stringify({ type: 'ChatThread', ...postObject(S, F, postUrl, EVE) }), { status: 200 }))
+    await processServerInboxActivity(S, reply())
+    expect(thread(POST)).toMatchObject({ federation_status: 'synced', created_by: 'eve', message_count: 1 })
+    expect(threadFetch).toHaveBeenCalledTimes(1)
+  })
+
+  it('a post a member with Send Messages wrote in waits with every reply when the read fails', async () => {
+    grant('dan', F, ['VIEW_CHANNEL', 'SEND_MESSAGES_IN_THREADS'])
+    threadFetch.mockImplementation(async () => new Response('', { status: 503 }))
+    await processServerInboxActivity(S, first())
+    await processServerInboxActivity(S, reply())
+    expect(thread(POST)).toMatchObject({ federation_status: 'stub', message_count: 2 })
+    expect(authors()).toEqual(['eve', 'dan'])
+  })
+
+  it('the shared inbox keeps no such reply either', async () => {
+    grant('dan', F, ['VIEW_CHANNEL', 'SEND_MESSAGES_IN_THREADS'])
+    threadFetch.mockImplementation(async () => new Response('', { status: 503 }))
+    const refused = reply()
+    await expect(P.processChannelMessage(refused, refused.object)).rejects.toMatchObject({ statusCode: 503 })
+    expect(everStored).toEqual([])
   })
 
   it('a member holding neither Send Messages nor Send Messages in Threads opens nothing', async () => {

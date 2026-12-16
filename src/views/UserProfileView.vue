@@ -321,6 +321,7 @@
             </div>
 
             <PostsContainer
+              ref="postsFeedRef"
               :posts="unpinnedUserPosts"
               :feed-label="t('activitypub.profileA11y.postsBy', { name: plainDisplayName })"
               :is-loading="isLoadingPosts"
@@ -577,6 +578,7 @@ const POSTS_PAGE_SIZE = 20;
 // Outbox imports in a row that surface nothing older before "load more" stops.
 const MAX_EMPTY_OUTBOX_IMPORTS = 3;
 let emptyOutboxImports = 0;
+const postsFeedRef = ref<InstanceType<typeof PostsContainer> | null>(null);
 // The last database read of posts returned a full page: stored posts older than the last listed
 // one may exist. Deletes leave it as it is.
 const olderMayBeStored = ref(false);
@@ -1261,6 +1263,7 @@ const loadMorePosts = async () => {
     } catch (fetchError) {
       // hasMore stays true: the feed shows the error with Retry rather than an end.
       debug.error('Remote fetch error:', fetchError);
+      if (isTarget()) postsFeedRef.value?.failLoadMore();
     } finally {
       isLoadingMoreRemote.value = false;
     }

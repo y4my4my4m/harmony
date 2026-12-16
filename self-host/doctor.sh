@@ -76,6 +76,9 @@ fi
 
 # How people reach the server: public, tunnel or lan (lib.sh setup_installed).
 SETUP="$(setup_installed "$DOMAIN" "$($OFFLINE || echo doh)")"
+# SETUP=lan in .env: only devices that trust Caddy's CA connect. setup_installed also reads lan from
+# an internal CA without that answer.
+LAN_ANSWER=false; [[ "$(setup_kind "$(env_get "$ENV_FILE" SETUP)")" == lan ]] && LAN_ANSWER=true
 reached="$(case "$SETUP" in public) echo "public IP, " ;; tunnel) echo "Cloudflare Tunnel, " ;; lan) echo "LAN, " ;; esac)"
 
 printf '%sHarmony doctor%s  %s  (images %s, %sTLS %s)\n' "$c_bold" "$c_reset" "https://$DOMAIN" "${VERSION:-?}" "$reached" "$(if $INTERNAL_TLS; then echo "internal CA"; elif $OWN_TLS; then echo "own certificate"; else echo "Let's Encrypt"; fi)"
@@ -86,8 +89,10 @@ if ! $OFFLINE && command -v curl >/dev/null; then
 	PUBLIC6="$(public_ip6)"
 fi
 
-# Caddy's local root, to verify internal certificates.
+# Caddy's local root, to verify internal certificates. An own certificate may come from a CA this
+# host does not trust (a Cloudflare Origin CA, a company's): -k, check_tls judges it.
 CA_ARGS=()
+$OWN_TLS && CA_ARGS=(-k)
 if $INTERNAL_TLS && [[ -n "$(svc_id caddy)" ]]; then
 	if docker exec "$(svc_id caddy)" cat /data/caddy/pki/authorities/local/root.crt > "$TMP/root.crt" 2>/dev/null; then
 		CA_ARGS=(--cacert "$TMP/root.crt")
@@ -99,7 +104,8 @@ fi
 # the system's roots: through a proxy or tunnel the certificate is the proxy's. With internal TLS,
 # a public fetch whose certificate fails that check (curl exit 60) is repeated with Caddy's root
 # (CA_ARGS): answered then, the request reached this server's own Caddy, and OUTFILE.own holds
-# the address curl connected to (%{remote_ip}).
+# the address curl connected to (%{remote_ip}). With an own certificate (-k) OUTFILE.own names the
+# address of whichever server answered.
 fetch() {
 	local where="$1" url="$2" outfile="$3" host code rc=0 own
 	shift 3
@@ -114,7 +120,7 @@ fetch() {
 		args+=(-D "$outfile.hdr")
 	fi
 	code="$(curl "${args[@]}" "$url" 2>"$outfile.err")" || rc=$?
-	if [[ "$where" == public && $rc == 60 ]] && $INTERNAL_TLS && [[ ${#CA_ARGS[@]} -gt 0 ]]; then
+	if [[ "$where" == public && $rc == 60 && ${#CA_ARGS[@]} -gt 0 ]]; then
 		# A WebSocket upgrade answers 101 and holds the connection until --max-time: exit 28.
 		own="$(curl "${args[@]}" -w '%{http_code} %{remote_ip}' "${CA_ARGS[@]}" "$url" 2>/dev/null)"
 		if [[ "${own%% *}" =~ ^[1-5][0-9][0-9]$ ]]; then
@@ -125,18 +131,50 @@ fetch() {
 	printf '%s' "$code"
 }
 
+# public_records NAME: NAME's A and AAAA records in public DNS (lib.sh doh_records), one per line,
+# read once per run; empty without an answer.
+public_records() {
+	[[ -f "$TMP/dns.$1" ]] || { doh_records "$1" A; doh_records "$1" AAAA; } > "$TMP/dns.$1"
+	cat "$TMP/dns.$1"
+}
+
 # fail_own_public CHECK URL OUTFILE: FAIL when a public fetch of URL reached this server's own
-# Caddy (OUTFILE.own) at a public address: everyone who connects there gets the certificate of
-# Caddy's own CA. A loopback or private address is the path of this host and its network only.
-# Status 1 when nothing is reported.
+# Caddy (OUTFILE.own) at an address of the public records: everyone who connects there gets the
+# certificate of Caddy's own CA. A loopback or private address, or one only this network's DNS
+# gives, is the path of this host and its network only; SETUP=lan serves that network. An own
+# certificate that fails verification at a public address is refused there too, with the reason
+# curl gives (OUTFILE.err). Status 1 when nothing is reported.
 fail_own_public() {
 	local addr host="${2#*://}"
 	host="${host%%/*}"
-	[[ -f "$3.own" ]] || return 1
+	[[ -f "$3.own" ]] && ! $LAN_ANSWER || return 1
 	addr="$(cat "$3.own")"
 	[[ -n "$addr" ]] && ! is_private_addr "$addr" || return 1
+	if $OWN_TLS; then
+		report FAIL "$1" "$2 answers at $addr, a public address, with a certificate that visitors and other servers refuse: $(sed -n '1s/^curl: ([0-9]*) //p' "$3.err")" \
+			"a certificate from a public CA in CADDY_TLS, or a proxy that accepts this one in front of $host (a Cloudflare Origin CA certificate: a Proxied record)"
+		return
+	fi
+	[[ " $(public_records "$host" | tr '\n' ' ') " == *" $addr "* ]] || return 1
 	report FAIL "$1" "$2 answers from this server's own Caddy at $addr, a public address: visitors and other servers that connect there get a certificate from Caddy's own CA and refuse it" \
 		"route $host through a proxy or a Cloudflare Tunnel instead of straight to $addr, or use Let's Encrypt (harmony config, answer 1)"
+}
+
+# fail_own_record CHECK URL: with internal TLS, fail_own_public for each public record of URL's
+# host that is this server's address, requested there once per run. Status 1 when nothing is
+# reported: no answer (a router without hairpin NAT) and another certificate (a proxy on that
+# address) leave the result to the other requests.
+fail_own_record() {
+	local addr out host="${2#*://}"
+	host="${host%%/*}"
+	$INTERNAL_TLS && ! $LAN_ANSWER && [[ "$SETUP" != tunnel && -n "$PUBLIC4$PUBLIC6" ]] || return 1
+	for addr in $(public_records "$host"); do
+		[[ "$addr" == "$PUBLIC4" || "$addr" == "$PUBLIC6" ]] || continue
+		out="$TMP/own.$host.$addr"
+		[[ -f "$out.hdr" ]] || fetch public "https://$host/" "$out" --resolve "$host:443:$addr" --connect-timeout 5 >/dev/null
+		fail_own_public "$1" "$2" "$out" && return
+	done
+	return 1
 }
 
 # behind_proxy NAME: NAME resolves to public addresses, none of them this server's: a proxy or a
@@ -842,12 +880,13 @@ probe() {
 	local check="$1" path="$2" expect="$3" fix="$4" code public=false
 	local where="https://$DOMAIN$path"
 	PUBLIC_WHY=""; PUBLIC_FIX=""
+	fail_own_record "$check" "$where" && return
 	if public_path "$DOMAIN"; then
 		public=true
 		code="$(fetch public "$where" "$TMP/body")"
 		fail_own_public "$check" "$where" "$TMP/body" && return
 		if [[ "$code" == 200 ]] && grep -qE "$expect" "$TMP/body"; then
-			report OK "$check" "$where$([[ -f "$TMP/body.own" ]] && echo " (answered by this server's own Caddy)")"
+			report OK "$check" "$where$($INTERNAL_TLS && [[ -f "$TMP/body.own" ]] && echo " (answered by this server's own Caddy)")"
 			return
 		fi
 		explain_public "$code" "$TMP/body" "$where"
@@ -883,6 +922,7 @@ check_realtime_socket() {
 			"harmony logs realtime; harmony logs kong (503: Realtime is down; 401: SUPABASE_ANON_KEY differs from Kong's)"
 		return
 	fi
+	fail_own_record realtime "$where" && return
 	if public_path "$DB_DOMAIN"; then
 		code="$(fetch public "https://$DB_DOMAIN$path" "$TMP/realtime" "${upgrade[@]}")"
 		fail_own_public realtime "$where" "$TMP/realtime" && return
@@ -900,7 +940,7 @@ check_realtime_socket() {
 				"a proxy in front of Caddy must pass WebSocket upgrades (Cloudflare: Network, WebSockets on)"
 			return
 		fi
-		[[ -f "$TMP/realtime.own" ]] && own=" (answered by this server's own Caddy)"
+		$INTERNAL_TLS && [[ -f "$TMP/realtime.own" ]] && own=" (answered by this server's own Caddy)"
 	fi
 	report OK realtime "$where upgrades$own"
 }

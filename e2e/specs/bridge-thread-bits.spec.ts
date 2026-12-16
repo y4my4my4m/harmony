@@ -4,7 +4,9 @@
 //   - a Discord bridge installed as discord_bridge_provision_bot installs it relays a Discord
 //     thread on a bridged message, a standalone one and their replies: Send Messages is enough,
 //     as on 1.9.9; members read the replies in the thread;
-//   - an ordinary bot holds no role: its thread and its reply there are refused;
+//   - an ordinary bot holds no role: its thread and its reply there are refused, and so are those
+//     of a bot of type Bridge that bridges no channel;
+//   - in a channel that denies Send Messages alone, a bot replies in a thread and edits the reply;
 //   - the member runs the ordinary bot's slash command in the thread and the bot's answer lands
 //     in it.
 //
@@ -51,6 +53,8 @@ let gateway: BotGateway
 let bridgeToken = ''
 let botId = ''
 let botToken = ''
+let unbridgedToken = ''
+let newsId = ''
 let starterId = ''
 let threadId = ''
 let discordMessage = 4540000000000001000n
@@ -99,11 +103,11 @@ async function createBot(client: Awaited<ReturnType<typeof userClient>>, usernam
   return { id: data.bot.id as string, token: data.token as string }
 }
 
-/** `member`'s page on #general with the thread of the starter message open. */
-async function openThread(page: Page): Promise<Locator> {
-  await openChannel(page, server.id, server.generalChannelId)
+/** `member`'s page on a channel with the thread of its starter message open. */
+async function openThread(page: Page, channelId = server.generalChannelId, starter = `Weekend plans ${RUN}`): Promise<Locator> {
+  await openChannel(page, server.id, channelId)
   await dismissAnnouncements(page)
-  const view = list(page).locator('.message-item').filter({ hasText: `Weekend plans ${RUN}` }).getByRole('button', { name: /View Thread/ })
+  const view = list(page).locator('.message-item').filter({ hasText: starter }).getByRole('button', { name: /View Thread/ })
   await expect(view).toBeVisible({ timeout: 30_000 })
   await view.click()
   const panel = page.locator('.thread-panel')
@@ -120,7 +124,15 @@ test.beforeAll(async () => {
 
   const { data: everyone } = await admin.from('server_roles').select('id').eq('server_id', server.id).eq('is_default', true).single()
   const threaders = await grantRole(admin, server.id, member, { name: 'Threaders', position: 1, permissions: [] })
+  const { data: general } = await admin.from('channels').select('category').eq('id', server.generalChannelId).single()
+  const news = await admin.from('channels')
+    .insert({ server_id: server.id, name: 'news', type: 0, category: general?.category ?? null })
+    .select('id').single()
+  if (news.error || !news.data) throw new Error(`news: ${news.error?.message}`)
+  newsId = news.data.id
   const overrides = await admin.from('channel_permission_overrides').insert([
+    // Bit 12.
+    { channel_id: newsId, target_type: 'role', role_id: everyone!.id, allow_permissions: 0, deny_permissions: 4096 },
     { channel_id: server.generalChannelId, target_type: 'role', role_id: everyone!.id, allow_permissions: 0, deny_permissions: THREAD_BITS },
     { channel_id: server.generalChannelId, target_type: 'role', role_id: threaders, allow_permissions: THREAD_BITS, deny_permissions: 0 },
   ])
@@ -132,10 +144,13 @@ test.beforeAll(async () => {
   const bot = await createBot(asOwner, `tbo${RUN}`, 'bot')
   botId = bot.id
   botToken = bot.token
+  const unbridged = await createBot(asOwner, `tbu${RUN}`, 'bridge')
+  unbridgedToken = unbridged.token
   // discord_bridge_provision_bot (20261009700001): read, send, manage_channels, manage_roles.
   const installs = await admin.from('bot_server_permissions').insert([
     { bot_id: bridgeBot.id, server_id: server.id, installed_by: owner.id, is_active: true, read_messages: true, send_messages: true, manage_channels: true, manage_roles: true },
     { bot_id: botId, server_id: server.id, installed_by: owner.id, is_active: true, read_messages: true, send_messages: true },
+    { bot_id: unbridged.id, server_id: server.id, installed_by: owner.id, is_active: true, read_messages: true, send_messages: true },
   ])
   if (installs.error) throw new Error(`install: ${installs.error.message}`)
   const bridge = await admin.from('discord_bridges')
@@ -194,17 +209,19 @@ test('a bridge relays Discord threads and their replies; an ordinary bot is refu
     expect(await threadMessageCount(threadId)).toBe(2)
   })
 
-  await test.step('an ordinary bot holds no role: its thread and its reply are refused', async () => {
-    const own = await api(botToken, `/channels/${server.generalChannelId}/threads`, {
-      method: 'POST', body: { name: 'Bot thread', message_id: starterId },
-    })
-    const reply = await api(botToken, `/channels/${server.generalChannelId}/messages`, {
-      method: 'POST', body: { content: 'A bot reply', thread_id: threadId },
-    })
-    expect([[own.status, own.json], [reply.status, reply.json]]).toEqual([
-      [403, { error: 'Missing permission in this channel: create_public_threads' }],
-      [403, { error: 'Missing permission in this channel: send_messages_in_threads' }],
-    ])
+  await test.step('a bot that bridges nothing holds no role, whatever its type: its thread and its reply are refused', async () => {
+    for (const token of [botToken, unbridgedToken]) {
+      const own = await api(token, `/channels/${server.generalChannelId}/threads`, {
+        method: 'POST', body: { name: 'Bot thread', message_id: starterId },
+      })
+      const reply = await api(token, `/channels/${server.generalChannelId}/messages`, {
+        method: 'POST', body: { content: 'A bot reply', thread_id: threadId },
+      })
+      expect([[own.status, own.json], [reply.status, reply.json]]).toEqual([
+        [403, { error: 'Missing permission in this channel: create_public_threads' }],
+        [403, { error: 'Missing permission in this channel: send_messages_in_threads' }],
+      ])
+    }
     expect(await threadMessageCount(threadId)).toBe(2)
     const { count } = await admin.from('threads').select('id', { count: 'exact', head: true }).eq('channel_id', server.generalChannelId)
     expect(count).toBe(2)
@@ -263,4 +280,33 @@ test('a member runs a bot\'s slash command in the thread and its answer lands th
   } finally {
     ws.close()
   }
+})
+
+test('a bot edits its reply in a thread of a channel where nobody may send but in threads', async ({ page }) => {
+  test.setTimeout(150_000)
+  const asOwner = await userClient(owner)
+  const headline = `Release notes ${RUN}`
+  const starter = await asOwner.from('messages')
+    .insert({ channel_id: newsId, user_id: owner.id, content: [{ type: 'text', text: headline }] })
+    .select('id').single()
+  if (starter.error || !starter.data) throw new Error(`news starter: ${starter.error?.message}`)
+  const opened = await api(botToken, `/channels/${newsId}/threads`, { method: 'POST', body: { name: `Questions ${RUN}`, message_id: starter.data.id } })
+  expect(opened.status).toBe(201)
+  const topLevel = await api(botToken, `/channels/${newsId}/messages`, { method: 'POST', body: { content: 'Outside the thread' } })
+  expect([topLevel.status, topLevel.json]).toEqual([403, { error: 'Missing permission in this channel: send_messages' }])
+
+  const sent = await api(botToken, `/channels/${newsId}/messages`, {
+    method: 'POST', body: { content: `Looking it up ${RUN}`, thread_id: opened.json.id },
+  })
+  expect(sent.status).toBe(201)
+  const edited = await api(botToken, `/messages/${sent.json.id}`, { method: 'PATCH', body: { content: `It ships on Friday ${RUN}` } })
+  expect([edited.status, edited.json.content]).toEqual([200, `It ships on Friday ${RUN}`])
+  const merged = await api(botToken, `/messages/${sent.json.id}/metadata`, { method: 'PATCH', body: { metadata: { ticket: RUN } } })
+  expect([merged.status, merged.json.metadata.ticket]).toEqual([200, RUN])
+
+  await signIn(page, member)
+  const panel = await openThread(page, newsId, headline)
+  const rows = panel.locator('[data-testid="message-list"] .message-item')
+  await expect(rows.filter({ hasText: `It ships on Friday ${RUN}` })).toHaveCount(1, { timeout: 30_000 })
+  await expect(rows.filter({ hasText: `Looking it up ${RUN}` })).toHaveCount(0)
 })

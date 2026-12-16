@@ -58,7 +58,9 @@ type Rpc = (fn: string, args: Record<string, unknown>) => Promise<unknown>
 /** The consent lookups answered from `optedOut`, post starts from the sets, every other rpc by `other`. */
 function rpcs(other: Rpc) {
   mocks.rpc.mockImplementation(async (fn: string, args: Record<string, unknown>) => {
-    if (fn === 'bridge_channel_platform') return { data: 'discord', error: null }
+    if (fn === 'bridge_channel_platform') {
+      return { data: db.rows('discord_bridge_channels').some((p) => p.harmony_channel_id === args.p_channel_id) ? 'discord' : null, error: null }
+    }
     if (fn === 'bridge_member_optout_ids') return { data: { user_ids: optedOut }, error: null }
     const post = args?.p_thread_id as string
     if (fn === 'bot_discard_post_start') {
@@ -728,6 +730,20 @@ describe('thread bits of the channel (channel_send_permission, create_thread)', 
     expect((await reply(HELP, POST, 'first')).status).toBe(403)
   })
 
+  it('answers 503 for the first message of a post whose start cannot be read', async () => {
+    for (const table of ['bot_post_starts', 'messages']) {
+      seed({ botType: null })
+      deny(HELP, SEND_MESSAGES_IN_THREADS)
+      db.rows('threads').push({ id: POST, channel_id: HELP, parent_message_id: STARTER, name: 'Opened', archived: false, locked: false, created_at: '2026-12-03T00:00:00Z' })
+      db.tables.bot_post_starts = [{ thread_id: POST, bot_id: BOT_ID, channel_id: HELP, discarded_at: null }]
+      db.failures[table] = { message: 'upstream timed out' }
+      const res = await reply(HELP, POST, 'first')
+      expect([table, res.status, res.body]).toEqual([table, 503, { error: 'Channel access unavailable' }])
+      delete db.failures[table]
+      expect((await reply(HELP, POST, 'first')).status).toBe(201)
+    }
+  })
+
   it('refuses a thread outside a forum where @everyone is denied Create Public Threads, and opens forum posts with Send Messages', async () => {
     seed({ botType: null })
     const calls: Record<string, unknown>[] = []
@@ -843,6 +859,110 @@ describe('relayed thread writes where @everyone is denied a thread bit (1.9.9: S
     expect(inThread()).toHaveLength(0)
   })
 
+  describe('of a bridge bot in a channel it does not bridge', () => {
+    const bits = SEND_MESSAGES_IN_THREADS | CREATE_PUBLIC_THREADS
+    const denyUnpaired = () => db.rows('channel_permission_overrides').push({
+      id: 'deny-unpaired', channel_id: UNPAIRED, target_type: 'role', role_id: EVERYONE_ROLE, user_id: null,
+      allow_permissions: 0, deny_permissions: bits,
+    })
+    const open = () => supertest(app()).post(`/api/v1/channels/${UNPAIRED}/threads`).send({ name: 'x', message_id: STARTER })
+    const send = (metadata: Record<string, unknown> = {}) => supertest(app()).post(`/api/v1/channels/${UNPAIRED}/messages`)
+      .send({ content: 'a reply', thread_id: OTHER_THREAD, metadata })
+
+    const inOther = () => db.rows('messages').filter((m) => m.thread_id === OTHER_THREAD)
+    const refusals = [
+      [403, 'Missing permission in this channel: create_public_threads'],
+      [403, 'Missing permission in this channel: send_messages_in_threads'],
+    ]
+
+    it.each([
+      ['a bridge of another channel', () => {}],
+      ['a bridge without pairs', () => { db.tables.discord_bridge_channels = [] }],
+      ['a bridge_platform', () => {
+        Object.assign(db.tables, { discord_bridges: [], discord_bridge_channels: [] })
+        db.rows('bots')[0].bridge_platform = 'matrix'
+      }],
+    ])('takes the thread bits, a relayed author named or not, with %s', async (_name, arrange) => {
+      seed()
+      arrange()
+      denyUnpaired()
+      mocks.rpc.mockClear()
+      createRpc()
+      const answers = [await open(), await send(), await send({ discord_user: discordUser })]
+      expect(answers.map((res) => [res.status, res.body.error])).toEqual([...refusals, refusals[1]])
+      expect(created()).toHaveLength(0)
+      expect(inOther()).toHaveLength(0)
+    })
+
+    describe('and that no registration names (a v1 bridge without a pairing code)', () => {
+      const unregister = () => {
+        seed()
+        Object.assign(db.tables, { discord_bridges: [], discord_bridge_channels: [] })
+        denyUnpaired()
+      }
+
+      it('takes Send Messages for a relayed author\'s message, and the thread bits for its own messages and threads', async () => {
+        unregister()
+        mocks.rpc.mockClear()
+        createRpc()
+        const relayed = await send({ discord_user: discordUser, discord_message_id: '1400000000000000090' })
+        expect([relayed.status, relayed.body.thread_id]).toEqual([201, OTHER_THREAD])
+        expect([await open(), await send()].map((res) => [res.status, res.body.error])).toEqual(refusals)
+        expect(created()).toHaveLength(0)
+        expect(inOther()).toHaveLength(1)
+      })
+
+      it('refuses the relayed message where Send Messages is denied too', async () => {
+        unregister()
+        db.rows('channel_permission_overrides')[0].deny_permissions = bits | SEND_MESSAGES
+        expect((await send({ discord_user: discordUser })).status).toBe(403)
+        expect(inOther()).toHaveLength(0)
+      })
+
+      it('answers 503 when its registration cannot be read', async () => {
+        unregister()
+        db.failures.discord_bridges = { message: 'upstream timed out' }
+        const res = await send({ discord_user: discordUser })
+        expect([res.status, res.body]).toEqual([503, { error: 'Bridge registration unavailable' }])
+        expect(inOther()).toHaveLength(0)
+        delete db.failures.discord_bridges
+        expect((await send({ discord_user: discordUser })).status).toBe(201)
+      })
+    })
+
+    it('reads no registration for a relayed message in a channel it bridges', async () => {
+      seed()
+      deny(SEND_MESSAGES_IN_THREADS)
+      expect((await relay()).status).toBe(201)
+      mocks.from.mockClear()
+      mocks.rpc.mockClear()
+      // matrix_user names a relayed author and no bridge pair, whose check reads the same tables.
+      expect((await relay({ matrix_user: { id: '@dana:matrix.example' } })).status).toBe(201)
+      expect(mocks.from.mock.calls.map(([table]) => table).filter((table) => table === 'bots' || table === 'discord_bridges')).toEqual([])
+      expect(mocks.rpc.mock.calls.map(([fn]) => fn)).not.toContain('bridge_channel_platform')
+    })
+
+    it('takes Send Messages from the moment the channel is paired', async () => {
+      seed()
+      denyUnpaired()
+      expect((await send()).status).toBe(403)
+      db.rows('discord_bridge_channels').push({ id: 'pair-2', bridge_id: BRIDGE_ID, harmony_channel_id: UNPAIRED, discord_channel_id: '12' })
+      expect((await send()).status).toBe(201)
+    })
+
+    it('answers 503 when the bridge\'s registration cannot be read', async () => {
+      seed()
+      deny(SEND_MESSAGES_IN_THREADS)
+      mocks.rpc.mockImplementation(async (fn: string) => {
+        expect(fn).toBe('bridge_channel_platform')
+        return { data: null, error: { message: 'upstream timed out' } }
+      })
+      const res = await relay()
+      expect([res.status, res.body]).toEqual([503, { error: 'Bridge registration unavailable' }])
+      expect(inThread()).toHaveLength(0)
+    })
+  })
+
   it('answers 503 and stores nothing when the bot\'s kind cannot be read', async () => {
     seed()
     deny(SEND_MESSAGES_IN_THREADS)
@@ -854,6 +974,67 @@ describe('relayed thread writes where @everyone is denied a thread bit (1.9.9: S
     delete db.failures.bots
     expect((await relay()).status).toBe(201)
     expect(inThread()).toHaveLength(1)
+  })
+})
+
+describe('changes of the bot\'s message in a thread (messageThread\'s bits)', () => {
+  const SEND_MESSAGES = 4096
+  const SEND_MESSAGES_IN_THREADS = 8192
+  const REPLY = '00000000-0000-0000-0000-0000000000f5'
+  const TOP_LEVEL = '00000000-0000-0000-0000-0000000000f6'
+  const denied = (bits: number, threadId: string, botType: string | null) => {
+    seed({ botType })
+    if (bits > 0) {
+      db.rows('channel_permission_overrides').push({
+        id: 'deny', channel_id: PAIRED, target_type: 'role', role_id: EVERYONE_ROLE, user_id: null, allow_permissions: 0, deny_permissions: bits,
+      })
+    }
+    const row = { channel_id: PAIRED, user_id: null, bot_id: BOT_ID, content: [{ type: 'text', text: 'first' }], metadata: {} }
+    db.rows('messages').push({ ...row, id: REPLY, thread_id: threadId }, { ...row, id: TOP_LEVEL, thread_id: null })
+    rpcs(async (fn) => {
+      expect(fn).toBe('update_message_content_silent')
+      return { data: true, error: null }
+    })
+  }
+  const changes = async (id: string) => {
+    const answers = [
+      await supertest(app()).patch(`/api/v1/messages/${id}`).send({ content: 'edited' }),
+      await supertest(app()).patch(`/api/v1/messages/${id}/content-silent`).send({ content: [{ type: 'text', text: 're-signed' }] }),
+      await supertest(app()).patch(`/api/v1/messages/${id}/metadata`).send({ metadata: { note: 'kept' } }),
+    ]
+    return answers.map((res) => res.status)
+  }
+
+  it.each([null, 'bridge'])('pass where @everyone is denied Send Messages and may send in threads (bot_type %s); top-level ones stay refused', async (botType) => {
+    denied(SEND_MESSAGES, THREAD, botType)
+    expect(await changes(REPLY)).toEqual([200, 200, 200])
+    expect(db.rows('messages').find((m) => m.id === REPLY)).toMatchObject({ content: [{ type: 'text', text: 'edited' }], metadata: { note: 'kept' } })
+    expect(await changes(TOP_LEVEL)).toEqual([403, 403, 403])
+  })
+
+  it.each([
+    ['nothing is denied', 0, THREAD],
+    ['only Send Messages in Threads is denied', SEND_MESSAGES_IN_THREADS, THREAD],
+    ['the thread is locked', 0, LOCKED],
+  ])('pass where %s', async (_name, bits, threadId) => {
+    denied(bits, threadId, null)
+    expect(await changes(REPLY)).toEqual([200, 200, 200])
+    expect(await changes(TOP_LEVEL)).toEqual([200, 200, 200])
+  })
+
+  it('are refused where both are denied', async () => {
+    denied(SEND_MESSAGES | SEND_MESSAGES_IN_THREADS, THREAD, null)
+    expect(await changes(REPLY)).toEqual([403, 403, 403])
+    expect(db.writesTo('messages')).toEqual([])
+  })
+
+  it('of a person\'s reply store the bridge\'s Discord mapping where only Send Messages is denied', async () => {
+    denied(SEND_MESSAGES, THREAD, 'bridge')
+    const MEMBER_REPLY = '00000000-0000-0000-0000-0000000000f7'
+    db.rows('messages').push({ id: MEMBER_REPLY, channel_id: PAIRED, thread_id: THREAD, user_id: OWNER_ID, bot_id: null, content: [], metadata: {} })
+    const res = await supertest(app()).patch(`/api/v1/messages/${MEMBER_REPLY}/metadata`).send({ metadata: { discord_message_id: '1400000000000000080' } })
+    expect(res.status).toBe(200)
+    expect(db.rows('messages').find((m) => m.id === MEMBER_REPLY)!.metadata).toEqual({ discord_message_id: '1400000000000000080' })
   })
 })
 

@@ -60,6 +60,14 @@ export function leavesHole(page: readonly Row[], cursor: Row, limit: number): bo
   return page.length >= limit && !page.some((m) => rowTime(m) <= at)
 }
 
+/** Time, in ms, a jump to a row already in the list keeps that list from a catch-up's reload. */
+export const JUMP_HOLD_MS = 10_000
+
+/** A list cut back to `cursor`, where the gap after it starts. Pending rows stay. */
+export function rowsBeforeGap<T extends Row>(rows: readonly T[], cursor: Row): T[] {
+  return rows.filter((m) => isPendingRow(m) || rowTime(m) <= rowTime(cursor))
+}
+
 /** Held rows a gap re-reads, newest first. */
 export const HELD_REREAD = 50
 

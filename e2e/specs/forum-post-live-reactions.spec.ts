@@ -1,7 +1,8 @@
 // Journey: a forum post open in the forum's side panel shows other members' reactions and poll
 // votes as they happen. Both reach the forum's channel topic only (broadcast_message_reaction_event,
 // broadcast_message_poll_event): the open forum holds that topic for those two events, reads no
-// message page for it, and leaves it with the forum.
+// message page for it, and leaves it with the forum. A reaction on a reply of a post that is not open
+// reads nothing.
 //
 // Realtime here is FakeRealtime: the e2e stack runs none. It sends each event as the server's
 // trigger does, after the other member's write.
@@ -103,6 +104,10 @@ test('a post open in the panel shows another member\'s reaction and vote without
   page.on('request', (request) => {
     if (request.url().includes('/rest/v1/rpc/get_message_page') && (request.postData() ?? '').includes(forum)) pageReads.push(request)
   })
+  const reactionReads: string[] = []
+  page.on('request', (request) => {
+    if (/\/rpc\/get_(batch_)?message_reactions/.test(request.url())) reactionReads.push(request.postData() ?? '')
+  })
   const forumTopic = `realtime:channel-messages-${forum}`
   await signIn(page, viewer)
   await loadApp(page, `/chat/${server.id}/${forum}`, forumView(page))
@@ -144,6 +149,18 @@ test('a post open in the panel shows another member\'s reaction and vote without
       options: [{ id: optionIds[0], votes: 0 }, { id: optionIds[1], votes: 1 }],
     })
     await expect(pollCard(page).getByTestId('poll-voters')).toHaveText('1 vote', { timeout: 15_000 })
+  })
+
+  await test.step('a reaction on a reply of another post reads no reactions', async () => {
+    const unopened = Array.from({ length: 5 }, () => randomUUID())
+    for (const id of unopened) {
+      fake.broadcast(forumTopic, 'reaction_event', {
+        type: 'reaction:insert', op: 'INSERT', reaction_id: randomUUID(), message_id: id, emoji_id: null,
+        custom_emoji_content: '👍', user_id: voter.id, metadata: {}, username: voter.username, display_name: voter.displayName,
+      })
+    }
+    await page.waitForTimeout(1_500)
+    expect(reactionReads.filter((body) => unopened.some((id) => body.includes(id)))).toEqual([])
   })
 
   await test.step('the forum reads no message page, and leaving it leaves its topic', async () => {

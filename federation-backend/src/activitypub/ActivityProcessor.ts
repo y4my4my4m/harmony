@@ -64,7 +64,7 @@ import {
   actorInConversation,
   logDenied,
 } from './channelWriteAuthz.js';
-import { dropEmptyStub, dropRefusedPost, openStubThread, settleStub } from './threadStubs.js';
+import { admitToPost, dropEmptyStub, dropRefusedPost, openStubThread, requireOpenedPost, settleStub } from './threadStubs.js';
 import { HARMONY_DRIVE_LINKS } from './driveLinkFiles.js';
 import {
   messageInServer,
@@ -4361,6 +4361,11 @@ export class ActivityProcessor {
       Object.assign(messageMetadata, voiceFromAp);
     }
 
+    const postDocument = authz.unsettled
+      ? await admitToPost(supabase, { threadId: resolvedThreadId, threadApId: threadApIdValue!, serverId, channelId }, author.id)
+      : undefined;
+    if (postDocument === 'gone') return;
+
     const stub = opensThread
       ? await openStubThread(supabase, {
           threadApId: threadApIdValue!, channelId, authorId: author.id,
@@ -4415,12 +4420,15 @@ export class ActivityProcessor {
     if (stub && threadApIdValue) {
       const kept = await settleStub(supabase, stub, {
         serverId: authz.server.id, channelId, hosted, forum: authz.forum, threadApId: threadApIdValue,
-        messageId: insertedMsg.id, content,
+        messageId: insertedMsg.id, content, postDocument,
       });
       if (!kept) {
         await dropRefusedPost(supabase, stub, insertedMsg.id);
         return;
       }
+    }
+    if (authz.unsettled && resolvedThreadId) {
+      await requireOpenedPost(supabase, { threadId: resolvedThreadId, serverId, channelId }, insertedMsg.id);
     }
 
     logger.info(`Created channel message ${messageId} in #${channelName} from ${author.username}`);

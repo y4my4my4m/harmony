@@ -23,7 +23,7 @@ vi.mock('@/services/RealtimeConnectionManager', () => ({
     },
   },
 }))
-vi.mock('@/stores/useReactions', () => ({ useReactionsStore: () => ({ handleRealtimeUpdate: h.reaction }) }))
+vi.mock('@/stores/useReactions', () => ({ useReactionsStore: () => ({ handleRealtimeUpdate: h.reaction, reactionsByMessage: new Map([['m1', []]]), isLoadingReactions: () => false }) }))
 vi.mock('@/stores/useMessagePolls', () => ({ useMessagePollsStore: () => ({ applyRealtime: h.poll }) }))
 
 import { holdReactionTopic } from '@/stores/shared/reactionTopic'

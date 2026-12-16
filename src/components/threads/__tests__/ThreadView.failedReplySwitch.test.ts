@@ -9,12 +9,16 @@ import { defineComponent, h } from 'vue'
 // instead, and the shown thread's composer and draft stay as they were. A first reply whose thread
 // could not be created comes back to the draft it was typed in. A GIF answered after a switch lands
 // in its own thread's cache, not in the list shown.
+//
+// Once the view is gone, a failed reply's text goes to its thread's draft too. While a thread is
+// being created, a reply typed in another thread goes to that other one.
 
 const state = vi.hoisted(() => ({
   threads: {} as Record<string, any>,
   send: null as null | Promise<unknown>,
   create: null as null | Promise<string>,
   cached: [] as Array<{ threadId: string; id: string }>,
+  sent: [] as Array<[string, string]>,
 }))
 vi.mock('vue-i18n', async original => ({ ...await original<typeof import('vue-i18n')>(), useI18n: () => ({ t: (key: string) => key, locale: { value: 'en' } }) }))
 vi.mock('vue-router', async original => ({ ...await original<typeof import('vue-router')>(), useRouter: () => ({ push: vi.fn(), back: vi.fn() }), useRoute: () => ({ query: {}, params: {}, path: '/channels/server/channel' }) }))
@@ -46,7 +50,7 @@ vi.mock('@/services/ThreadService', async original => ({
     getCachedMessages: () => null,
     getThread: async (id: string) => state.threads[id] ?? null,
     getThreadMessages: async () => ({ messages: [], has_more: false }),
-    sendThreadMessage: () => state.send,
+    sendThreadMessage: (threadId: string, parts: any[]) => { state.sent.push([threadId, parts[0]?.text ?? parts[0]?.url]); return state.send },
     createThread: () => state.create,
     addMessageToCache: (threadId: string, message: { id: string }) => { state.cached.push({ threadId, id: message.id }) },
     primeThread: vi.fn(),
@@ -77,6 +81,7 @@ beforeEach(() => {
   state.send = null
   state.create = null
   state.cached.length = 0
+  state.sent.length = 0
   shown.messages = []
 })
 afterEach(() => { wrapper?.unmount() })
@@ -173,5 +178,103 @@ describe('ThreadView: a failed reply', () => {
     await flushPromises()
 
     expect(composer().props('modelValue')).toBe('first')
+  })
+})
+
+const pendingSend = () => {
+  let answer!: (row: unknown) => void
+  let fail!: (error: Error) => void
+  state.send = new Promise((resolve, reject) => { answer = resolve; fail = reject })
+  return { answer, fail }
+}
+const draftOf = (key: string) => useDraftsStore().getDraft(key)
+
+describe('a reply answered after its view is gone', () => {
+  for (const view of ['panel', 'full'] as const) {
+    for (const outcome of ['refused', 'thrown'] as const) {
+      it(`${view}: ${outcome}, its text is the thread's draft and the composer's at the next open`, async () => {
+        mount(props(view, 'A'), view)
+        await flushPromises()
+        const { answer, fail } = pendingSend()
+        composer().vm.$emit('send-message', 'answer', [])
+        await flushPromises()
+        wrapper.unmount()
+        if (outcome === 'refused') answer(null)
+        else fail(new Error('offline'))
+        await flushPromises()
+        expect(draftOf('thread:A')).toBe('answer')
+
+        mount(props(view, 'A'), view)
+        await flushPromises()
+        expect(composer().props('modelValue')).toBe('answer')
+      })
+    }
+
+    it(`${view}: stored, no draft is left`, async () => {
+      mount(props(view, 'A'), view)
+      await flushPromises()
+      const { answer } = pendingSend()
+      composer().vm.$emit('send-message', 'answer', [])
+      await flushPromises()
+      wrapper.unmount()
+      answer({ id: 'r1', thread_id: 'A', channel_id: 'channel', user_id: 'viewer', content: [], created_at: new Date() })
+      await flushPromises()
+      expect(useDraftsStore().drafts).toEqual({})
+    })
+  }
+
+  it('a thread with no starter message: the text is back when the closed panel opens again', async () => {
+    Object.assign(state.threads.A, { parent_message_id: null, parent_message: null })
+    mount({ isVisible: true, threadId: 'A', channelId: 'channel' })
+    await flushPromises()
+    const { fail } = pendingSend()
+    composer().vm.$emit('send-message', 'answer', [])
+    await flushPromises()
+    await wrapper.setProps({ isVisible: false, threadId: undefined })
+    await flushPromises()
+    fail(new Error('offline'))
+    await flushPromises()
+    await wrapper.setProps({ isVisible: true, threadId: 'A' })
+    await flushPromises()
+    expect(composer().props('modelValue')).toBe('answer')
+  })
+})
+
+describe('while a thread is being created', () => {
+  const startThread = async (starter: string) => {
+    let created!: (id: string) => void
+    state.create = new Promise((resolve) => { created = resolve })
+    state.threads.NEW = thread('NEW')
+    state.send = Promise.resolve(null)
+    mount({ isVisible: true, draftParentMessage: parent(starter), channelId: 'channel' })
+    await flushPromises()
+    composer().vm.$emit('send-message', 'first', [])
+    await flushPromises()
+    return created
+  }
+
+  it('a reply and a GIF sent in another thread go to that thread', async () => {
+    const created = await startThread('starter-1')
+    await wrapper.setProps({ threadId: 'B', initialThread: state.threads.B, draftParentMessage: null })
+    await flushPromises()
+    composer().vm.$emit('send-message', 'for B', [])
+    composer().vm.$emit('send-gif', { media_formats: { gif: { url: 'https://media.example/cat.gif' } } })
+    await flushPromises()
+    expect(state.sent).toEqual([['B', 'for B'], ['B', 'https://media.example/cat.gif']])
+    created('NEW')
+    await flushPromises()
+    await flushPromises()
+    expect(state.sent.slice(2)).toEqual([['NEW', 'first']])
+  })
+
+  it('a second reply in it follows it to its id', async () => {
+    const created = await startThread('starter-2')
+    composer().vm.$emit('send-message', 'second', [])
+    await flushPromises()
+    expect(state.sent).toEqual([])
+    created('NEW')
+    await flushPromises()
+    await flushPromises()
+    expect(state.sent).toEqual([['NEW', 'first'], ['NEW', 'second']])
   })
 })

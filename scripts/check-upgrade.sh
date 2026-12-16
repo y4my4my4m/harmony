@@ -5,9 +5,10 @@
 #   1. Builds the release with its own self-host/bootstrap.sh; this tree is built once from empty,
 #      side by side.
 #   2. With a directory scripts/test-db/upgrade-<tag>/, loads its seed.sql: rows the release
-#      accepts that later migrations read or rewrite. Each at-<version>.sql there runs once the
-#      update has applied the files up to and including that version, and fails on an error or a
-#      WARNING.
+#      accepts that later migrations read or rewrite. Each stopped-<version>.sql there runs after
+#      that file's first transaction alone, as an update stopped before its second leaves the
+#      database. Each at-<version>.sql runs once the update has applied the files up to and
+#      including that version. Both fail on an error or a WARNING.
 #   3. Runs this tree's self-host/bootstrap.sh --migrations-only: every pending migration applies
 #      and is recorded. The rows read as the directory's assert.sql states (phase 'update'), and
 #      the catalog (scripts/test-db/catalog.sql) equals the fresh install's.
@@ -162,6 +163,19 @@ run_pass() {
     if ! out="$(q "$c" -f /upgrade-rows/seed.sql 2>&1)"; then
       err "$tag: seed.sql:"; printf '%s\n' "$out" | tail -5 >&2; return 1
     fi
+    for at in "$rows"/stopped-*.sql; do
+      [ -f "$at" ] || continue
+      v="${at##*/stopped-}"; v="${v%.sql}"
+      log "$tag: stopping within $v"
+      if ! out="$(awk '{ print } /^COMMIT;/ { exit }' "$ROOT/db_schema/migrations/$v"_*.sql |
+                  docker exec -i -e PGOPTIONS='-c client_min_messages=warning' "$c" \
+                    psql -U postgres -d postgres -v ON_ERROR_STOP=1 -q 2>&1)"; then
+        err "$tag: the first transaction of $v failed"; tail -5 <<<"$out" >&2; return 1
+      fi
+      if ! out="$(q "$c" -f "/upgrade-rows/stopped-$v.sql" 2>&1)" || grep -q 'WARNING' <<<"$out"; then
+        err "$tag: stopped within $v:"; grep -v '^CONTEXT:' <<<"$out" | sed 's/^psql:[^ ]* //' >&2; fail=1
+      fi
+    done
     for at in "$rows"/at-*.sql; do
       [ -f "$at" ] || continue
       v="${at##*/at-}"; v="${v%.sql}"

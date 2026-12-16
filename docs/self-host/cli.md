@@ -276,10 +276,23 @@ only; one behind a proxy or tunnel (a public address that is not the server's)
 is requested publicly first. A public request whose certificate the system's
 roots refuse but Caddy's own root accepts reached the server's own Caddy. At a
 loopback or private address (the domain resolves to the server here, through
-`/etc/hosts` or the LAN) the check passes, noting `answered by this server's
-own Caddy`. At a public address it FAILs: everyone who connects there gets the
+`/etc/hosts` or the LAN), or at one the domain's public records do not hold,
+the check passes, noting `answered by this server's own Caddy`. At an address
+of the public records it FAILs: everyone who connects there gets the
 certificate of Caddy's own CA, which browsers and other servers refuse; the fix
-is a proxy or tunnel in front of that address, or Let's Encrypt.
+is a proxy or tunnel in front of that address, or Let's Encrypt. When the
+public records hold the server's own public address, that address is requested
+too; no answer there (a router without hairpin NAT) or another server's
+certificate (a proxy of your own) leaves the result to the server's own port.
+The public records are read over DNS-over-HTTPS; without an answer nothing
+FAILs on them. `SETUP=lan` passes at any address, and `SETUP=tunnel` skips the
+request to the server's own address.
+
+With a certificate and key of your own, requests through the server's own port,
+and public ones that reach a loopback or private address, pass whoever issued
+it: the server need not trust a Cloudflare Origin CA or a company CA. The TLS
+lines check that certificate. At a public address a certificate the system's
+roots refuse FAILs with the reason, except with `SETUP=lan`.
 
 | Check | Requests | Expects | Fix on failure |
 |---|---|---|---|
@@ -298,7 +311,7 @@ is a proxy or tunnel in front of that address, or Let's Encrypt.
 | `signup limits` | always | The auth service runs the sign-up hook with `Sb-Forwarded-For` on, and `public.before_user_created_hook` exists | WARN when the service lacks them: `docker compose up -d auth`. FAIL without the function, as every sign-up then fails, and WARN while the migration has not run and sign-ups work without limits: `bash bootstrap.sh --migrations-only`. OK says whether the network and domain caps observe or refuse, or that an admin turned the limits off |
 | `signup check` | always | With a captcha provider set: both keys, the `http` extension, and a dummy token sent to the provider from the database | OK when off, or when the provider accepts the secret key. WARN for a provider without both keys, a test key that passes any token, or sign-ups allowed unverified in the last 7 days. FAIL without the `http` extension, when the database cannot reach the provider on port 443, or when the provider refuses the secret key: asked sign-ups are then allowed unverified |
 | `storage-backend` | always | What the storage container runs with: with `STORAGE_BACKEND=s3`, a bucket other than `stub`, the stack's own value, and both AWS keys | WARN when one is missing: set the [`STORAGE_S3_*` keys](/self-host/configuration#supabase-env) in `supabase/.env`, then `docker compose up -d storage`. Credentials of the host (an instance role) need no keys |
-| `realtime` | always | A WebSocket upgrade at `wss://db.DOMAIN/realtime/v1/websocket` answers 101, on the server and through the public name (with internal TLS, only behind a proxy or tunnel) | FAIL with the status on the server: 503, Realtime is down (`harmony logs realtime`); 401, `SUPABASE_ANON_KEY` differs from Kong's. FAIL through the public name only: with a cause the answer names, as for the federation checks; with no answer, DNS, the firewall (80/443) or NAT, as for the federation checks; with another status, that status, and a proxy in front must pass WebSocket upgrades |
+| `realtime` | always | A WebSocket upgrade at `wss://db.DOMAIN/realtime/v1/websocket` answers 101, on the server and through the public name (with internal TLS, as for the federation checks) | FAIL with the status on the server: 503, Realtime is down (`harmony logs realtime`); 401, `SUPABASE_ANON_KEY` differs from Kong's. FAIL through the public name only: with a cause the answer names, as for the federation checks; with no answer, DNS, the firewall (80/443) or NAT, as for the federation checks; with another status, that status, and a proxy in front must pass WebSocket upgrades |
 | `bot-gateway` | bots on | `/bot-gateway/health` reports `"status": "ok"` through the public URL | FAIL: `harmony logs bot-gateway` |
 | `discord` | Discord bridge hosting on | `BRIDGE_HOST_SECRET` is at least 32 characters and equal in `bot-gateway.env` and `discord-bridge.env`; `discord-bridge-host` runs | FAIL: `bash configure.sh --non-interactive`, then `docker compose up -d`; `harmony logs discord-bridge-host` |
 | `matrix` | Matrix bridge hosting on | `MATRIX_BRIDGE_HOST_SECRET` in `bot-gateway.env` is at least 32 characters and equal to `BRIDGE_HOST_SECRET` in `matrix-bridge.env`; `matrix-bridge-host` runs | FAIL: `bash configure.sh --non-interactive`, then `docker compose up -d`; `harmony logs matrix-bridge-host` |
@@ -875,7 +888,8 @@ instance, runs again from its start, five times in all, after 2, 4, 8 and
 16 seconds, each with a line such as `20261203100001_forum_channels.sql:
 deadlock (40P01); try 2 of 5 in 2 s`. Any other error, or the fifth such
 failure, leaves the file unrecorded and stops the run, leaving the database
-at the last file that succeeded. It then removes the
+at the last file that succeeded; the failed one may be partly applied, and
+running it again completes it. It then removes the
 JWT secret from the database settings (`app.settings.jwt_secret`) unless a
 function reads it, and reloads PostgREST's schema cache.
 

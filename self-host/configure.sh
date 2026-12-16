@@ -349,13 +349,16 @@ elif [[ "$TLS_DEFAULT" == y && "$OLD_TLS_KIND" == acme && ( "$SETUP_DEFAULT" == 
 	SETUP_DEFAULT=public
 fi
 # Unanswered (non-interactive, no HARMONY_SETUP or HARMONY_TLS), CADDY_TLS stays as written and an
-# absent one stays absent; a blank one read as acme takes ADMIN_EMAIL. A certificate and key pair
-# stays under every setup answer: HARMONY_TLS without HARMONY_SETUP replaces it.
+# absent one stays absent; a blank one read as acme takes ADMIN_EMAIL, and one that holds the
+# previous ADMIN_EMAIL follows a new one. VAPID_SUBJECT holds the previous one after an edit of
+# .env. A certificate and key pair stays under every setup answer: HARMONY_TLS without
+# HARMONY_SETUP replaces it.
 TLS_KEPT=false
 if [[ "$OLD_TLS_KIND" == own ]]; then
 	[[ -n "${HARMONY_TLS:-}" && -z "${HARMONY_SETUP:-}" ]] || TLS_KEPT=true
 elif [[ -n "$OLD_DOMAIN" && -z "${HARMONY_SETUP:-}${HARMONY_TLS:-}" ]] && ! $INTERACTIVE; then
-	[[ -z "$OLD_TLS" && "$OLD_TLS_KIND" == acme ]] || TLS_KEPT=true
+	OLD_VAPID_SUBJECT="$(env_get "$FED_ENV" VAPID_SUBJECT)"
+	[[ "$OLD_TLS_KIND" == acme && ( -z "$OLD_TLS" || "$OLD_TLS" == "$ADMIN_EMAIL_DEFAULT" || "$OLD_TLS" == "${OLD_VAPID_SUBJECT#mailto:}" ) ]] || TLS_KEPT=true
 fi
 
 if $REFRESH; then

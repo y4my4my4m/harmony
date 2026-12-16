@@ -283,7 +283,7 @@ docker compose up -d
 | `HARMONY_DOMAIN` | Public domain |
 | `HARMONY_INSTANCE_NAME` | Name the app and other servers show; default the domain |
 | `HARMONY_ADMIN_EMAIL` | Let's Encrypt contact and Web Push (VAPID) contact |
-| `HARMONY_SETUP` | `public` (its own public IP, Let's Encrypt), `tunnel` (a Cloudflare Tunnel) or `lan` (this network only); sets `CADDY_TLS`, except a certificate and key pair there. Unanswered, `CADDY_TLS` stays as written, and on an install with Caddy's local CA `SETUP` stays unwritten: the installer and `harmony doctor` read the kind from DNS |
+| `HARMONY_SETUP` | `public` (its own public IP, Let's Encrypt), `tunnel` (a Cloudflare Tunnel) or `lan` (this network only); sets `CADDY_TLS`, except a certificate and key pair there. Unanswered, `CADDY_TLS` stays as written, except the previous `ADMIN_EMAIL`, which follows a new one, and on an install with Caddy's local CA `SETUP` stays unwritten: the installer and `harmony doctor` read the kind from DNS |
 | `HARMONY_TLS` | `acme` (Let's Encrypt) or `internal` (Caddy's local CA); `acme` answers `public`, `internal` keeps a configured `tunnel` or `lan`. Given without `HARMONY_SETUP`, it also replaces a certificate and key pair |
 | `HARMONY_DB_DOMAIN` | API name; default the configured one, else `db.DOMAIN` |
 | `HARMONY_LIVEKIT_DOMAIN` | LiveKit name; default the configured one, else `live.DOMAIN` |
@@ -328,7 +328,8 @@ so a hand edit of them stays and takes effect on the next run. `CADDY_TLS`
 follows the setup answer of `harmony config` and the installer: `ADMIN_EMAIL`
 with `SETUP=public`, else `internal`, a certificate and key pair excepted. A
 run without that answer, such as `harmony update`, keeps it as written and
-absent when absent. The keys below are recomputed on every run, and a hand
+absent when absent; only the previous `ADMIN_EMAIL` in it follows a new one.
+The keys below are recomputed on every run, and a hand
 edit of them is lost:
 
 | File | Key | Recomputed from |
@@ -434,7 +435,7 @@ by hand; see [OAuth sign-in](/self-host/oauth).
 | `LIVEKIT_DOMAIN` | `live.DOMAIN` | Host of LiveKit signalling; Caddy defines it only with `ENABLE_VOICE=true` |
 | `INSTANCE_NAME` | `DOMAIN` | Name passed to the web container. `configure.sh` copies it to `federation.env` and uses it as the email sender name |
 | `INSTANCE_NAME_CHOSEN` | unset | `true` when `INSTANCE_NAME` is Harmony by choice; `configure.sh` writes it with that answer and removes it otherwise. Without it, `harmony update` and `harmony config` replace Harmony with the domain |
-| `ADMIN_EMAIL` | none | `configure.sh` writes it to `VAPID_SUBJECT`, and to `CADDY_TLS` with public TLS. The `harmony admin` commands offer it as the default address |
+| `ADMIN_EMAIL` | none | `configure.sh` writes it to `VAPID_SUBJECT`, and to `CADDY_TLS` with public TLS; `harmony update` leaves another address there, and a certificate and key pair. The `harmony admin` commands offer it as the default address |
 | `SETUP` | none | How people reach the server: `public`, `tunnel` or `lan`, the answer to [How will people reach this server?](/self-host/install#the-questions). `configure.sh` sets `CADDY_TLS` from it. On an install that predates it, `configure.sh` writes `public` with Let's Encrypt and leaves it out with Caddy's local CA, which the installer, `harmony config` and `harmony doctor` read as `tunnel` when a Cloudflare Tunnel connector (`cloudflared` run with its `tunnel` command) runs on the server or the domain is a tunnel record set to DNS only, else `lan`. A `CADDY_TLS` edited by hand that contradicts it stays: `public` beside `internal` keeps the local CA and `configure.sh` removes `SETUP`; `tunnel` or `lan` beside an email keeps Let's Encrypt and `configure.sh` writes `public` |
 | `CADDY_TLS` | `internal` | An email address: Let's Encrypt certificates with that contact. `internal`: Caddy's local CA, behind a Cloudflare Tunnel or on a LAN. A certificate and key file pair, as Caddy's `tls` directive takes them: that certificate, which `configure.sh` keeps. Read as Docker Compose reads `.env`: the last `CADDY_TLS=` line counts, and an unquoted ` #` comment, trailing blanks and a CR end the value. `harmony doctor` checks a pair as your own certificate, which Caddy does not renew |
 | `CADDY_TRUSTED_PROXIES` | empty | A proxy with a public address in front of Caddy, space-separated CIDRs. Proxies on private addresses and Cloudflare's edges are built in. See [the client address](/self-host/signup-limits#client-address) |

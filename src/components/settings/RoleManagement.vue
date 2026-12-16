@@ -722,13 +722,16 @@ const formOf = (role: ServerRole): RoleForm => ({
   selfAssignNote: role.self_assign_note ?? '',
 })
 
+// The picker's colours are lower case; a stored one keeps its case.
+const sameColor = (a: string, b: string) => a.toLowerCase() === b.toLowerCase()
+
 const copyForm = (form: RoleForm): RoleForm => ({ ...form, permissions: [...form.permissions] })
 
 function formDiffers(form: RoleForm, role: ServerRole): boolean {
   const currentPerms = ensurePermissionsArray(role.permissions)
   return (
     form.name !== role.name ||
-    form.color !== (roleColor(role.color) ?? '#99AAB5') ||
+    !sameColor(form.color, roleColor(role.color) ?? '#99AAB5') ||
     form.hoist !== role.hoist ||
     form.mentionable !== role.mentionable ||
     form.selfAssignable !== (role.self_assignable === true) ||
@@ -782,7 +785,7 @@ function rebaseForm(form: RoleForm, before: ServerRole, after: ServerRole): Role
     JSON.stringify([...form.permissions].sort()) !== JSON.stringify([...was.permissions].sort())
   return {
     name: form.name === was.name ? now.name : form.name,
-    color: form.color === was.color ? now.color : form.color,
+    color: sameColor(form.color, was.color) ? now.color : form.color,
     hoist: form.hoist === was.hoist ? now.hoist : form.hoist,
     mentionable: form.mentionable === was.mentionable ? now.mentionable : form.mentionable,
     permissions: permissionsEdited ? [...form.permissions] : now.permissions,
@@ -990,7 +993,7 @@ const saveRole = async () => {
   try {
     // The colour is sent only when picked: a stored colour roleColor refuses draws as the
     // default here and stays stored.
-    const picked = editForm.value.color !== formOf(role).color
+    const picked = !sameColor(editForm.value.color, formOf(role).color)
     const updated = await roleService.updateRole(role.id, {
       name: editForm.value.name,
       ...(picked ? { color: editForm.value.color } : {}),

@@ -41,7 +41,7 @@ An error response is a JSON object with an `error` message. Some errors add fiel
 | `401` | `Invalid Authorization header format. Expected: Bot TOKEN` | The header is not `Bot <token>`. |
 | `401` | `Invalid or expired token` | The token is unknown, revoked or expired, or the bot is inactive. |
 | `403` | `Missing permission: <permission>` | The installation lacks the permission, the bot is not installed in the server, or the channel does not exist. |
-| `403` | `Channel not visible to this bot` | The bot holds the permission but cannot see the channel. Also sent when the visibility lookup fails. |
+| `403` | `Channel not visible to this bot` | The bot holds the permission but cannot see the channel. A read also answers it when the visibility lookup fails. |
 | `403` | `Missing permission in this channel: <permission>` | The bot sees the channel, and @everyone's override there denies the permission's bit. |
 | `403` | `Bot not in server`, `Bot not in guild`, `Bot is not in this server` | No active installation in the server (server read routes). |
 | `403` | `Blocked by the server's AutoMod` | The server's AutoMod dropped the message. `code` is `AUTOMOD_BLOCKED`. Sending the same message again meets the same rule. |
@@ -54,6 +54,7 @@ An error response is a JSON object with an `error` message. Some errors add fiel
 | `500` | varies | A database error, including constraint violations. A body that is not valid JSON, or is over 10 MB, answers `Internal server error`. |
 | `502` | varies | A Discord emoji, sound or sticker file could not be downloaded or stored. |
 | `503` | `Token verification unavailable` | The token lookup failed on the server. Retry. |
+| `503` | `Channel access unavailable` | A write whose channel, installation or permissions could not be read. Nothing is changed; send again. An interaction callback cannot be sent again: see [Respond](/build/commands#respond). |
 
 Where [Permissions and rate limits](/build/permissions-rate-limits#channel-access) describes a channel check, the `403` messages above are the ones it produces.
 
@@ -295,8 +296,8 @@ Returns `201` with the [message object](#message-object). The instance then fetc
 | `400` | `A forum takes messages in its posts: send with thread_id` | `code` is `FORUM_POST_REQUIRED`. A message to a forum without `thread_id`. |
 | `400` | `reply_to names a message in another channel` | `code` is `REPLY_OUT_OF_SCOPE`. |
 | `409` | `That Discord message id is taken in this channel` | `code` is `DISCORD_MESSAGE_ID_TAKEN`: another bot's message holds `metadata.discord_message_id`. Final; do not retry. |
-| `403` | `Missing permission in this channel: send_messages_in_threads` | A reply in a thread where @everyone's override on the channel denies Send Messages in Threads. Send Messages takes its place for a bridge bot's message, whose author was allowed on their platform, for a reply to an [interaction](/build/commands), whose member was allowed to run it there, and for a bot's first message in a forum post it opened, as a member's in their own post. |
-| `503` | `Bridge registration unavailable` | A reply in a thread that lacks Send Messages in Threads, from a bot whose kind could not be read. Nothing is stored; send again. |
+| `403` | `Missing permission in this channel: send_messages_in_threads` | A reply in a thread where @everyone's override on the channel denies Send Messages in Threads. Send Messages takes its place for a message of a bot whose bridge relays the channel, whose author was allowed on their platform, for a reply to an [interaction](/build/commands), whose member was allowed to run it there, and for a bot's first message in a forum post it opened, as a member's in their own post. |
+| `503` | `Bridge registration unavailable` | A reply in a thread that lacks Send Messages in Threads, from a bot whose bridge could not be read. Nothing is stored; send again. |
 | `403` | `Thread is locked` | The bot does not hold Manage Threads in the channel, or the message is relayed: sent by a bridge bot, or naming a relayed author (`discord_user`, `bridge_source`, `bridge_author`). An installation with `manage_channels` holds Manage Threads, unless @everyone's override on the channel denies it. A refused message leaves a forum post the bot opened in place. |
 | `403` | `Blocked by the server's AutoMod` | `code` is `AUTOMOD_BLOCKED`. |
 | `400` | `Message text exceeds the instance limit of …` | Text over the length limit. |
@@ -461,7 +462,7 @@ Removes the bot's reactions with that emoji from the message. An optional body `
 
 ## Threads
 
-A thread's messages carry the parent channel's `channel_id` and the thread's `thread_id`. Writing in a thread takes the installation's `send_messages` and, in the channel, Send Messages in Threads, which `send_messages` carries unless @everyone's override denies it, or Send Messages for a bridge bot and a reply to an interaction; see [Create message](#create-message).
+A thread's messages carry the parent channel's `channel_id` and the thread's `thread_id`. Writing in a thread takes the installation's `send_messages` and, in the channel, Send Messages in Threads, which `send_messages` carries unless @everyone's override denies it, or Send Messages for a bot whose bridge relays the channel and a reply to an interaction; see [Create message](#create-message). Changing the bot's own message there takes either.
 
 ### Thread object
 
@@ -496,7 +497,7 @@ A thread's messages carry the parent channel's `channel_id` and the thread's `th
 | `auto_archive_duration` | integer | `60`, `1440`, `4320` or `10080` minutes; `1440` by default. A bridge sends its thread's, so the thread idles out on both platforms together. Outside a forum another value is ignored. |
 | `message` | object | In a forum: the post's first message, `{ "content", "embeds", "metadata" }` as in [Create message](#create-message). Ignored outside a forum. |
 
-Outside a forum a thread needs Create Public Threads in the channel, as a member's; the installation's `send_messages` carries it unless @everyone's override denies it. A bridge bot's thread takes Send Messages in its place: the member who started it was allowed to on their platform.
+Outside a forum a thread needs Create Public Threads in the channel, as a member's; the installation's `send_messages` carries it unless @everyone's override denies it. The thread of a bot whose bridge relays the channel takes Send Messages in its place: the member who started it was allowed to on their platform.
 
 In a [forum](/use/forums) the thread is a post, which needs Send Messages in the forum. It takes no `message_id`. `applied_tags` may not name a moderated tag, and a forum that requires a tag requires one; a bridge's thread (`discord_thread_id`) takes the forum's tags it names, as its platform applied them, moderated ones only when the bot holds Manage Threads in the forum (others are dropped).
 
@@ -517,9 +518,9 @@ Returns `201` with the [thread object](#thread-object), also when an existing th
 | `400` | `name is required`, `message_id must be a message id`, `discord_thread_id must be a Discord snowflake`, `applied_tags must be at most 5 forum tag ids`, `auto_archive_duration must be 60, 1440, 4320 or 10080`, `A forum post opens without a parent message` | |
 | `400` | `message must be an object` | |
 | varies | the errors of [Create message](#create-message) | `message` was refused. |
-| `403` | `Missing permission in this channel: create_public_threads` | A thread outside a forum where @everyone's override on the channel denies Create Public Threads, and for a bridge bot's thread Send Messages too. |
+| `403` | `Missing permission in this channel: create_public_threads` | A thread outside a forum where @everyone's override on the channel denies Create Public Threads, and for a bot whose bridge relays the channel Send Messages too. |
 | `503` | `Channel unavailable` | The channel could not be read. Nothing is opened; send again. |
-| `503` | `Bridge registration unavailable` | A thread outside a forum that lacks Create Public Threads, from a bot whose kind could not be read. Nothing is opened; send again. |
+| `503` | `Bridge registration unavailable` | A thread outside a forum that lacks Create Public Threads, from a bot whose bridge could not be read. Nothing is opened; send again. |
 | `400` | a sentence; `code` `FORUM_TAG_UNKNOWN`, `FORUM_TAG_LIMIT` or `FORUM_TAG_REQUIRED` | A tag is not the forum's, more than five, or none where the forum requires one. |
 | `403` | a sentence; `code` `FORUM_TAG_MODERATED` | A moderated tag. |
 | `403` | `Blocked by the server's AutoMod` | `code` is `AUTOMOD_BLOCKED`. The server's AutoMod blocked a post's title. |

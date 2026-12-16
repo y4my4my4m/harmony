@@ -42,16 +42,17 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   templates carry no emoji. A template exported here opens on Harmony 1.9.9 too, and the app refuses
   a template with forums on an instance without them.
 - **Discord forums cross the bridge.** With bridge 2.9.0, the Discord bridge page pairs a Discord
-  forum with a Harmony forum: posts, replies, edits and reactions cross both ways, tags pair by name,
-  and locking, closing and pinning a post cross too. A Discord forum paired with a text channel
-  carries its posts as threads. `/bridge clone-server` creates a Harmony forum for each Discord forum
-  with its tags, guidelines and settings, and `/bridge sync-order` orders it. The bot's invite asks
-  for **Manage Threads**; a bot invited earlier still carries posts, and their lock, close, pin and
-  tags made on Harmony wait for a new invite. A Discord thread whose title the server's AutoMod
-  blocks opens as *Thread* and keeps its replies, and its Discord title stays as written. In a Discord
-  forum that requires a tag, a Harmony post with no matching tag opens with the forum's first open
-  tag, which stays on Discord. A post reopened, locked, renamed or retagged on Discord long after it
-  closed follows on Harmony. See [Forums](https://docs.mony.lol/run/discord-bridge#forums).
+  forum with a Harmony forum: posts, replies, edits and reactions cross both ways, tags pair by
+  name, and locking, closing and pinning a post cross too. A Discord forum paired with a text
+  channel carries its posts as threads. `/bridge clone-server` creates a Harmony forum for each
+  Discord forum with its tags, guidelines and settings, and `/bridge sync-order` orders it. The
+  bot's invite asks for **Manage Threads**; a bot invited earlier still carries posts, and their
+  lock, close, pin and tags made on Harmony wait for a new invite. A Discord thread whose title the
+  server's AutoMod blocks opens as *Thread* and keeps its replies, and its Discord title stays as
+  written. In a Discord forum that requires a tag, a Harmony post with no matching tag opens with
+  the forum's first open tag, which stays on Discord. A post reopened on Discord long after it
+  closed reopens on Harmony, and keeps a lock, pin, title or tags set on Harmony alone. See
+  [Forums](https://docs.mony.lol/run/discord-bridge#forums).
 - **Forum history import.** **Import history** brings in a paired Discord forum's posts, open and
   closed, with their titles, first messages, replies, tags, lock and pin, under the same instance
   setting, modes and second consent for a private forum as a channel. A forum paired with a text
@@ -60,13 +61,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - **Bridges keep forums in step.** `GET` and `PATCH /channels/{id}/forum`, the forum tag routes and
   `PATCH /threads/{id}` change a forum and the threads a bridge paired, and `THREAD_UPDATE` and
   `FORUM_UPDATE` report Harmony's changes (capability `bridge_forums`), including those made while
-  the bot gateway restarted (`BOT_GATEWAY_ID` names a gateway when several share a database): changes
-  made after a restart arrive at once, those made while it was down 75 seconds later. A
-  thread carries `auto_archive_duration`, and `auto_archived` when Harmony closed it for inactivity.
-  As for members, a bridge locks, closes, pins and retags threads with **Manage Threads** and edits a
-  forum's tags and settings with **Manage Channels**; it relays nothing into a thread locked on
-  Harmony. Relaying a Discord thread and its replies needs **Send Messages** only. See
-  [Bridges](https://docs.mony.lol/build/bridges#forums).
+  the bot gateway restarted (`BOT_GATEWAY_ID` names a gateway when several share a database):
+  changes made after a restart arrive at once, those made while it was down, or before a bot had
+  reconnected, 75 seconds later. A thread carries `auto_archive_duration`, and `auto_archived` when
+  Harmony closed it for inactivity. As for members, a bridge locks, closes, pins and retags threads
+  with **Manage Threads** and edits a forum's tags and settings with **Manage Channels**; it relays
+  nothing into a thread locked on Harmony. Relaying a Discord thread and its replies needs **Send
+  Messages** only. See [Bridges](https://docs.mony.lol/build/bridges#forums).
 - **Bots read attachments from message history.** `GET /channels/{id}/messages`, `GET /messages/{id}`
   and the Discord ID lookup return `content_raw`, the message's parts with its attachments signed as
   on `MESSAGE_CREATE`, and `GET /channels/{id}/messages` takes `thread_id` to read one thread
@@ -121,14 +122,14 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - **Away follows every device, and idle never means offline.** Each device goes idle after five
   minutes without input, and a phone two minutes after the app goes to the background; you show as
   away once all of them are idle. Before, one idle tab showed you away while you were using your
-  phone, and fifteen idle minutes took you offline with the tab still open. An app left without input
-  for fifteen minutes checks in every five minutes instead of every minute. A status you choose (away,
-  do not disturb, invisible) applies everywhere, and your panel shows one picked on another device.
-  Away chosen before the update reads online once: choose it again. An app from before the update
-  sets the status it shows when it opens or that you change there. On an instance not yet updated,
-  the app keeps the old rule: it goes offline after fifteen minutes without input. A phone or
-  computer opened after the system paused the app shows you online at once, and a failed check-in
-  is retried a minute later.
+  phone, and fifteen idle minutes took you offline with the tab still open. An app left without
+  input for fifteen minutes checks in every five minutes instead of every minute. A status you
+  choose (away, do not disturb, invisible) applies everywhere, and your panel shows one picked on
+  another device. Away chosen before the update reads online once: choose it again. An app from
+  before the update sets the status it shows when it opens or that you change there. On an instance
+  not yet updated, the app keeps the old rule: away after five minutes without input, offline after
+  fifteen. A phone or computer opened after the system paused the app shows you online at once, and
+  a failed check-in is retried a minute later.
 - **Signup retention leaves suspended accounts out of its rates.** Admin → **Retention** shows a
   **Suspended** column beside **Signups**, and every rate counts only the accounts not suspended,
   so a wave of spam signups shows as signups without dragging down its month's rates. Admin apps
@@ -146,8 +147,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - **Bots follow thread permissions.** A bot replies in a thread with **Send Messages in Threads**
   and starts one with **Create Public Threads**, as members do; a bot installed with **Send
   Messages** holds both unless a role or channel override denies them. Starting a thread with a
-  Discord thread already paired in another channel answers 409. A bridge relaying a Discord thread,
-  and a bot answering a slash command in a thread, need **Send Messages** only.
+  Discord thread already paired in another channel answers 409. A bridge relaying a Discord thread
+  into a channel it bridges, and a bot answering a slash command in a thread, need **Send Messages**
+  only. A bot that may reply in a thread may edit its reply.
 - **Forums need the 1.9.10 app.** The 1.9.9 desktop and mobile apps show a forum as a text channel
   where messages and new threads fail, and offer **Delete thread** to members with **Manage
   Channels**. On an updated server deleting a thread needs **Manage Threads**, and a delete the
@@ -165,15 +167,15 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   other instances. Both offer it to remote accounts now, while the instance federates outbound; an
   account that moved does not get it. The member menu offers **Call** to accounts of this instance
   only, and offers neither to a person relayed by a bridge.
-- **`harmony doctor` behind a Cloudflare Tunnel or proxy.** With Caddy's own certificates the
-  checks went through the server's own port only, so an instance whose tunnel or proxy looped
-  (browsers: too many redirects) reported no failure. A domain behind a proxy or tunnel is now
-  checked through its public URL too, and the failure names its cause: a hostname routed to
-  `http://localhost:80` or SSL/TLS mode Flexible, Cloudflare's 502, 521-526 and 530. A missing API
-  or voice name of a public domain fails instead of warning, and behind Cloudflare names a
-  replacement one level below the zone (`db-chat.example.com`), which the free certificate covers.
-  It fails an instance whose public address serves Caddy's own certificate, checks your own
-  certificate and key as such, and names a cloudflared container's missing `host.docker.internal`
+- **`harmony doctor` behind a Cloudflare Tunnel or proxy.** With Caddy's own certificates the checks
+  went through the server's own port only, so an instance whose tunnel or proxy looped (browsers:
+  too many redirects) reported no failure. A domain behind a proxy or tunnel is now checked through
+  its public URL too, and the failure names its cause: a hostname routed to `http://localhost:80` or
+  SSL/TLS mode Flexible, Cloudflare's 502, 521-526 and 530. A missing API or voice name of a public
+  domain fails instead of warning, and behind Cloudflare names a replacement one level below the
+  zone (`db-chat.example.com`), which the free certificate covers. It fails an instance whose public
+  address serves Caddy's own certificate, checks your own certificate and key as such, also from a
+  CA the server does not trust, and names a cloudflared container's missing `host.docker.internal`
   only when Cloudflare answers 502.
 - **Quote from a post in chat.** A fediverse post shown under a link in a message offered **Quote**
   in its boost menu, and choosing it opened nothing: the composer existed only in the social views.
@@ -259,15 +261,16 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   window kept the first account's drafts, frequently used and server emoji, consent to send
   unencrypted messages, Drive state, notification settings, device approvals and feeds.
 - **Catching up after a dropped connection.** Chats, direct messages, threads and forums show what
-  others sent during the drop even when you sent something meanwhile, show messages edited or
-  deleted during it as they are now, and keep messages sent while they were opening. A direct
+  others sent during the drop even when you sent something meanwhile, show messages edited, deleted
+  or reacted to during it as they are now, and keep messages sent while they were opening. A direct
   message that missed more than 50 messages shows its newest ones. A forum picks up posts opened,
   closed or deleted and settings changed during the drop.
-- **Quick switches show the right thing.** A reply on a thread page goes to the thread it was
-  typed in, and **Load older** stays in its thread. The composer's encryption lock matches the chat
-  open now. A direct message opened while another was loading stays open. Followers and Following,
-  profiles, hashtag pages, profile cards, file details, the member list, admin lists, the Drive share
-  dialog and the voice list show the item open now, not the one before.
+- **Quick switches show the right thing.** A reply goes to the thread it was typed in, also while
+  another is being created, and **Load older** stays in its thread. The composer's encryption lock
+  matches the chat open now. A direct message opened while another was loading stays open, and an
+  older message opened from a link stays on screen while missed ones load. Followers and Following,
+  profiles, hashtag pages, profile cards, file details, the member list, admin lists, the Drive
+  share dialog and the voice list show the item open now, not the one before.
 - **Forum posts from other instances.** A post keeps its author when another member's reply
   arrives before it, and stays hidden until it is complete. Members who may only reply in threads
   can reply to it. Opening one needs **Send Messages**, as here, and a post is credited only to the
@@ -281,12 +284,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - **An app older than 1.9.10 keeps your status.** Coming back from the background, it no longer
   replaces Do Not Disturb or Invisible chosen on another device.
 - **Profile and role colours** are colours only; one can no longer load an outside image. A role
-  colour is hex (`#rgb`, `#rrggbb` or `#rrggbbaa`): a member's other value is refused; a colour name,
-  `rgb()`, `hsl()` or Discord's integer from a bot, an import or another instance is stored as hex,
-  and roles saved that way before the update are converted and keep showing. Saving a role keeps its
-  colour unless you change it, and a name has the same colour in the member list and in chat: its
-  highest coloured role. Role mentions and badges in `#rgb` or with transparency get their tint and
-  border, also on copies of a server on other instances.
+  colour is hex (`#rgb`, `#rrggbb` or `#rrggbbaa`): a member's other value is refused; a colour
+  name, `rgb()`, `hsl()` or Discord's integer from a bot, an import or another instance is stored as
+  hex, and roles saved that way before the update are converted and keep showing. Saving a role, or
+  clicking through its colour field, keeps its colour unless you change it, and a name has the same
+  colour in the member list and in chat: its highest coloured role. Role mentions and badges in
+  `#rgb` or with transparency get their tint and border, also on copies of a server on other
+  instances.
 - **Drive files from other instances** are checked when they fail to load or are opened, not each
   time a message shows.
 - **`harmony update` on a busy instance.** The database update no longer deadlocks with messages
@@ -297,10 +301,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - **Direct messages catch up once.** Going back to a direct message you had just open no longer
   shows the messages it missed twice, and opening one, or a thread, no longer misses a message sent
   while it loads. A channel or conversation reopened within five minutes shows the edits, deletions
-  and reactions made meanwhile.
+  and reactions made meanwhile, also in servers on other instances.
 - **Typing with an input method in Edit thread and Edit channel.** Enter that confirms Japanese,
   Chinese or Korean input no longer saves the name, and a channel name can be typed with an input
-  method again. Escape that cancels a conversion no longer closes New Post or the open dialog.
+  method again. Escape that cancels a conversion no longer closes New Post, settings or the open
+  dialog, cancels a new thread or clears the member search.
 - **Your away state stays put.** Two status updates from the same tab crossing on the network no
   longer flip a device back to active or away.
 - **Threads in private channels cost less.** A change to a thread in a private channel is read at
@@ -318,12 +323,19 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - **Edit channel keeps unsaved changes.** Saving the General tab asks before dropping unsaved Forum
   or Permissions changes. Switching between forums loads the post list once, and resting the pointer
   on a forum loads no messages.
-- **Thread replies after a switch.** A reply that fails after you switch threads waits in its own
-  thread's message box, and a GIF sent just before a switch shows in its own thread.
+- **Thread replies after a switch.** A reply that fails after you switch threads or leave the thread
+  waits in its own thread's message box, and a GIF sent just before a switch shows in its own
+  thread.
+- **A message that could not be sent stays.** It waits with its text until you retry or delete it, also
+  when you come back to the channel or conversation later. After five minutes away it was gone.
 - **A bot's forum post keeps its first message.** When the channel cannot be read, the gateway
-  answers 503 and creates nothing, instead of a post without its message and tags.
+  answers 503 and creates nothing, instead of a post without its message and tags. Any write of a
+  bot whose permissions cannot be read answers 503 too, to be sent again, instead of *Missing
+  permission*.
 - **Forum replies from other instances.** A reply that reaches the post's server before the post
-  itself is kept while the post's instance is briefly unreachable.
+  itself is no longer lost while the post's instance is briefly unreachable.
+- **Remote profiles whose server does not answer.** Scrolling to the end shows the error with Retry
+  after one round of tries instead of two.
 
 ## [1.9.9] - 2026-12-02
 

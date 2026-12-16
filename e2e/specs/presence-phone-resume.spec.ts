@@ -1,9 +1,10 @@
 // Journey: a phone whose app the OS suspended in the background shows online as soon as the
-// person opens it again. On resume the page runs its overdue timers, possibly before
-// visibilitychange: an idle check that runs more than one interval after it was due leaves the
-// device active (ActivityTracker check), and a heartbeat tick that late sends nothing from a device
-// already idle (userDataService startHeartbeat). No idle heartbeat goes ahead of the active one,
-// whose publish presence_publish's 1 s limit would hold.
+// person opens it again, and not before. On resume the page runs its overdue timers, possibly
+// before visibilitychange: the idle check leaves the device active (ActivityTracker check), and the
+// heartbeat tick sends nothing from a hidden page past its idle time (userDataService
+// startHeartbeat). A push that wakes the app in the background publishes nothing, and no idle
+// heartbeat goes ahead of the active one, whose publish presence_publish's 1 s limit would hold.
+// After pushes in a row one can; the active heartbeat goes again past that limit.
 //
 // page.clock.fastForward jumps bob's paused clock ten minutes and runs each overdue timer once,
 // as a resumed WebView does; visibilitychange follows. The database's clock is real: the lapse of
@@ -102,7 +103,7 @@ async function bobRow(page: Page) {
 }
 
 test('a phone opened after ten minutes suspended sends no idle heartbeat and shows online', async ({ browser, page }) => {
-  test.setTimeout(300_000)
+  test.setTimeout(360_000)
   await signIn(page, alice)
   const phone = await phonePage(browser)
   const beats = heartbeats(phone)
@@ -127,6 +128,63 @@ test('a phone opened after ten minutes suspended sends no idle heartbeat and sho
     await phone.waitForTimeout(2_000)
     expect(beats.take()).toEqual([false])
     expect(broadcasts().slice(before)).toEqual(['1'])
+    const row = await bobRow(page)
+    await expect(row.locator('[data-testid="avatar-status-phone"]')).toHaveCount(1)
+    await expect(row.locator('.avatar-status.status-away')).toHaveCount(0)
+  })
+
+  for (const tap of ['01:00', '10:00']) {
+    await test.step(`woken for a push, still offline; opened ${tap} later: one active heartbeat, online`, async () => {
+      await setHidden(phone, true)
+      await phone.clock.runFor(10_000)
+      sql(`UPDATE public.presence_devices SET last_seen_at = now() - interval '200 seconds' WHERE profile_id = '${bob.id}'`)
+      sql(`UPDATE public.user_presence SET published_at = now() - interval '2 seconds' WHERE profile_id = '${bob.id}'`)
+      sql('SELECT public.presence_sweep()')
+      expect(published()).toBe('false:0:false')
+      await phone.waitForTimeout(1_200)
+      beats.take()
+      const before = broadcasts().length
+      await phone.clock.fastForward('10:00')
+      await phone.clock.runFor(12_000)
+      await phone.waitForTimeout(2_000)
+      expect(beats.take()).toEqual([])
+      expect(published()).toBe('false:0:false')
+      await phone.clock.fastForward(tap)
+      await setHidden(phone, false)
+      await expect.poll(published, { timeout: 15_000 }).toBe('true:1:true')
+      await phone.waitForTimeout(2_000)
+      expect(beats.take()).toEqual([false])
+      expect(broadcasts().slice(before)).toEqual(['1'])
+    })
+  }
+
+  await test.step('two pushes a minute apart, opened a minute after the last: online within two seconds', async () => {
+    await setHidden(phone, true)
+    await phone.clock.runFor(10_000)
+    sql(`UPDATE public.presence_devices SET last_seen_at = now() - interval '200 seconds' WHERE profile_id = '${bob.id}'`)
+    sql(`UPDATE public.user_presence SET published_at = now() - interval '2 seconds' WHERE profile_id = '${bob.id}'`)
+    sql('SELECT public.presence_sweep()')
+    expect(published()).toBe('false:0:false')
+    await phone.waitForTimeout(1_200)
+    beats.take()
+    for (const asleep of ['10:00', '00:48']) {
+      await phone.clock.fastForward(asleep)
+      await phone.clock.runFor(12_000)
+      await phone.waitForTimeout(1_000)
+    }
+    expect(beats.take()).toEqual([])
+    expect(published()).toBe('false:0:false')
+    await phone.clock.fastForward('01:00')
+    await setHidden(phone, false)
+    await phone.waitForTimeout(1_500)
+    await phone.clock.runFor(2_000)
+    await expect.poll(published, { timeout: 15_000 }).toBe('true:1:true')
+    await phone.waitForTimeout(1_000)
+    expect(beats.take().at(-1)).toBe(false)
+    expect(published()).toBe('true:1:true')
+  })
+
+  await test.step('alice sees bob online with the phone', async () => {
     const row = await bobRow(page)
     await expect(row.locator('[data-testid="avatar-status-phone"]')).toHaveCount(1)
     await expect(row.locator('.avatar-status.status-away')).toHaveCount(0)

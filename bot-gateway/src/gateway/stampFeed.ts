@@ -70,9 +70,15 @@ export interface StampFeedOptions {
 /** A bot_gateway_feeds row's state: microseconds since the epoch. */
 interface SavedState {
   floor?: number
-  seen?: Array<[string, number]>
+  /** Key and stamp, and for a row of `early` its Date.now(). */
+  seen?: Array<[string, number] | [string, number, number]>
   held?: Array<[string, number, number]>
 }
+
+/** For a row handed over again after the hold, Date.now() of its handover during it; else undefined. */
+export type RepeatedSince<T> = (row: T) => number | undefined
+
+type Handler<T> = (rows: T[], since: RepeatedSince<T>) => Promise<ReadonlyArray<FeedFailure<T>> | void>
 
 /** A row its handler did not deliver, and why. */
 export interface FeedFailure<T> {
@@ -100,7 +106,8 @@ function reason(error: unknown): string {
  * bot_gateway_feeds after a poll that handed rows over, SAVE_IDLE_MS apart otherwise, and on close.
  * A feed resumed from them hands over what changed after them; a crash between a handover and its
  * save hands those rows over again. For RESUME_GRACE_MS a resumed feed reads only the rows stamped
- * at or after its start, from that start on every pass, and leaves the cursor in place.
+ * at or after its start, from that start on every pass, and leaves the cursor in place. The pass
+ * after that hands these rows over once more, for the bots that connected since.
  */
 export class StampFeed<T extends Record<string, unknown>> {
   private readonly page: number
@@ -124,6 +131,8 @@ export class StampFeed<T extends Record<string, unknown>> {
   private holding = false
   /** key -> stamp handed over, for rows at or after the window start. */
   private readonly seen = new Map<string, number>()
+  /** key -> Date.now() of the handover during the hold of the stamp in `seen`, until it is repeated. */
+  private readonly early = new Map<string, number>()
   /** key -> failed handovers of that stamp, for the page the pass is held at. */
   private readonly failures = new Map<string, { micros: number; tries: number }>()
   /** Rows handed over or held since the last save. */
@@ -185,7 +194,9 @@ export class StampFeed<T extends Record<string, unknown>> {
     this.cursorMicros = position
     this.floorMicros = Number.isFinite(state.floor) ? Math.min(state.floor!, position) : position
     for (const entry of Array.isArray(state.seen) ? state.seen : []) {
-      if (typeof entry?.[0] === 'string' && Number.isFinite(entry[1])) this.seen.set(entry[0], entry[1])
+      if (typeof entry?.[0] !== 'string' || !Number.isFinite(entry[1])) continue
+      this.seen.set(entry[0], entry[1])
+      if (Number.isFinite(entry[2])) this.early.set(entry[0], entry[2]!)
     }
     for (const entry of Array.isArray(state.held) ? state.held : []) {
       if (typeof entry?.[0] === 'string' && Number.isFinite(entry[1]) && Number.isFinite(entry[2])) {
@@ -207,7 +218,7 @@ export class StampFeed<T extends Record<string, unknown>> {
    * Reads what moved and hands each page's undelivered rows to `handle`, in stamp order. `handle`
    * answers the rows it did not deliver; a throw fails the page.
    */
-  poll(handle: (rows: T[]) => Promise<ReadonlyArray<FeedFailure<T>> | void>): Promise<void> {
+  poll(handle: Handler<T>): Promise<void> {
     if (this.closed) return Promise.resolve()
     const run = this.pollOnce(handle).finally(() => {
       if (this.running === run) this.running = null
@@ -223,7 +234,7 @@ export class StampFeed<T extends Record<string, unknown>> {
     if (this.cursorMicros !== null && (this.unsaved || this.cursorMicros !== this.savedCursor)) await this.save()
   }
 
-  private async pollOnce(handle: (rows: T[]) => Promise<ReadonlyArray<FeedFailure<T>> | void>): Promise<void> {
+  private async pollOnce(handle: Handler<T>): Promise<void> {
     if (this.cursorMicros === null && (this.firstStart === null || !(await this.restore()))) return
     await this.read(handle, Date.now() < this.holdUntil)
     if (this.unsaved || (this.cursorMicros !== this.savedCursor && Date.now() - this.savedAt >= SAVE_IDLE_MS)) {
@@ -232,7 +243,7 @@ export class StampFeed<T extends Record<string, unknown>> {
   }
 
   /** A pass's next pages. `live`: the hold's pass, which moves no cursor. */
-  private async read(handle: (rows: T[]) => Promise<ReadonlyArray<FeedFailure<T>> | void>, live: boolean): Promise<void> {
+  private async read(handle: Handler<T>, live: boolean): Promise<void> {
     const { name, rpc, column, key } = this.opts
     if (live) {
       this.livePass ??= { at: microsTimestamp(timestampMicros(this.firstStart!)), id: NIL_UUID }
@@ -254,7 +265,8 @@ export class StampFeed<T extends Record<string, unknown>> {
       const rows = data.rows as T[]
       const fresh = rows.filter((row) => {
         const micros = timestampMicros(String(row[column]))
-        return micros > this.floorMicros && this.seen.get(String(row[key])) !== micros
+        const id = String(row[key])
+        return micros > this.floorMicros && (this.seen.get(id) !== micros || (!live && this.early.has(id)))
       })
       if (fresh.length > 0 && (await this.handOver(fresh, handle, live)) > 0) return
       const last = rows[rows.length - 1]
@@ -280,6 +292,7 @@ export class StampFeed<T extends Record<string, unknown>> {
     const { name, rpc } = this.opts
     const cursor = this.cursorMicros!
     const seen = [...this.seen].slice(-SEEN_SAVED_MAX)
+      .map(([id, micros]) => (this.early.has(id) ? [id, micros, this.early.get(id)] : [id, micros]))
     const held = [...this.failures].map(([id, failure]) => [id, failure.micros, failure.tries])
     const { error } = await Promise.resolve(supabase
       .from(POSITIONS)
@@ -340,13 +353,18 @@ export class StampFeed<T extends Record<string, unknown>> {
    */
   private async handOver(
     fresh: T[],
-    handle: (rows: T[]) => Promise<ReadonlyArray<FeedFailure<T>> | void>,
+    handle: Handler<T>,
     live: boolean,
   ): Promise<number> {
     const { name, column, key } = this.opts
+    const now = Date.now()
+    const since: RepeatedSince<T> = (row) => {
+      const id = String(row[key])
+      return this.seen.get(id) === timestampMicros(String(row[column])) ? this.early.get(id) : undefined
+    }
     let failed: ReadonlyArray<FeedFailure<T>>
     try {
-      failed = (await handle(fresh)) ?? []
+      failed = (await handle(fresh, since)) ?? []
     } catch (error) {
       failed = fresh.map((row) => ({ row, error }))
     }
@@ -369,7 +387,12 @@ export class StampFeed<T extends Record<string, unknown>> {
       }
       this.seen.delete(id)
       this.seen.set(id, micros)
-      if (live) this.failures.delete(id)
+      if (live) {
+        this.early.set(id, now)
+        this.failures.delete(id)
+      } else {
+        this.early.delete(id)
+      }
     }
     if (held === 0 && !live) this.failures.clear()
     return held

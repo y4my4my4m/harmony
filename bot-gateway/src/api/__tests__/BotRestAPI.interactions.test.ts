@@ -220,6 +220,16 @@ describe('POST /interactions/:id/callback', () => {
     expect(insertedMessages()).toEqual([])
   })
 
+  it('records a reply whose channel access cannot be read as failed, not as a missing permission', async () => {
+    seed()
+    db.failures.server_roles = { message: 'upstream timed out' }
+    rpcAnswers.bot_interaction_ack = () => ({ data: ackRow(), error: null })
+    const res = await callback({ type: 4, data: { content: 'x' } })
+    expect([res.status, res.body]).toEqual([503, { error: 'Channel access unavailable' }])
+    expect(argsOf('bot_interaction_record').at(-1)).toMatchObject({ p_message_id: null, p_error: 'failed' })
+    expect(insertedMessages()).toEqual([])
+  })
+
   it('records a write that throws as failed', async () => {
     seed()
     const route = mocks.from.getMockImplementation()!

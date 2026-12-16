@@ -174,6 +174,7 @@ Without a callback within 5 seconds the member sees "Weatherbot did not respond.
 | `403` | Channel access errors | See [Errors](/build/rest#errors). |
 | `404` | `Unknown interaction` | Another bot's interaction, or one deleted a day after it expired. |
 | `409` | `Response in progress` | A `PATCH` while the deferred answer is being posted. |
+| `503` | `Channel access unavailable` | The channel, the installation or its permissions could not be read; nothing is posted. The callback counts as sent, and a second one answers `400` `Interaction already acknowledged`: post the answer with `PATCH …/response`. Send a `PATCH` or a follow-up again. |
 
 ## Example
 

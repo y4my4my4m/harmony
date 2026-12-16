@@ -233,6 +233,35 @@ describe('forum tag writes', () => {
   })
 })
 
+describe('a forum whose access cannot be read', () => {
+  it('answers 503 to tag and settings writes, before any rpc, and 404 to a read', async () => {
+    const tags = `/api/v1/channels/${FORUM}/forum/tags`
+    for (const table of ['channels', 'bot_server_permissions', 'server_roles', 'channel_permission_overrides']) {
+      seed()
+      db.failures[table] = { message: 'upstream timed out' }
+      const writes = [
+        await supertest(app()).post(tags).send({ name: 'Idea' }),
+        await supertest(app()).patch(`${tags}/${TAG_BUG}`).send({ name: 'Defect' }),
+        await supertest(app()).delete(`${tags}/${TAG_BUG}`),
+        await supertest(app()).patch(`/api/v1/channels/${FORUM}/forum`).send({ require_tag: false }),
+      ]
+      expect([table, ...writes.map((res) => [res.status, res.body])]).toEqual([
+        table, ...Array(4).fill([503, { error: 'Channel access unavailable' }]),
+      ])
+      expect((await supertest(app()).get(`/api/v1/channels/${FORUM}/forum`)).status).toBe(404)
+    }
+    expect(calls).toEqual([])
+  })
+
+  it('keeps 404 for a forum the bot cannot see or may not read', async () => {
+    const write = (forum: string) => supertest(app()).post(`/api/v1/channels/${forum}/forum/tags`).send({ name: 'Idea' })
+    seed()
+    expect((await write(HIDDEN)).status).toBe(404)
+    db.rows('bot_server_permissions')[0].read_messages = false
+    expect((await write(FORUM)).status).toBe(404)
+  })
+})
+
 describe('PATCH /channels/:id/forum', () => {
   it('sets the forum settings through bot_update_forum_settings and answers the forum', async () => {
     seed()

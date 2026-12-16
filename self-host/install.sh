@@ -634,10 +634,13 @@ smtp_shown() {
 }
 
 setup_shown() {
+	local certs="Caddy's own certificates"
+	[[ "$SETUP" != public ]] || certs="Let's Encrypt certificates"
+	[[ "$(env_get "$ENV_FILE" CADDY_TLS)" != *[[:space:]]* ]] || certs="the certificate and key CADDY_TLS names"
 	case "$SETUP" in
-		public) echo "its public IP; Let's Encrypt certificates" ;;
-		tunnel) echo "a Cloudflare Tunnel; Caddy's own certificates" ;;
-		lan) echo "this network only; Caddy's own certificates" ;;
+		public) echo "its public IP; $certs" ;;
+		tunnel) echo "a Cloudflare Tunnel; $certs" ;;
+		lan) echo "this network only; $certs" ;;
 	esac
 }
 

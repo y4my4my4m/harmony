@@ -9,6 +9,10 @@
 --   Pending rows due at p_now: live ones by priority and age, paced ones by due time, each
 --   instance's first p_instance_rows of each kind, at most p_live_rows live and p_paced_rows paced
 --   in all. Live rows first. One instance's backlog leaves every other instance its share.
+--   The live rows are those of p_live_rows / p_instance_rows instances, whole shares: an
+--   unreachable instance uses one row of its own and takes no place of another. The instances are
+--   picked by the priority of their first row, then in an order that changes with p_now: by age,
+--   the backlogs of more unreachable ones than a pass takes keep every younger row out.
 --
 -- federation_paced_hold(paced row, step ms)
 --   After paced row p_id failed and waits for its next attempt: the untried rows of its batch
@@ -32,19 +36,24 @@ SET search_path = public, pg_temp
 AS $$
     WITH due AS (
         SELECT q.id, q.priority, q.created_at, q.next_attempt_at,
-               lower(substring(q.target_inbox_url FROM '^[A-Za-z][A-Za-z0-9+.-]*://([^/?#]+)')) AS instance
+               coalesce(lower(substring(q.target_inbox_url FROM '^[A-Za-z][A-Za-z0-9+.-]*://([^/?#]+)')), '') AS instance
           FROM public.federation_delivery_queue q
          WHERE q.status = 'pending'
            AND q.next_attempt_at <= p_now
+    ), numbered AS (
+        SELECT d.id, d.priority, d.created_at, d.instance,
+               row_number() OVER (PARTITION BY d.instance ORDER BY d.priority, d.created_at, d.id) AS n
+          FROM due d
+         WHERE d.priority < 10
     ), live AS (
         SELECT r.id, 0 AS lane, r.priority, r.created_at AS at
-          FROM (SELECT d.id, d.priority, d.created_at,
-                       row_number() OVER (PARTITION BY d.instance ORDER BY d.priority, d.created_at, d.id) AS n
-                  FROM due d
-                 WHERE d.priority < 10) r
+          FROM numbered r
          WHERE r.n <= p_instance_rows
-         ORDER BY r.priority, r.created_at, r.id
-         LIMIT p_live_rows
+           AND r.instance IN (SELECT f.instance
+                                FROM numbered f
+                               WHERE f.n = 1
+                               ORDER BY f.priority, md5(concat(f.instance, p_now))
+                               LIMIT p_live_rows / p_instance_rows)
     ), paced AS (
         SELECT r.id, 1 AS lane, 10 AS priority, r.next_attempt_at AS at
           FROM (SELECT d.id, d.next_attempt_at,
@@ -121,14 +130,14 @@ AS $$
        AND q.status = 'pending'
        AND q.priority = 10
        AND q.attempts = 0
-       AND NOT EXISTS (
-           SELECT 1
+       -- An array is read once, whatever the planner expects of the table.
+       AND q.created_at <> ALL (ARRAY(
+           SELECT b.created_at
              FROM public.federation_delivery_queue b
-            WHERE b.target_inbox_url = q.target_inbox_url
-              AND b.created_at = q.created_at
+            WHERE b.target_inbox_url = p_inbox
               AND b.status = 'pending'
               AND b.priority = 10
-              AND b.attempts > 0)
+              AND b.attempts > 0))
      ORDER BY q.next_attempt_at DESC
      LIMIT 1;
 $$;

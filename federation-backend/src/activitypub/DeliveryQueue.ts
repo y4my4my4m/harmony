@@ -50,8 +50,8 @@ export const PACED_PRIORITY = 10;
 const PACED_PER_MINUTE = 30;
 /** Time between the due times of an inbox's paced rows. */
 const PACED_STEP_MS = 60_000 / PACED_PER_MINUTE;
-/** Rows of priority 1 to 9 one processQueue pass takes. */
-const LIVE_PASS_ROWS = 50;
+/** Instances whose rows of priority 1 to 9 one processQueue pass takes. */
+const LIVE_PASS_INSTANCES = 50;
 /** Paced rows one processQueue pass takes. */
 const PACED_PASS_ROWS = 250;
 /**
@@ -101,7 +101,7 @@ export interface DirectDeliveryResult {
 /**
  * A queued row's attempt. 'unreachable': the request got no answer (DNS, connect, timeout).
  * 'settled': a paced row refused by a block, outbound federation off or a dead endpoint, failed
- * or cancelled with every pending paced row of its inbox.
+ * or cancelled with the other paced rows of its inbox (settle).
  */
 type QueuedOutcome = 'delivered' | 'failed' | 'unreachable' | 'settled';
 
@@ -312,12 +312,12 @@ export class DeliveryQueue {
   private static draining = false;
 
   /**
-   * Delivers due rows of the queue, read by instance (federation_due_deliveries): up to
-   * LIVE_PASS_ROWS of priority 1 to 9 by priority and age, each instance's up to
-   * DOMAIN_PASS_BUDGET, then paced rows (PACED_PRIORITY) by due time, each instance's up to
-   * DOMAIN_PASS_BUDGET less its live rows of the pass. Instances (inbox URL host) run
-   * concurrently (up to MAX_CONCURRENT_DOMAINS), each one's rows in sequence, live first. An
-   * instance's lane stops at its first unreachable attempt, and its paced rows at their first
+   * Delivers due rows of the queue, read by instance (federation_due_deliveries): rows of priority
+   * 1 to 9 of up to LIVE_PASS_INSTANCES, other ones each pass when more are due, each instance's
+   * by priority and age, up to DOMAIN_PASS_BUDGET, then paced rows (PACED_PRIORITY) by due time,
+   * each instance's up to DOMAIN_PASS_BUDGET less its live rows of the pass. Instances (inbox URL
+   * host) run concurrently (up to MAX_CONCURRENT_DOMAINS), each one's rows in sequence, live first.
+   * An instance's lane stops at its first unreachable attempt, and its paced rows at their first
    * failed one. A call made while a pass runs returns at once: rows carry no claim, so two passes
    * would deliver them twice.
    */
@@ -343,7 +343,7 @@ export class DeliveryQueue {
     const supabase = getSupabaseClient();
     const { data: due, error } = await supabase.rpc('federation_due_deliveries', {
       p_now: new Date().toISOString(),
-      p_live_rows: LIVE_PASS_ROWS,
+      p_live_rows: LIVE_PASS_INSTANCES * DOMAIN_PASS_BUDGET,
       p_paced_rows: PACED_PASS_ROWS,
       p_instance_rows: DOMAIN_PASS_BUDGET,
     });
@@ -692,26 +692,29 @@ export class DeliveryQueue {
   }
 
   /**
-   * Marks `item` failed or cancelled with `errorMessage`. A paced row takes every pending paced
-   * row of its inbox with it: what refused it refuses them.
+   * Marks `item` failed or cancelled with `errorMessage`. A paced row takes the paced rows of its
+   * inbox due by now with it: what refused it refuses them. `all`: every pending one, due or not.
    */
   private static async settle(
     item: QueueItem,
     status: 'failed' | 'cancelled',
     errorMessage: string,
+    all = false,
   ): Promise<QueuedOutcome> {
     const supabase = getSupabaseClient();
+    const now = new Date().toISOString();
     const update = supabase
       .from('federation_delivery_queue')
-      .update({ status, last_attempt_at: new Date().toISOString(), error_message: errorMessage });
+      .update({ status, last_attempt_at: now, error_message: errorMessage });
     if (item.priority !== PACED_PRIORITY) {
       await update.eq('id', item.id);
       return 'failed';
     }
-    const { error } = await update
+    const paced = update
       .eq('target_inbox_url', item.target_inbox_url)
       .eq('status', 'pending')
       .eq('priority', PACED_PRIORITY);
+    const { error } = await (all ? paced : paced.lte('next_attempt_at', now));
     if (error) logger.warn(`Paced deliveries to ${item.target_inbox_url} not settled: ${error.message}`);
     return 'settled';
   }
@@ -747,7 +750,7 @@ export class DeliveryQueue {
     const isDead = await this.isEndpointDead(item.target_inbox_url);
     if (isDead) {
       logger.info(`Skipping delivery to dead endpoint: ${item.target_inbox_url}`);
-      return this.settle(item, 'failed', 'Endpoint marked as dead');
+      return this.settle(item, 'failed', 'Endpoint marked as dead', true);
     }
 
     try {

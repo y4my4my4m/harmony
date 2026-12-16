@@ -6,6 +6,17 @@ import { realtimeConnectionManager } from '@/services/RealtimeConnectionManager'
 import { useReactionsStore } from '@/stores/useReactions'
 import { useMessagePollsStore } from '@/stores/useMessagePolls'
 
+/**
+ * Applies a reaction to a message this client holds: one whose reactions were read, an empty answer
+ * included, or are being read. The others are read with their post.
+ */
+function applyHeldReaction(payload: { message_id?: string }): void {
+  const reactions = useReactionsStore()
+  const id = payload?.message_id
+  if (!id || !(reactions.reactionsByMessage.has(id) || reactions.isLoadingReactions(id))) return
+  void reactions.handleRealtimeUpdate(payload)
+}
+
 const holds = new Map<string, { count: number; leave: (() => void) | null }>()
 
 /**
@@ -25,7 +36,7 @@ export function holdReactionTopic(channelId: string): () => void {
         : realtimeConnectionManager.subscribeBroadcast({
           channelName,
           broadcasts: [
-            { event: 'reaction_event', handler: (payload) => void useReactionsStore().handleRealtimeUpdate(payload) },
+            { event: 'reaction_event', handler: applyHeldReaction },
             { event: 'poll_event', handler: (payload) => useMessagePollsStore().applyRealtime(payload) },
           ],
         }),

@@ -19,6 +19,12 @@ const fn = (name: string) => {
   if (!body) throw new Error(`doctor.sh has no ${name}()`)
   return body
 }
+/** A top-level line of doctor.sh, by its start. */
+const line = (start: string) => {
+  const found = doctor.split('\n').find((l) => l.startsWith(start))
+  if (!found) throw new Error(`doctor.sh has no line ${start}`)
+  return found
+}
 
 const PUBLIC4 = '203.0.113.9'
 const CLOUDFLARE = '104.16.0.1'
@@ -35,9 +41,12 @@ type Env = {
   own?: boolean
   /** PEM file served_cert answers with; none without */
   cert?: string
-  /** SETUP: public, tunnel or lan; empty for an install whose kind is unknown */
+  /** SETUP in .env: public, tunnel or lan; empty for an install without that answer */
   setup?: string
+  /** name -> its public A and AAAA records, as DNS-over-HTTPS answers; none without an answer */
+  doh?: Record<string, string[]>
   public4?: string
+  public6?: string
   /** name -> IPv4 */
   dns4?: Record<string, string>
   /** name -> IPv6 */
@@ -58,8 +67,10 @@ type Env = {
   unresolved?: string
   /** doctor's own fetch over a stand-in curl: exit status of a public request verified with the
    * system's roots, and the answer to one verified with Caddy's root (CA_ARGS when set): its exit
-   * status, code and the address it connected to (%{remote_ip}; default 127.0.0.1, /etc/hosts) */
-  curl?: { systemRc: number; caRc?: number; caCode?: string; caIp?: string; ca?: boolean }
+   * status, code and the address it connected to (%{remote_ip}; default 127.0.0.1, /etc/hosts).
+   * at: the exit status of a request sent to that address (--resolve) instead. untrusted: a
+   * request to this server passes with CA_ARGS only. */
+  curl?: { systemRc: number; caRc?: number; caCode?: string; caIp?: string; ca?: boolean; at?: Record<string, number>; untrusted?: boolean }
 }
 
 /** One report per line: LEVEL|check|detail|fix; then `calls:` and the fetches made. */
@@ -72,7 +83,8 @@ report() { printf '%s|%s|%s|%s\\n' "$1" "$2" "$3" "\${4:-}"; }
 section() { :; }
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 printf '%s\\n' "$DNS4_TABLE" > "$TMP/dns4"; printf '%s\\n' "$DNS6_TABLE" > "$TMP/dns6"
-${fn('fetch')}${fn('fail_own_public')}${fn('behind_proxy')}${fn('public_path')}${fn('explain_public')}${fn('probe')}${fn('check_realtime_socket')}${fn('check_dns')}${fn('check_tls')}
+printf '%s\\n' "$DOH_TABLE" > "$TMP/doh"; printf '%s\\n' "$AT_TABLE" > "$TMP/at"
+${fn('fetch')}${fn('public_records')}${fn('fail_own_public')}${fn('fail_own_record')}${fn('behind_proxy')}${fn('public_path')}${fn('explain_public')}${fn('probe')}${fn('check_realtime_socket')}${fn('check_dns')}${fn('check_tls')}
 resolve4() { awk -v n="$1" '$1 == n {print $2}' "$TMP/dns4"; }
 resolve6() { awk -v n="$1" '$1 == n {print $2}' "$TMP/dns6"; }
 tunnel_dns_only() { [[ "$1" == "$TUNNEL_DNS_ONLY" ]]; }
@@ -80,7 +92,8 @@ cloudflare_zone() { [[ -n "$CF_ZONE" && "$1" == *".$CF_ZONE" ]] && printf '%s' "
 edge_cert_missing() { return 1; }
 cloudflared_host() { if [[ -n "$T_UNRESOLVED" ]]; then printf host.docker.internal; else printf localhost; fi; }
 cloudflared_unresolved() { [[ -n "$T_UNRESOLVED" ]] && printf '%s' "$T_UNRESOLVED"; }
-env_get() { printf anon; }
+env_get() { if [[ "$2" == SETUP ]]; then printf '%s' "$T_SETUP"; else printf anon; fi; }
+doh_records() { awk -v n="$1" -v t="$2" '$1 == n && (t == "AAAA") == ($2 ~ /:/) {print $2}' "$TMP/doh"; }
 served_cert() { echo "served_cert $1" >> "$TMP/calls"; [[ -z "$T_CERT" ]] || cat "$T_CERT"; }
 instance_names() { printf '%s\\n' "$DOMAIN" "$DB_DOMAIN"; $VOICE && printf '%s\\n' "$LIVEKIT_DOMAIN"; return 0; }
 if [[ -z "$T_CURL" ]]; then
@@ -96,28 +109,33 @@ fetch() {
 else
 read -r T_SYSTEM_RC T_CA_RC T_CA_CODE T_CA_IP <<<"$T_CURL"
 curl() {
-  local a out="" resolve=false ca=false w=""
+  local a out="" at="" ca="" w="" rc="$T_SYSTEM_RC" ip="$T_CA_IP"
   local -a args=("$@")
   for ((a = 0; a < \${#args[@]}; a++)); do
-    case "\${args[a]}" in -o) out="\${args[a + 1]}" ;; -w) w="\${args[a + 1]}" ;; --resolve) resolve=true ;; --cacert) ca=true ;; esac
+    case "\${args[a]}" in -o) out="\${args[a + 1]}" ;; -w) w="\${args[a + 1]}" ;; --resolve) at="\${args[a + 1]#*:*:}" ;; --cacert) ca=' with Caddy root' ;; -k) ca=' with -k' ;; esac
   done
-  if $resolve; then
+  if [[ "$at" == 127.0.0.1 ]]; then
     echo "local \${args[\${#args[@]} - 1]%%\\?*}" >> "$TMP/calls"
+    [[ -z "$T_UNTRUSTED" || -n "$ca" ]] || { printf 000; return 60; }
     printf '%s' "$LOCAL_BODY" > "$out"; printf '%s' "$LOCAL_CODE"; return 0
   fi
-  echo "public$($ca && echo ' with Caddy root') \${args[\${#args[@]} - 1]%%\\?*}" >> "$TMP/calls"
-  if $ca; then
+  if [[ -n "$at" ]]; then rc="$(awk -v n="$at" '$1 == n {print $2}' "$TMP/at")"; ip="$at"; fi
+  echo "public\${at:+ at $at}$ca \${args[\${#args[@]} - 1]%%\\?*}" >> "$TMP/calls"
+  if [[ "$rc" == 0 ]]; then printf '%s' "$PUB_BODY" > "$out"; printf '%s' "$PUB_CODE"; return 0; fi
+  if [[ -n "$ca" ]]; then
     [[ "$T_CA_RC" == 0 || "$T_CA_RC" == 28 ]] && printf '%s' "$PUB_BODY" > "$out"
-    printf '%s' "$T_CA_CODE"; [[ "$w" != *remote_ip* ]] || printf ' %s' "$T_CA_IP"
+    printf '%s' "$T_CA_CODE"; [[ "$w" != *remote_ip* ]] || printf ' %s' "$ip"
     return "$T_CA_RC"
   fi
-  echo "curl: ($T_SYSTEM_RC) SSL certificate problem: unable to get local issuer certificate" >&2
-  printf 000; return "$T_SYSTEM_RC"
+  echo "curl: ($rc) SSL certificate problem: unable to get local issuer certificate" >&2
+  printf 000; return "$rc"
 }
 fi
 DOMAIN="$T_DOMAIN"; DB_DOMAIN="$T_DB_DOMAIN"; LIVEKIT_DOMAIN="$T_LK_DOMAIN"
-INTERNAL_TLS=$T_INTERNAL; OWN_TLS=$T_OWN; OFFLINE=false; VOICE=$T_VOICE; SETUP="$T_SETUP"
-PUBLIC4="$T_PUBLIC4"; PUBLIC6=""; LOCAL_ADDR=127.0.0.1; LOCAL_PORT=443; CA_ARGS=()
+INTERNAL_TLS=$T_INTERNAL; OWN_TLS=$T_OWN; OFFLINE=false; VOICE=$T_VOICE; SETUP="$T_SETUP"; ENV_FILE=.env
+${line('LAN_ANSWER=')}
+PUBLIC4="$T_PUBLIC4"; PUBLIC6="$T_PUBLIC6"; LOCAL_ADDR=127.0.0.1; LOCAL_PORT=443; CA_ARGS=()
+${line('$OWN_TLS && CA_ARGS=')}
 [[ -z "$T_CA" ]] || CA_ARGS=(--cacert "$TMP/root.crt")
 ${body}
 echo calls:; cat "$TMP/calls" 2>/dev/null`], {
@@ -126,6 +144,9 @@ echo calls:; cat "$TMP/calls" 2>/dev/null`], {
       ...process.env,
       DNS4_TABLE: table(env.dns4),
       DNS6_TABLE: table(env.dns6),
+      DOH_TABLE: Object.entries(env.doh ?? {}).flatMap(([name, addrs]) => addrs.map((a) => `${name} ${a}`)).join('\n'),
+      AT_TABLE: Object.entries(env.curl?.at ?? {}).map(([addr, rc]) => `${addr} ${rc}`).join('\n'),
+      T_UNTRUSTED: env.curl?.untrusted ? '1' : '',
       TUNNEL_DNS_ONLY: env.tunnelDnsOnly ?? '',
       CF_ZONE: env.zone ?? '',
       T_DOMAIN: domain,
@@ -137,6 +158,7 @@ echo calls:; cat "$TMP/calls" 2>/dev/null`], {
       T_SETUP: env.setup ?? '',
       T_VOICE: String(env.voice ?? false),
       T_PUBLIC4: env.public4 ?? PUBLIC4,
+      T_PUBLIC6: env.public6 ?? '',
       PUB_CODE: env.pubCode ?? '000',
       PUB_HDR: env.pubHdr ?? '',
       PUB_BODY: env.pubBody ?? '',
@@ -144,7 +166,7 @@ echo calls:; cat "$TMP/calls" 2>/dev/null`], {
       LOCAL_BODY: env.localBody ?? '',
       T_UNRESOLVED: env.unresolved ?? '',
       T_CURL: env.curl ? `${env.curl.systemRc} ${env.curl.caRc ?? 0} ${env.curl.caCode ?? '200'} ${env.curl.caIp ?? '127.0.0.1'}` : '',
-      T_CA: env.curl && env.curl.ca !== false ? '1' : '',
+      T_CA: env.curl && env.curl.ca !== false && env.internal !== false && !env.own ? '1' : '',
     },
   })
   expect(r.stderr).toBe('')
@@ -339,21 +361,85 @@ describe('probe with internal TLS, answered by this server\'s own Caddy', () => 
     const fix = (host: string, addr: string) =>
       `route ${host} through a proxy or a Cloudflare Tunnel instead of straight to ${addr}, or use Let's Encrypt (harmony config, answer 1)`
     for (const caIp of ['198.51.100.7', '2001:db8:1::7', '100.128.0.1']) {
-      const { lines, calls } = run({ ...own, curl: { systemRc: 60, caIp } }, nodeinfo)
+      const { lines, calls } = run({ ...own, doh: { 'chat.example.com': [caIp] }, curl: { systemRc: 60, caIp } }, nodeinfo)
       expect(lines, caIp).toEqual([
         `FAIL|nodeinfo|${url} answers from this server's own Caddy at ${caIp}, a public address: visitors and other servers that connect there get a certificate from Caddy's own CA and refuse it|${fix('chat.example.com', caIp)}`,
       ])
       expect(calls).toEqual([`public ${url}`, `public with Caddy root ${url}`])
     }
-    expect(run({ ...own, curl: { systemRc: 60, caCode: '404', caIp: '198.51.100.7' } }, nodeinfo).lines[0]).toMatch(/^FAIL\|nodeinfo\|.* at 198\.51\.100\.7, a public address: /)
+    expect(run({ ...own, doh: { 'chat.example.com': ['198.51.100.7'] }, curl: { systemRc: 60, caCode: '404', caIp: '198.51.100.7' } }, nodeinfo).lines[0]).toMatch(/^FAIL\|nodeinfo\|.* at 198\.51\.100\.7, a public address: /)
     const { lines } = run(
-      { dns4: { 'db.chat.example.com': CLOUDFLARE }, localCode: '101', curl: { systemRc: 60, caRc: 28, caCode: '101', caIp: '198.51.100.7' } },
+      { dns4: { 'db.chat.example.com': CLOUDFLARE }, doh: { 'db.chat.example.com': ['198.51.100.7'] }, localCode: '101', curl: { systemRc: 60, caRc: 28, caCode: '101', caIp: '198.51.100.7' } },
       'check_realtime_socket',
     )
     expect(lines).toEqual([
       "FAIL|realtime|wss://db.chat.example.com/realtime/v1/websocket answers from this server's own Caddy at 198.51.100.7, a public address: visitors and other servers that connect there get a certificate from Caddy's own CA and refuse it|" +
         fix('db.chat.example.com', '198.51.100.7'),
     ])
+  })
+
+  it('passes at a public address only this network\'s DNS gives, and under SETUP=lan at any', () => {
+    // The LAN's DNS answers with the server's stable global IPv6; its outgoing one (PUBLIC6) is another.
+    const V6 = '2001:db8:5::10'
+    const lan: Env = {
+      public6: '2001:db8:5:0:aaaa::1', pubBody: '{"links":[]}', localBody: '{"links":[]}', curl: { systemRc: 60, caIp: V6 },
+      dns4: { 'chat.example.com': '192.168.1.5', 'db.chat.example.com': '192.168.1.5' }, dns6: { 'chat.example.com': V6, 'db.chat.example.com': V6 },
+    }
+    const held = { 'chat.example.com': [V6], 'db.chat.example.com': [V6] }
+    const socket: Env = { ...lan, localCode: '101', curl: { systemRc: 60, caRc: 28, caCode: '101', caIp: V6 } }
+    const ok = [`OK|nodeinfo|${url} (answered by this server's own Caddy)|`]
+    const okSocket = ["OK|realtime|wss://db.chat.example.com/realtime/v1/websocket upgrades (answered by this server's own Caddy)|"]
+    for (const env of [{ setup: 'lan' }, { setup: 'lan', doh: held }, {}, { doh: { 'chat.example.com': [CLOUDFLARE], 'db.chat.example.com': [CLOUDFLARE] } }] as Env[]) {
+      expect(run({ ...lan, ...env }, nodeinfo).lines, JSON.stringify(env)).toEqual(ok)
+      expect(run({ ...socket, ...env }, 'check_realtime_socket').lines, JSON.stringify(env)).toEqual(okSocket)
+    }
+    expect(run({ ...lan, doh: held }, nodeinfo).lines[0]).toContain(`FAIL|nodeinfo|${url} answers from this server's own Caddy at ${V6}, a public address: `)
+    expect(run({ ...socket, doh: held }, 'check_realtime_socket').lines[0]).toMatch(/^FAIL\|realtime\|.* at 2001:db8:5::10, a public address: /)
+  })
+})
+
+describe('internal TLS whose public record is this server\'s own address', () => {
+  const nodeinfo = `probe nodeinfo "/.well-known/nodeinfo" '"links"' "harmony logs federation-server"`
+  const url = 'https://chat.example.com/.well-known/nodeinfo'
+  const names = (addr: string) => ({ 'chat.example.com': addr, 'db.chat.example.com': addr })
+  const records = (...addrs: string[]) => ({ 'chat.example.com': addrs, 'db.chat.example.com': addrs })
+  /** Requests to the own address fail the system's roots and pass Caddy's: it is this Caddy. */
+  const direct: Env = { dns4: names(PUBLIC4), doh: records(PUBLIC4), pubCode: '200', pubBody: '{"links":[]}', localBody: '{"links":[]}', curl: { systemRc: 60, at: { [PUBLIC4]: 60 } } }
+  const fail = (check: string, shown: string, host: string, addr: string) =>
+    `FAIL|${check}|${shown} answers from this server's own Caddy at ${addr}, a public address: visitors and other servers that connect there get a certificate from Caddy's own CA and refuse it|` +
+    `route ${host} through a proxy or a Cloudflare Tunnel instead of straight to ${addr}, or use Let's Encrypt (harmony config, answer 1)`
+  const local = [`OK|nodeinfo|${url} (internal TLS; checked through 127.0.0.1:443)|`]
+
+  it('fails when Caddy\'s own CA answers there, asked once for every check of a name', () => {
+    const { lines, calls } = run(direct, `${nodeinfo}\n${nodeinfo}`)
+    expect(lines).toEqual(Array(2).fill(fail('nodeinfo', url, 'chat.example.com', PUBLIC4)))
+    expect(calls).toEqual([`public at ${PUBLIC4} https://chat.example.com/`, `public at ${PUBLIC4} with Caddy root https://chat.example.com/`])
+    expect(run({ ...direct, localCode: '101' }, 'check_realtime_socket').lines).toEqual([
+      fail('realtime', 'wss://db.chat.example.com/realtime/v1/websocket', 'db.chat.example.com', PUBLIC4),
+    ])
+  })
+
+  it('fails behind a split-horizon or /etc/hosts answer too, and at the IPv6 address', () => {
+    const V6 = '2001:db8:5::10'
+    expect(run({ ...direct, dns4: names('192.168.1.5') }, nodeinfo).lines).toEqual([fail('nodeinfo', url, 'chat.example.com', PUBLIC4)])
+    expect(run({ ...direct, dns4: names('127.0.1.1') }, nodeinfo).lines).toEqual([fail('nodeinfo', url, 'chat.example.com', PUBLIC4)])
+    const six: Env = { ...direct, public6: V6, doh: records(PUBLIC4, V6), curl: { systemRc: 60, at: { [PUBLIC4]: 7, [V6]: 60 } } }
+    expect(run(six, nodeinfo).lines).toEqual([fail('nodeinfo', url, 'chat.example.com', V6)])
+  })
+
+  it('keeps the local result without an answer there (no hairpin NAT), or with a proxy\'s certificate', () => {
+    for (const rc of [7, 28, 0]) expect(run({ ...direct, curl: { systemRc: 60, at: { [PUBLIC4]: rc } } }, nodeinfo).lines, `curl ${rc}`).toEqual(local)
+    // 60 twice: another server's certificate, which neither the system nor Caddy's root verifies.
+    expect(run({ ...direct, curl: { systemRc: 60, caRc: 60, caCode: '000', at: { [PUBLIC4]: 60 } } }, nodeinfo).lines).toEqual(local)
+  })
+
+  it('asks nothing under SETUP=lan or tunnel, without a public record, or for another address', () => {
+    const here = ['local https://chat.example.com:443/.well-known/nodeinfo']
+    for (const env of [{ setup: 'lan' }, { setup: 'tunnel' }, { doh: {} }, { doh: records('198.51.100.7') }, { public4: '' }] as Env[]) {
+      const { lines, calls } = run({ ...direct, ...env }, nodeinfo)
+      expect(lines, JSON.stringify(env)).toEqual(local)
+      expect(calls, JSON.stringify(env)).toEqual(here)
+    }
   })
 })
 
@@ -585,6 +671,50 @@ describe('a certificate and key pair of the admin\'s own (CADDY_TLS=CERT KEY)', 
     ])
     expect(run({ own: true, setup: 'public' }, 'check_dns').lines[0]).toBe(`FAIL|chat.example.com|no DNS record|create: A chat.example.com -> ${PUBLIC4}`)
     expect(run({ own: true, setup: 'lan' }, 'check_dns').lines[0]).toMatch(/^WARN\|chat\.example\.com\|no DNS record\|/)
+  })
+
+  describe('from a CA this server does not trust', () => {
+    const nodeinfo = `probe nodeinfo "/.well-known/nodeinfo" '"links"' "harmony logs federation-server"`
+    const url = 'https://chat.example.com/.well-known/nodeinfo'
+    const own: Env = { own: true, dns4, pubBody: '{"links":[]}', localBody: '{"links":[]}' }
+
+    it('answers the checks through this server\'s own port (a Cloudflare Origin CA)', () => {
+      const { lines } = run({ ...own, curl: { systemRc: 0, untrusted: true } }, `fetch local ${url} "$TMP/x"`)
+      expect(lines).toEqual(['200'])
+      // Let's Encrypt: verified as before.
+      expect(run({ ...own, own: false, internal: false, curl: { systemRc: 0, untrusted: true, ca: false } }, `fetch local ${url} "$TMP/x"`).lines).toEqual(['000'])
+      const edge = { 'db.chat.example.com': CLOUDFLARE }
+      expect(run({ ...own, dns4: edge, localCode: '101', pubCode: '101', curl: { systemRc: 0, untrusted: true } }, 'check_realtime_socket').lines).toEqual([
+        'OK|realtime|wss://db.chat.example.com/realtime/v1/websocket upgrades|',
+      ])
+    })
+
+    it('passes a name that resolves to this network (a company CA on a LAN)', () => {
+      const lan: Env = { ...own, setup: 'lan', dns4: { 'chat.example.com': '192.168.1.5', 'db.chat.example.com': '192.168.1.5' }, curl: { systemRc: 60, caIp: '192.168.1.5', untrusted: true } }
+      const { lines, calls } = run(lan, nodeinfo)
+      expect(lines).toEqual([`OK|nodeinfo|${url}|`])
+      expect(calls).toEqual([`public ${url}`, `public with -k ${url}`])
+      expect(run({ ...lan, localCode: '101', curl: { ...lan.curl!, caRc: 28, caCode: '101' } }, 'check_realtime_socket').lines).toEqual([
+        'OK|realtime|wss://db.chat.example.com/realtime/v1/websocket upgrades|',
+      ])
+    })
+
+    it('still fails at a public address, where visitors refuse it, and names the certificate', () => {
+      const fail = (check: string, shown: string, host: string) =>
+        `FAIL|${check}|${shown} answers at ${PUBLIC4}, a public address, with a certificate that visitors and other servers refuse: SSL certificate problem: unable to get local issuer certificate|` +
+        `a certificate from a public CA in CADDY_TLS, or a proxy that accepts this one in front of ${host} (a Cloudflare Origin CA certificate: a Proxied record)`
+      const direct: Env = { ...own, setup: 'public', curl: { systemRc: 60, caIp: PUBLIC4, untrusted: true } }
+      expect(run(direct, nodeinfo).lines).toEqual([fail('nodeinfo', url, 'chat.example.com')])
+      expect(run({ ...direct, localCode: '101', curl: { ...direct.curl!, caRc: 28, caCode: '101' } }, 'check_realtime_socket').lines).toEqual([
+        fail('realtime', 'wss://db.chat.example.com/realtime/v1/websocket', 'db.chat.example.com'),
+      ])
+      expect(run({ ...direct, setup: 'lan' }, nodeinfo).lines).toEqual([`OK|nodeinfo|${url}|`])
+    })
+
+    it('keeps DNS, the firewall or NAT as the fix when nothing answers', () => {
+      const { lines } = run({ ...own, curl: { systemRc: 7, untrusted: true } }, nodeinfo)
+      expect(lines).toEqual([`FAIL|nodeinfo|answers on this server but not at ${url} from here|DNS of chat.example.com, the firewall (80/443) or NAT`])
+    })
   })
 
   it('reads Cloudflare\'s answers for a certificate of its own', () => {

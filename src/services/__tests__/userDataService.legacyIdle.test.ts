@@ -1,9 +1,10 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
 // An instance without presence-platforms (1.9.9) keeps the status of the last heartbeat any device
-// of the account sent. An idle device sends the account's status, as an active one does, and
-// fifteen minutes after its last input sends presence_offline and nothing more until input, as
-// 1.9.9 apps did (ActivityTracker OFFLINE_THRESHOLD).
+// of the account sent. There a device idle five minutes sends what 1.9.9's client does: Away for
+// an Online account, a chosen status as it is, and fifteen minutes after its last input
+// presence_offline and nothing more until input (1.9.9 ActivityTracker AWAY_THRESHOLD,
+// OFFLINE_THRESHOLD).
 
 const db = vi.hoisted(() => ({
   calls: [] as Array<{ fn: string; args: any; at: number }>,
@@ -47,6 +48,8 @@ vi.mock('@/utils/debug', () => ({ debug: { log: vi.fn(), warn: vi.fn(), error: v
 vi.mock('@/services/instanceCapabilities', () => ({
   hasCapability: (name: string) => name !== 'presence-platforms',
 }))
+const device = vi.hoisted(() => ({ platform: 'desktop' }))
+vi.mock('@/utils/platform', () => ({ presencePlatform: () => device.platform }))
 
 import { userDataService } from '@/services/userDataService'
 import { UserStatus } from '@/types'
@@ -76,14 +79,38 @@ afterEach(async () => {
 })
 
 describe('presence of an idle device on an instance without presence-platforms', () => {
-  it('beats the account status every minute, then goes offline at fifteen minutes and stays silent', async () => {
+  it('beats Away from five minutes, then goes offline at fifteen minutes and stays silent', async () => {
     await vi.advanceTimersByTimeAsync(60 * MINUTE)
-    const minuteBeats = Array.from({ length: 15 }, (_, i) => `${i * 60}:1`)
-    expect(presence()).toEqual([...minuteBeats, '900:off'])
+    expect(presence()).toEqual([
+      '0:1', '60:1', '120:1', '180:1', '240:1', '300:1',
+      '300:2', '360:2', '420:2', '480:2', '540:2', '600:2', '660:2', '720:2', '780:2', '840:2',
+      '900:off',
+    ])
     expect(db.calls.every((c) => c.fn !== 'presence_heartbeat' || Object.keys(c.args).length === 3)).toBe(true)
   })
 
-  it('input beats at once and brings back the minute beat', async () => {
+  it('a phone in the background beats Online until five minutes after its last input', async () => {
+    device.platform = 'mobile'
+    await userDataService.cleanup()
+    db.calls.length = 0
+    await userDataService.initialize('me', 'me')
+    await userDataService.initializeBackgroundFeatures()
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' })
+    document.dispatchEvent(new Event('visibilitychange'))
+    await vi.advanceTimersByTimeAsync(7 * MINUTE)
+    device.platform = 'desktop'
+    expect(presence()).toEqual(['0:1', '60:1', '120:1', '180:1', '240:1', '300:2', '360:2', '420:2'])
+  })
+
+  it('input beats the account status at once and brings back the minute beat', async () => {
+    await vi.advanceTimersByTimeAsync(10 * MINUTE)
+    db.calls.length = 0
+    document.dispatchEvent(new Event('keydown'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(presence()).toEqual(['600:1'])
+  })
+
+  it('input after presence_offline beats at once and brings back the minute beat', async () => {
     await vi.advanceTimersByTimeAsync(30 * MINUTE)
     db.calls.length = 0
     document.dispatchEvent(new Event('keydown'))
@@ -106,6 +133,6 @@ describe('presence of an idle device on an instance without presence-platforms',
   it('a failed presence_offline goes again at the next interval, then nothing', async () => {
     db.failOffline = 1
     await vi.advanceTimersByTimeAsync(30 * MINUTE)
-    expect(presence().slice(-3)).toEqual(['840:1', '900:off', '960:off'])
+    expect(presence().slice(-3)).toEqual(['840:2', '900:off', '960:off'])
   })
 })

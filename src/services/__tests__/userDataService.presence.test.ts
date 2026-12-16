@@ -88,6 +88,7 @@ vi.mock('@/services/UserEventChannel', () => ({
 }))
 const input = vi.hoisted(() => ({ last: 0 }))
 vi.mock('@/services/ActivityTracker', () => ({
+  AWAY_AFTER_MS: 300_000,
   activityTracker: Object.assign(new EventTarget(), {
     startTracking: () => {}, stopTracking: () => {}, lastActivityAt: () => input.last,
   }),

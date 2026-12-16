@@ -24,7 +24,7 @@ A file is named `<version>_<name>.sql`. The version is 14 digits, `YYYYMMDDNNNNN
 2. skips the file when `supabase_migrations.schema_migrations` already records that version;
 3. runs the file with `ON_ERROR_STOP`, then records the version and name.
 
-A file that fails with a deadlock (40P01) or a lock timeout (55P03) runs again from its start, five times in all, after 2, 4, 8 and 16 s. Any other failure, or the fifth, leaves it unrecorded, skips the files after it and stops the run. The database is left at the last migration that succeeded. After the loop, `bootstrap.sh` reloads PostgREST's schema cache.
+A file that fails with a deadlock (40P01) or a lock timeout (55P03) runs again from its start, five times in all, after 2, 4, 8 and 16 s. Any other failure, or the fifth, leaves it unrecorded, skips the files after it and stops the run. The database is left at the last migration that succeeded, plus the transactions of the failed file that had committed. After the loop, `bootstrap.sh` reloads PostgREST's schema cache.
 
 Before the first file, `bootstrap.sh` waits up to 300 s for the objects Realtime and storage-api create through their own migrations after Postgres starts: `realtime.messages` (partitioned), `realtime.send` and storage-api's `storage.buckets` columns. A block guarded on a missing object skips and its file is still recorded, so the chain does not start without them. Realtime runs its migrations when its health check first passes; when the database container belongs to a Compose project with a `realtime` service, the wait covers that health check too. `scripts/check-fresh-install.sh` runs on a bare Postgres container, where `scripts/test-db/supabase-compat.sql` supplies these objects.
 
@@ -65,7 +65,8 @@ The ledger records versions only, not file contents. Editing a migration that an
    A migration runs while the instance serves requests. In the Supabase Postgres image, supautils makes `CREATE POLICY`, `ALTER POLICY`, `DROP POLICY` and `DROP TRIGGER` take `ACCESS EXCLUSIVE` on every table `supautils.policy_grants` and `supautils.drop_trigger_grants` list (`auth.users`, `auth.sessions`, `realtime.messages`, `storage.objects` and others), whatever the statement's own table, until `COMMIT`: sign-ins, storage reads and every broadcast wait. A request locks `messages` or `threads` before it broadcasts, so a transaction holding those tables that then waits on `realtime.messages` can deadlock with it. Therefore:
 
    - Replace a trigger with `CREATE OR REPLACE TRIGGER`, never `DROP TRIGGER` then `CREATE TRIGGER`.
-   - Put policy statements in a transaction of their own at the end of the file, each run only when `pg_policy` lacks the policy or holds an older definition, so a second run takes none of these locks (`20261203100001_forum_channels.sql` ends with one). A policy on `messages` or `threads` locks those tables first in that transaction, `messages` before `threads`, and waits at most 100 ms for each lock, trying again after a refusal, so a request that broadcasts before it writes a thread cannot deadlock with it.
+   - Put policy statements in a transaction of their own at the end of the file, each run only when `pg_policy` lacks the policy or holds an older definition, so a second run takes none of these locks (`20261203100001_forum_channels.sql` ends with one). A policy on `messages` or `threads` locks those tables first in that transaction, `messages` before `threads`, and waits at most 100 ms for each lock, trying again after a refusal, so a request that broadcasts before it writes a thread cannot deadlock with it. Its last tries wait 1.5 s: Postgres cancels an autovacuum that holds a table only once a waiter has waited `deadlock_timeout` (1 s). A deadlock refuses such a try as a lock timeout does.
+   - Create a trigger or function that relies on a changed policy in that same transaction, after the policies. An update can stop between the two transactions, and the instance then runs the previous release on what the first one committed.
    - Take the locks a file needs on hot tables up front, in the order a message insert takes them: `messages`, `threads`, `channels`, then the permission tables.
 
 3. **Grant access explicitly** (next section).
@@ -174,6 +175,7 @@ PL/pgSQL resolves column and table references when a statement first runs, not w
 | File | Runs |
 | --- | --- |
 | `seed.sql` | Before the update, as `supabase_admin` |
+| `stopped-<version>.sql` | After the first transaction of that version's file alone, as an update stopped before its second leaves the database; an error or a `WARNING` fails it |
 | `at-<version>.sql` | Once the update has applied the files up to and including that version; an error or a `WARNING` fails it |
 | `assert.sql` | After the update (`phase` `update`) and after the second run of the newer migrations (`phase` `replay`); raises with every difference |
 | `before-replay.sql` | Between the two |

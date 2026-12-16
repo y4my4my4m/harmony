@@ -101,8 +101,8 @@ describe('heartbeats of an idle client', () => {
     caps.presencePlatforms = false
     db.calls.length = 0
     await vi.advanceTimersByTimeAsync(60 * MINUTE)
-    expect(beats()).toHaveLength(14)
-    expect(beats().at(-1)?.args).toEqual({ p_device_id: 'tab-1', p_is_mobile: false, p_status: 1 })
+    expect(beats()).toHaveLength(15)
+    expect(beats().at(-1)?.args).toEqual({ p_device_id: 'tab-1', p_is_mobile: false, p_status: 2 })
     expect(db.calls.filter((c) => c.fn === 'presence_offline').map((c) => (c.at - start) / 1000)).toEqual([900])
   })
 })

@@ -125,7 +125,8 @@ out with Caddy's own certificates, which read as `2` when a tunnel connector
 runs on this server or the domain is a tunnel record set to DNS only, else `3`.
 `harmony update` leaves `CADDY_TLS` as written, an absent one included
 (Docker Compose then passes `internal`); only a blank `CADDY_TLS=` beside
-`SETUP=public` gets the admin email. A `CADDY_TLS` set by hand that
+`SETUP=public` gets the admin email, and one that holds the previous admin
+email gets the new one. A `CADDY_TLS` set by hand that
 contradicts `SETUP` stays, and the next `harmony update` follows it:
 `internal` beside `SETUP=public` keeps Caddy's own certificates and removes
 `SETUP`; an email beside `SETUP=tunnel` or `SETUP=lan` keeps Let's Encrypt

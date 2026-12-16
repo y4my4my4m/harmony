@@ -2,7 +2,8 @@
 // changed while it was down.
 //   - a gateway stops; meanwhile the owner locks a post;
 //   - a gateway started under the same BOT_GATEWAY_ID sends the bot a pin the owner makes after it
-//     started within seconds, and the lock only once its 75 s grace is over; each arrives once.
+//     started within seconds, and the lock only once its 75 s grace is over; each arrives once;
+//   - a connection opened after the pin went out gets it with the lock, once.
 //
 // The bot gateways run as child processes (e2e/specs/botGateway.ts).
 
@@ -124,6 +125,7 @@ test('a resumed gateway sends a change made after its start at once, and the bac
   gateways.push(resumed)
   const started = Date.now()
   const bot = await connect(resumed)
+  const connections = [bot]
   try {
     await test.step('a pin made after the start arrives within seconds; the lock waits', async () => {
       const pinned = await client.rpc('set_forum_post_pinned', { p_thread_id: pinnedId, p_pinned: true })
@@ -134,7 +136,13 @@ test('a resumed gateway sends a change made after its start at once, and the bac
       expect(updates(bot, lockedId)).toHaveLength(0)
     })
 
-    await test.step('the lock arrives once the grace is over; each change once', async () => {
+    await test.step('a connection opened after the pin went out has neither', async () => {
+      connections.push(await connect(resumed))
+      await new Promise((resolve) => setTimeout(resolve, 6_000))
+      expect(connections[1].events).toHaveLength(0)
+    })
+
+    await test.step('the lock arrives once the grace is over, with the pin on the late connection; each change once', async () => {
       await expect.poll(() => updates(bot, lockedId).length, { timeout: 100_000 }).toBe(1)
       expect(updates(bot, lockedId)[0].at - started).toBeGreaterThanOrEqual(60_000)
       expect(updates(bot, lockedId)[0].d).toMatchObject({ id: lockedId, locked: true })
@@ -142,8 +150,11 @@ test('a resumed gateway sends a change made after its start at once, and the bac
       await new Promise((resolve) => setTimeout(resolve, 6_000))
       expect(updates(bot, lockedId)).toHaveLength(1)
       expect(updates(bot, pinnedId)).toHaveLength(1)
+      const late = connections[1]
+      expect([updates(late, lockedId).length, updates(late, pinnedId).length]).toEqual([1, 1])
+      expect(updates(late, pinnedId)[0].d).toMatchObject({ id: pinnedId, pinned: true })
     })
   } finally {
-    bot.ws.close()
+    for (const connection of connections) connection.ws.close()
   }
 })

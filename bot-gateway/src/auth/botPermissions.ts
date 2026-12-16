@@ -297,8 +297,13 @@ export function overrideGrants(
 /**
  * Active install of a bot in a server, or null when absent or unreadable. Selects every column:
  * the flag set differs between schema lineages, and naming a column one lacks fails the query.
+ * `failed` is told of a failed lookup.
  */
-export async function loadInstall(botId: string, serverId: string): Promise<InstallRow | null> {
+export async function loadInstall(
+  botId: string,
+  serverId: string,
+  failed: (what: string, detail?: string) => void = (what, detail) => console.error(`${what}:`, detail),
+): Promise<InstallRow | null> {
   const { data, error } = await supabase
     .from('bot_server_permissions')
     .select('*')
@@ -307,7 +312,7 @@ export async function loadInstall(botId: string, serverId: string): Promise<Inst
     .eq('is_active', true)
     .maybeSingle()
   if (error) {
-    console.error(`bot_server_permissions lookup failed for bot ${botId} in ${serverId}:`, error.message)
+    failed(`bot_server_permissions lookup failed for bot ${botId} in ${serverId}`, error.message)
     return null
   }
   return (data as InstallRow | null) ?? null

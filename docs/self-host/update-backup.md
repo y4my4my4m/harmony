@@ -172,7 +172,7 @@ A failure stops the update at its step and prints
 | `space` | The new code is checked out; containers still run the previous version and the database is unchanged. Free space, see [After the disk filled](/self-host/troubleshooting#disk-full) |
 | `images` | Containers still run the previous version; the database is unchanged. Re-run once the images are available |
 | `backup` | No migration was applied; containers still run the previous version |
-| `migrate` | The database is at the last migration that succeeded; containers still run the previous version. The message names the pre-update backup |
+| `migrate` | The database is at the last migration that succeeded; the failed one may be partly applied, and running the update again completes it. Containers still run the previous version. The message names the pre-update backup |
 | `restart` | Migrations are applied; some containers may still run old images. Check `docker compose ps` and run `docker compose up -d` in `self-host/` |
 
 ### Roll back an update

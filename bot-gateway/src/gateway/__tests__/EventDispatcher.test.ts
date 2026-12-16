@@ -1852,6 +1852,71 @@ describe('THREAD_UPDATE and FORUM_UPDATE (20261203200001_forum_bridge_feed.sql)'
     })
   })
 
+  it('sends a change made during the hold once more after it, to the connections opened since and to no webhook', async () => {
+    const d = dispatcher as any
+    await d.pollThreadChanges()
+    await d.pollForumChanges()
+    await dispatcher.shutdown()
+    routes = [{ bot_id: OPEN_BOT, server_id: null, events: ['THREAD_UPDATE', 'FORUM_UPDATE'] }, { bot_id: null, server_id: SERVER_ID, events: ['THREAD_UPDATE', 'FORUM_UPDATE'] }]
+
+    let now = Date.now()
+    vi.spyOn(Date, 'now').mockImplementation(() => now)
+    // WebSocketGateway: an event goes to the bot's connections open at that time, and with `since`
+    // to those opened at or after it.
+    const connections: Array<{ bot: string; connectedAt: number; got: string[] }> = []
+    const connect = (bot: string) => {
+      const connection = { bot, connectedAt: now, got: [] as string[] }
+      connections.push(connection)
+      return connection
+    }
+    const next = new EventDispatcher({
+      sendToMultipleBots: (ids: string[], event: any, since = 0) => {
+        for (const c of connections) if (ids.includes(c.bot) && c.connectedAt >= since) c.got.push(`${event.t} ${event.d.id ?? event.d.channel_id}`)
+      },
+    } as any, undefined) as any
+    const early = connect(OPEN_BOT)
+    dbClock = T0 + 10_000
+    expect(await next.initializeChangeFeed()).toBe(true)
+    await next.webhooks.refresh()
+    const poll = async (ms: number) => {
+      now += ms
+      dbClock += ms
+      await next.pollThreadChanges()
+      await next.pollForumChanges()
+    }
+
+    db.rows('channels').push({ id: 'forum-9', server_id: SERVER_ID, type: 15 })
+    db.rows('threads').push(thread(PAIRED, BRIDGED, T0 + 11_000, { locked: true }))
+    db.rows('forum_settings').push({
+      channel_id: 'forum-9', require_tag: true, default_sort: 'activity', default_layout: 'list',
+      default_reaction_emoji: null, default_reaction_emoji_id: null, updated_at: stamp(T0 + 11_000),
+    })
+    await poll(2_000)
+    const once = [`THREAD_UPDATE ${PAIRED}`, 'FORUM_UPDATE forum-9']
+    expect(early.got).toEqual(once)
+    const queued = enqueued.length
+    expect(queued).toBeGreaterThan(0)
+
+    // The bridge's bot and a second connection of the other bot arrive while the feed holds.
+    now += 12_000
+    const bridge = connect(SCOPED_BOT)
+    const second = connect(OPEN_BOT)
+    await poll(2_000)
+    expect([bridge.got, second.got]).toEqual([[], []])
+
+    await poll(75_000)
+    await poll(2_000)
+    expect([early.got, bridge.got, second.got]).toEqual([once, [`THREAD_UPDATE ${PAIRED}`], once])
+    expect(enqueued).toHaveLength(queued)
+
+    // No hold runs: one send.
+    db.rows('threads').push(thread('t-later', BRIDGED, dbClock + 1_000))
+    await poll(2_000)
+    await poll(2_000)
+    expect([early.got, bridge.got].map((got) => got.filter((line) => line.endsWith('t-later')))).toEqual([['THREAD_UPDATE t-later'], ['THREAD_UPDATE t-later']])
+    await next.shutdown()
+  })
+
   it('waits for the database clock before following threads', async () => {
     const fresh = new EventDispatcher({ sendToMultipleBots: (botIds: string[], event: any) => sent.push({ botIds, event }) } as any)
     db.rows('threads').push(thread('t-early', GENERAL, dbClock + 1_000))

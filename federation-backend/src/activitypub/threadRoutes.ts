@@ -15,13 +15,14 @@
  * /threads/<id> also serves a thread a member here opened in a remote server's copy to that
  * server's host, signed by the host's instance actor or the server's Group: the host opens a forum
  * post with its first message under the ChatThread read from its creator's instance
- * (threadStubs.ts readPostFromCreator). Another account on the host gets the same 404.
+ * (threadStubs.ts readPost). Another account on the host gets the same 404. A failed read of the
+ * thread, its channel or its server answers 503 there: the host takes a 404 as a post that is gone.
  */
 
 import { Router, Request, Response } from 'express';
 import config from '../config/index.js';
 import { getSupabaseClient } from '../config/supabase.js';
-import { asyncHandler } from '../middleware/errorHandler.js';
+import { AppError, asyncHandler } from '../middleware/errorHandler.js';
 import { sameUrl } from '../utils/apOrigin.js';
 import { isPublicView, loadGroupAccess, readableChannelIds, verifiedSigner } from './groupAccess.js';
 import { threadToActivityPub } from './ThreadActivityHandler.js';
@@ -89,13 +90,17 @@ function send(res: Response, shareable: boolean, body: unknown): void {
   res.json(body);
 }
 
-/** The channel when it belongs to a local server and the request's signer may read it. */
-async function readableChannel(req: Request, channelId: string): Promise<ReadableChannel | null> {
-  const { data: channel } = await getSupabaseClient()
+/**
+ * The channel when it belongs to a local server and the request's signer may read it. `strict`:
+ * throws a 503 when the channel could not be read.
+ */
+async function readableChannel(req: Request, channelId: string, strict = false): Promise<ReadableChannel | null> {
+  const { data: channel, error } = await getSupabaseClient()
     .from('channels')
     .select('id, name, server_id, ap_id, is_remote')
     .eq('id', channelId)
     .maybeSingle();
+  if (error && strict) throw new AppError(503, 'Channel not read');
   if (!channel || channel.is_remote === true || !channel.server_id) return null;
 
   const access = await loadGroupAccess(channel.server_id, await verifiedSigner(req));
@@ -109,20 +114,25 @@ async function readableChannel(req: Request, channelId: string): Promise<Readabl
   };
 }
 
-/** A channel of a remote server's copy, when the request's signer is that server's Group or its host's instance actor. */
+/**
+ * A channel of a remote server's copy, when the request's signer is that server's Group or its
+ * host's instance actor. Throws a 503 when the channel or its server could not be read.
+ */
 async function hostReadableCopyChannel(req: Request, channelId: string): Promise<ReadableChannel | null> {
   const supabase = getSupabaseClient();
-  const { data: channel } = await supabase
+  const { data: channel, error } = await supabase
     .from('channels')
     .select('id, name, server_id, ap_id')
     .eq('id', channelId)
     .maybeSingle();
+  if (error) throw new AppError(503, 'Channel not read');
   if (!channel?.server_id) return null;
-  const { data: server } = await supabase
+  const { data: server, error: serverError } = await supabase
     .from('servers')
     .select('id, is_local_server, ap_id, host_domain, federation_domain')
     .eq('id', channel.server_id)
     .maybeSingle();
+  if (serverError) throw new AppError(503, 'Server not read');
   if (!server || server.is_local_server !== false) return null;
   const signer = await verifiedSigner(req);
   let signerUrl: URL | null = null;
@@ -167,13 +177,15 @@ function pageOf(req: Request): number | null {
   return Number.isInteger(page) && page >= 1 ? page : NaN;
 }
 
-async function loadThread(threadId: string): Promise<any | null> {
+/** The thread this instance named `threadId`. `strict`: throws a 503 when it could not be read. */
+async function loadThread(threadId: string, strict = false): Promise<any | null> {
   if (!UUID.test(threadId)) return null;
-  const { data } = await getSupabaseClient()
+  const { data, error } = await getSupabaseClient()
     .from('threads')
     .select(THREAD_COLUMNS)
     .eq('id', threadId)
     .maybeSingle();
+  if (error && strict) throw new AppError(503, 'Thread not read');
   return data && ownThread(data) ? data : null;
 }
 
@@ -184,9 +196,9 @@ router.get(
       res.status(406).json({ error: 'Not Acceptable' });
       return;
     }
-    const thread = await loadThread(req.params.threadId);
+    const thread = await loadThread(req.params.threadId, true);
     const channel = thread
-      ? (await readableChannel(req, thread.channel_id)) ?? (await hostReadableCopyChannel(req, thread.channel_id))
+      ? (await readableChannel(req, thread.channel_id, true)) ?? (await hostReadableCopyChannel(req, thread.channel_id))
       : null;
     if (!thread || !channel) {
       notFound(res);

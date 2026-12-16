@@ -18,7 +18,7 @@ import { fetchUnreadCounts, markConversationRead } from '@/services/readState'
 import { getRandomId, createTempMessageId, findOptimisticMatchIndex } from '@/stores/shared/optimisticMessages'
 import { routeMessageEvent } from '@/stores/shared/realtimeMessageEvent'
 import { hasUndecrypted, withDecryptedRows } from '@/stores/shared/decryptedRows'
-import { insertMessageSorted, evictOldestCacheEntry, placeStoredRow, trimCachedMessages, waitForPendingReplyFetch } from '@/stores/shared/messageCacheUtils'
+import { PREFETCH_CURRENT_MS, insertMessageSorted, evictOldestCacheEntry, expireCacheEntry, placeStoredRow, trimCachedMessages, waitForPendingReplyFetch, withPendingOf } from '@/stores/shared/messageCacheUtils'
 import { inSendOrder, sendKeyForConversation, takeSendTurn, type SendTurn } from '@/stores/shared/sendOrder'
 import { findStalledRowMessage, insertWithDeadline, isSendUnresolved, resendRow, type StalledSendHandlers } from '@/stores/shared/stalledSends'
 import { keepPendingEdit, saveEditOptimistically } from '@/stores/shared/optimisticEdit'
@@ -31,7 +31,7 @@ import { useToast } from 'vue-toastification'
 import { i18n } from '@/i18n'
 import { isMatrixMention } from '@/utils/matrixMentions'
 import { NEWER_PAGE, acceptsLiveRow, appendNewer, cursorOf, isPendingRow, mergeTail, newestPersisted, rowTime } from '@/utils/messageWindow'
-import { gapCursor, joinUnderWay, leavesHole, noteAnswered, noteDelivered, pageCursor, pollIdsOf, rereadHeldRows } from '@/stores/shared/gapFill'
+import { JUMP_HOLD_MS, LIST_START, gapCursor, joinUnderWay, leavesHole, noteAnswered, noteDelivered, pageCursor, pollIdsOf, rereadHeldRows, rowsBeforeGap } from '@/stores/shared/gapFill'
 
 /** Rows a catch-up after the newest loaded message reads at once. */
 const CATCH_UP_LIMIT = 50
@@ -118,6 +118,8 @@ export const useDMStore = defineStore('dm', () => {
   // Bumped by every load that replaces the list (jump, newest page); a load
   // started under an older value is discarded.
   let windowSeq = 0
+  // The last jump that found its message in the list, which it left in place.
+  let shownInPlace = { id: '', at: 0 }
 
   const resetDetached = () => {
     hasNewerMessages.value = false
@@ -236,7 +238,7 @@ export const useDMStore = defineStore('dm', () => {
       // The page holds the newest rows after the cursor; a full one can leave
       // older missed rows between them and the list.
       if (leavesHole(messagesData, newest, CATCH_UP_LIMIT)) {
-        await reloadNewestPage(conversationId)
+        await reloadNewestPage(conversationId, newest)
         return
       }
 
@@ -304,7 +306,10 @@ export const useDMStore = defineStore('dm', () => {
    * between its snapshot and the join.
    */
   const catchUpCached = (conversationId: string) => {
-    if (realtimeConnectionManager.getSubscriptionStatus(`dm-conversation-${conversationId}`) !== 'connected') {
+    const readAt = messageCache.value.get(conversationId)?.lastFetchedAt
+    const justPrefetched = !!readAt && prefetchedAt.get(conversationId) === readAt && Date.now() - readAt.getTime() < PREFETCH_CURRENT_MS
+    prefetchedAt.delete(conversationId)
+    if (!justPrefetched && realtimeConnectionManager.getSubscriptionStatus(`dm-conversation-${conversationId}`) !== 'connected') {
       rereadAtJoin = conversationId
     }
     if (
@@ -499,6 +504,7 @@ export const useDMStore = defineStore('dm', () => {
    */
   const jumpToMessage = async (messageId: string): Promise<boolean> => {
     if (currentDMMessages.value.some(msg => msg.id === messageId)) {
+      shownInPlace = { id: messageId, at: Date.now() }
       highlightedMessageId.value = messageId
       return true
     }
@@ -514,6 +520,7 @@ export const useDMStore = defineStore('dm', () => {
         debug.warn('Jump target is not a visible message of the conversation:', messageId)
         return false
       }
+      windowSeq++
       const rows = prepareRows(conversationId, window.messages)
       allMessagesLoaded.value = window.allOlderLoaded
       if (window.hasNewer) {
@@ -1673,6 +1680,9 @@ export const useDMStore = defineStore('dm', () => {
   // Newest-page loads started by prefetchConversationMessages, by conversation id.
   const pendingPrefetch = new Map<string, Promise<void>>()
 
+  // Read time of each entry a prefetch made and no open has shown, by conversation id.
+  const prefetchedAt = new Map<string, Date>()
+
   /**
    * Loads a conversation's newest page into messageCache without touching the
    * open conversation, so opening it takes the cache path.
@@ -1696,10 +1706,13 @@ export const useDMStore = defineStore('dm', () => {
           void useServerUsersStore().fetchMultipleUserProfiles(userIds).catch(() => {})
         }
 
+        const readAt = new Date()
+        prefetchedAt.set(conversationId, readAt)
+        const replaced = messageCache.value.get(conversationId)
         evictOldestCache()
         messageCache.value.set(conversationId, {
-          messages: [...formatted],
-          lastFetchedAt: new Date(),
+          messages: withPendingOf(formatted, replaced),
+          lastFetchedAt: readAt,
           oldestMessageId: formatted[0]?.id || null,
           allMessagesLoaded: !hasMore,
           lastModified: new Date(),
@@ -1872,9 +1885,10 @@ export const useDMStore = defineStore('dm', () => {
       if (beforeMessageId === undefined) {
         // Rows realtime delivered and sends made during the read follow the page. A detached
         // list holds history, not arrivals.
-        const merged = hasNewerMessages.value
+        const merged = withPendingOf(hasNewerMessages.value
           ? formattedMessages
-          : mergeTail(formattedMessages, currentDMMessages.value.filter(m => m.conversation_id === conversationId))
+          : mergeTail(formattedMessages, currentDMMessages.value.filter(m => m.conversation_id === conversationId)),
+        messageCache.value.get(conversationId))
         reconcileFrom = pageCursor(formattedMessages)
         currentDMMessages.value = merged
         allMessagesLoaded.value = allLoaded
@@ -1900,7 +1914,7 @@ export const useDMStore = defineStore('dm', () => {
           cached.messages = [...formattedMessages, ...cached.messages]
           cached.oldestMessageId = formattedMessages[0]?.id || cached.oldestMessageId
           cached.allMessagesLoaded = allLoaded
-          cached.lastFetchedAt = new Date()
+          if (cached.lastFetchedAt.getTime()) cached.lastFetchedAt = new Date()
         }
       }
       
@@ -1931,10 +1945,16 @@ export const useDMStore = defineStore('dm', () => {
    * Replaces the list with the conversation's newest page and attaches it to
    * the present. Mirrors useChat.reloadNewestPage.
    */
-  const reloadNewestPage = async (conversationId: string) => {
-    const seq = ++windowSeq
+  const reloadNewestPage = async (conversationId: string, gapAfter?: Pick<Message, 'id' | 'created_at'>) => {
+    const seq = gapAfter ? windowSeq : ++windowSeq
     const { messages: rows, hasMore } = await services.messages.loadConversationMessages(conversationId, { limit: 20 })
     if (seq !== windowSeq || currentConversationId.value !== conversationId || !rows || rows.length === 0) return
+    const kept = gapAfter && Date.now() - shownInPlace.at < JUMP_HOLD_MS ? rowsBeforeGap(currentDMMessages.value, gapAfter) : []
+    if (kept.some(m => m.id === shownInPlace.id)) {
+      currentDMMessages.value = kept
+      hasNewerMessages.value = true
+      return
+    }
     allMessagesLoaded.value = !hasMore
     attachList(conversationId, toConversationMessages(conversationId, rows))
   }
@@ -2510,10 +2530,15 @@ export const useDMStore = defineStore('dm', () => {
   }
 
   const reconcileOnce = async (conversationId: string, from?: Pick<Message, 'id' | 'created_at'>): Promise<number> => {
-    // A detached list holds history; pages toward the present fill it.
-    if (hasNewerMessages.value) return 0
+    // A detached list holds history; pages toward the present fill it. Live rows reach the entry
+    // without the rows skipped here.
+    if (hasNewerMessages.value) {
+      expireCacheEntry(messageCache.value.get(conversationId))
+      return 0
+    }
     try {
-      const after = cursorOf(from ?? gapCursor(currentDMMessages.value))
+      const cursor = from ?? gapCursor(currentDMMessages.value)
+      const after = cursorOf(cursor)
       let query = supabase
         .from('messages')
         .select('*')
@@ -2525,18 +2550,22 @@ export const useDMStore = defineStore('dm', () => {
       if (after) query = query.gt('created_at', after)
 
       const { data: recent, error } = await query
-      if (error || !recent?.length) return 0
+      if (error) throw error
+      if (!recent?.length) return 0
       noteDelivered(recent)
 
       // The oldest rows after the cursor: a full page can leave newer missed rows after it.
       if (recent.length >= CATCH_UP_LIMIT) {
-        if (currentConversationId.value !== conversationId) return 0
-        await reloadNewestPage(conversationId)
+        expireCacheEntry(messageCache.value.get(conversationId))
+        if (currentConversationId.value !== conversationId || hasNewerMessages.value) return 0
+        await reloadNewestPage(conversationId, cursor ?? LIST_START)
         return recent.length
       }
 
-      const missing = recent.filter(
-        (msg: any) => !currentDMMessages.value.some(m => m.id === msg.id),
+      // A jump into the missed rows shows some of them; the entry lacks them all.
+      const entryRows = messageCache.value.get(conversationId)?.messages
+      const missing = recent.filter((msg: any) =>
+        [currentDMMessages.value, entryRows].some(rows => rows && !rows.some(m => m.id === msg.id)),
       )
       if (!missing.length) return 0
 
@@ -2560,8 +2589,14 @@ export const useDMStore = defineStore('dm', () => {
         debug.warn('Failed to process reconciled DM messages:', err)
       }
 
-      // The open conversation may have changed while awaiting fetch/decrypt.
-      if (currentConversationId.value !== conversationId) return 0
+      const cached = messageCache.value.get(conversationId)
+      if (cached) {
+        for (const msg of formatted) if (!cached.messages.some(m => m.id === msg.id)) insertMessageSorted(cached.messages, msg)
+        cached.lastModified = new Date()
+      }
+
+      // The open conversation may have changed, or a jump detached the list, while awaiting fetch/decrypt.
+      if (currentConversationId.value !== conversationId || hasNewerMessages.value) return 0
 
       let added = 0
       for (const msg of formatted) {
@@ -2574,6 +2609,7 @@ export const useDMStore = defineStore('dm', () => {
       return added
     } catch (err) {
       debug.error('DM reconcile failed:', err)
+      expireCacheEntry(messageCache.value.get(conversationId))
       return 0
     }
   }

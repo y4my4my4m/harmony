@@ -106,6 +106,25 @@ describe('AllThreadsModal New thread', () => {
     expect(wrapper.find('.new-thread-error').text()).toMatch(/timed out/i)
   })
 
+  // Chromium sets isComposing on the Escape that cancels a conversion; WebKit sends it just after
+  // compositionend with keyCode 229.
+  it.each([
+    ['Chromium', { key: 'Escape', isComposing: true, keyCode: 229 }, ['compositionstart']],
+    ['WebKit', { key: 'Escape', keyCode: 229 }, ['compositionstart', 'compositionend']],
+  ])('keeps the name on the Escape that cancels a conversion (%s); a plain Escape cancels', async (_engine, key, composition) => {
+    const wrapper = mountModal()
+    await wrapper.find('.new-thread-btn').trigger('click')
+    const name = wrapper.find('#new-thread-name')
+    await name.setValue('Plans')
+    for (const type of composition) await name.trigger(type)
+    await name.trigger('keydown', key)
+    expect((wrapper.find('#new-thread-name').element as HTMLInputElement).value).toBe('Plans')
+    await name.trigger('compositionend')
+    await name.trigger('keydown', { key: 'Escape', keyCode: 27 })
+    expect(wrapper.find('#new-thread-name').exists()).toBe(false)
+    expect(wrapper.emitted('close')).toBeUndefined()
+  })
+
   it('does not submit a blank name', async () => {
     const wrapper = mountModal()
     await wrapper.find('.new-thread-btn').trigger('click')

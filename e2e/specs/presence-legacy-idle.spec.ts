@@ -1,11 +1,11 @@
 // Journey: the desktop app on an instance without presence-platforms (1.9.9) keeps 1.9.9's idle
 // rule (userDataService sendPresence). Such an instance keeps the status of the last heartbeat of
-// any of the account's devices: the app's idle device beats the account's status, as an active
-// device does, and fifteen minutes after its last input sends presence_offline and nothing more
-// until input.
+// any of the account's devices: from five minutes after its last input the app beats Away, as a
+// 1.9.9 tab does, and at fifteen minutes it sends presence_offline and nothing more until input.
 //
-//   the app alone                  fifteen minute beats of status 1, then presence_offline:
-//                                  alice sees bob offline; a key press lists him online at once
+//   the app alone                  minute beats of status 1, from five minutes of status 2, then
+//                                  presence_offline: alice sees bob away, then offline; a key
+//                                  press lists him online at once
 //   the app beside bob's browser   the same requests; bob stays online, nothing is published
 //
 // The app is this page with a stand-in for the Tauri IPC (window.__TAURI_INTERNALS__) and a
@@ -107,7 +107,7 @@ async function appPage(browser: Browser): Promise<Page> {
   return page
 }
 
-/** The app's presence requests: `1` for a heartbeat of status 1, `off` for presence_offline. */
+/** The app's presence requests: a heartbeat's status, `off` for presence_offline. */
 function presenceRequests(page: Page): { take: () => string[] } {
   const seen: string[] = []
   page.on('request', (request) => {
@@ -133,6 +133,15 @@ async function halfMinuteAfterBeat(page: Page, sent: { take: () => string[] }) {
   }
   await page.clock.runFor(30_000)
   await page.waitForTimeout(300)
+}
+
+/**
+ * The requests of fifteen idle minutes from input half a minute after a heartbeat: fifteen minute
+ * beats and the one sent on turning idle, which goes just before or after the beat at 5:30.
+ */
+function expectFifteenIdleMinutes(sent: string[]) {
+  expect(sent.join('')).toMatch(/^1{5,6}2{10,11}$/)
+  expect(sent).toHaveLength(16)
 }
 
 async function idleMinutes(page: Page, minutes: number) {
@@ -166,12 +175,16 @@ test('the app idle on an instance without presence-platforms: offline at fifteen
   await expect.poll(devices, { timeout: 30_000 }).toBe(1)
   await expect.poll(published, { timeout: 30_000 }).toBe('true:1')
 
-  await test.step('alone: fifteen beats of status 1, presence_offline, then nothing until input', async () => {
+  await test.step('alone: Away from five minutes, presence_offline, then nothing until input', async () => {
     await halfMinuteAfterBeat(app, sent)
     await app.keyboard.press('Shift')
     sent.take()
-    await idleMinutes(app, 15)
-    expect(sent.take()).toEqual(Array(15).fill('1'))
+    await idleMinutes(app, 7)
+    await expect.poll(published, { timeout: 15_000 }).toBe('true:2')
+    const away = await bobRow(page)
+    await expect(away.locator('.avatar-status.status-away')).toHaveCount(1)
+    await idleMinutes(app, 8)
+    expectFifteenIdleMinutes(sent.take())
     await idleMinutes(app, 1)
     expect(sent.take()).toEqual(['off'])
     await expect.poll(published, { timeout: 15_000 }).toBe('false:0')
@@ -199,7 +212,7 @@ test('the app idle on an instance without presence-platforms: offline at fifteen
     await app.keyboard.press('Shift')
     sent.take()
     await idleMinutes(app, 15)
-    expect(sent.take()).toEqual(Array(15).fill('1'))
+    expectFifteenIdleMinutes(sent.take())
     await idleMinutes(app, 1)
     expect(sent.take()).toEqual(['off'])
     await expect.poll(devices, { timeout: 15_000 }).toBe(1)

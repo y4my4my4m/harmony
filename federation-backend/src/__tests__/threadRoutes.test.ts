@@ -18,9 +18,6 @@ vi.mock('../config/index.js', () => ({
 vi.mock('../utils/logger.js', () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }))
-vi.mock('../middleware/errorHandler.js', () => ({
-  asyncHandler: (fn: any) => (req: any, res: any, next: any) => fn(req, res, next).catch(next),
-}))
 vi.mock('../services/BlockedInstancesCache.js', () => ({
   BlockedInstancesCache: { isBlocked: (host: string) => host === 'blocked.test' },
 }))
@@ -144,6 +141,9 @@ const rpc = vi.fn(async (name: string, args: any) => {
   }
 })
 
+// Tables whose reads answer with an error, as a database that does not answer.
+let failing = new Set<string>()
+
 // `alias:table!<table>_<fk>_fkey(cols)` embeds the row whose id is the fk column.
 function withEmbeds(table: string, select: string, row: any): any {
   const out = { ...row }
@@ -176,7 +176,8 @@ function query(table: string) {
     eq: (col: string, val: unknown) => { filters.push((r) => r[col] === val); return q },
     order: (col: string, opts?: { ascending?: boolean }) => { sorts.push([col, opts?.ascending !== false]); return q },
     range: (from: number, to: number) => { window = [from, to]; return q },
-    maybeSingle: () => Promise.resolve({ data: rows()[0] ?? null, error: null }),
+    maybeSingle: () => Promise.resolve(failing.has(table)
+      ? { data: null, error: { message: `${table} not read` } } : { data: rows()[0] ?? null, error: null }),
     then: (resolve: any, reject: any) =>
       Promise.resolve(head ? { count: rows().length, data: null, error: null } : { data: rows(), error: null })
         .then(resolve, reject),
@@ -204,10 +205,12 @@ vi.mock('../activitypub/SignatureService.js', async () => {
 })
 
 const { default: threadRouter } = await import('../activitypub/threadRoutes.js')
+const { errorHandler } = await import('../middleware/errorHandler.js')
 
 function app() {
   const a = express()
   a.use('/', threadRouter)
+  a.use(errorHandler)
   return a
 }
 
@@ -228,6 +231,7 @@ function readable(channelId: string, caller: Caller): boolean {
 const isPublicChannel = (channelId: string) => SERVER_OF[channelId] === PUB && EVERYONE[PUB].includes(channelId)
 
 beforeEach(() => {
+  failing = new Set()
   verifySignature.mockClear()
   rpc.mockClear()
 })
@@ -294,6 +298,21 @@ describe('GET /threads/:id', () => {
     }
     expectHidden(await get(`/threads/${REMOTE_THREAD}`, 'host'))
     expect((await get(`/threads/${COPY_POST}`, 'hostGroup')).status).toBe(200)
+  })
+
+  it('answers 503 when the thread, its channel or the copy\'s server could not be read; an absent thread stays 404', async () => {
+    for (const [table, caller, id] of [
+      ['threads', 'host', COPY_POST], ['channels', 'host', COPY_POST], ['servers', 'host', COPY_POST],
+      ['threads', 'vip', THREAD_IN[PRIV_OPEN]], ['channels', 'vip', THREAD_IN[PRIV_OPEN]],
+    ] as const) {
+      failing = new Set([table])
+      const res = await get(`/threads/${id}`, caller)
+      expect([table, caller, res.status]).toEqual([table, caller, 503])
+      expect(res.headers['cache-control']).toBeUndefined()
+    }
+    failing = new Set()
+    expectHidden(await get(`/threads/${UNKNOWN}`, 'host'))
+    expect((await get(`/threads/${COPY_POST}`, 'host')).status).toBe(200)
   })
 
   it('serves ActivityPub only', async () => {

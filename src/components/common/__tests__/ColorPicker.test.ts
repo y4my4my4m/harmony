@@ -140,6 +140,36 @@ describe('ColorPicker', () => {
     expect(w.emitted('update:color')!.at(-1)![0]).toBe('#00ff00')
   })
 
+  it.each([
+    ['#0EA5E9', '#0ea5e9'],
+    ['#f00', '#ff0000'],
+    ['#ff000080', '#ff0000'],
+  ])('leaving the hex field of %s, or Enter in it, without a change emits nothing', async (color, shown) => {
+    const w = mountPicker({ color: '#0000ff' })
+    await w.setProps({ color })
+    const input = w.get('[data-testid="color-hex"]')
+    expect((input.element as HTMLInputElement).value).toBe(shown)
+    await input.trigger('blur')
+    await input.trigger('keydown', { key: 'Enter' })
+    expect(w.emitted('update:color')).toBeUndefined()
+    expect(w.emitted('change')).toBeUndefined()
+    await input.setValue('#00ff00')
+    await input.trigger('blur')
+    expect(w.emitted('update:color')).toEqual([['#00ff00']])
+  })
+
+  it('a hex field left with no colour in it shows the picked one again', async () => {
+    const w = mountPicker({ color: '#ff0000' })
+    const input = w.get('[data-testid="color-hex"]')
+    await input.setValue('#12')
+    await input.trigger('blur')
+    expect((input.element as HTMLInputElement).value).toBe('#ff0000')
+    await input.setValue('#FF0000')
+    await input.trigger('blur')
+    expect((input.element as HTMLInputElement).value).toBe('#ff0000')
+    expect(w.emitted('update:color')).toBeUndefined()
+  })
+
   it('a colour pushed by the parent moves the checked swatch and its Tab stop', async () => {
     const w = mountPicker({ color: '#0EA5E9' })
     await w.setProps({ color: '#ffffff' })

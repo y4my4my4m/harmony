@@ -216,8 +216,11 @@ export async function postMessagesRefused(
 const NEW_MESSAGE_KINDS: ReadonlySet<ChannelWriteKind> = new Set(['message', 'thread_message', 'thread_starter', 'thread_create']);
 
 export type ChannelWriteDecision =
-  /** `forum`: the channel is a forum (channels.type 15). */
-  | { ok: true; userId: string; server: ChannelWriteServer; forum: boolean }
+  /**
+   * `forum`: the channel is a forum (channels.type 15). `unsettled`: a message to a post of a
+   * forum hosted here that is a stub, or that the message opens.
+   */
+  | { ok: true; userId: string; server: ChannelWriteServer; forum: boolean; unsettled?: true }
   /** `temporary`: a lookup failed; the write is not refused, only undecided. */
   | { ok: false; reason: string; temporary?: true };
 
@@ -344,6 +347,7 @@ export async function authorizeChannelWrite(
   if (author.is_suspended === true) return { ok: false, reason: 'suspended' };
 
   const isLocal = server.is_local_server !== false;
+  let unsettled = isLocal && forum && kind === 'thread_starter';
   if (target.relayedBy !== undefined) {
     if (isLocal || !server.ap_id || !sameUrl(target.relayedBy, server.ap_id)) {
       return { ok: false, reason: 'relayed by a Group that does not host the server' };
@@ -396,7 +400,7 @@ export async function authorizeChannelWrite(
     if (forum && kind === 'message') return { ok: false, reason: 'a forum takes posts, not messages' };
     let kindGroups = KIND_PERMISSIONS[kind];
     if (forum && kind === 'thread_create') kindGroups = [['SEND_MESSAGES']];
-    if (forum && kind === 'thread_starter') kindGroups = [UNSETTLED_POST_MESSAGE];
+    if (unsettled) kindGroups = [UNSETTLED_POST_MESSAGE];
     if (kind === 'thread_message' && target.threadId) {
       const { data: needed, error: neededError } = await supabase.rpc('channel_send_permission', {
         p_thread_id: target.threadId,
@@ -407,7 +411,8 @@ export async function authorizeChannelWrite(
       if (forum && needed !== 'MANAGE_THREADS') {
         const role = await postRole(supabase, target.threadId, author.id);
         if (role === null) return undecided('post');
-        if (role === 'unsettled') kindGroups = [UNSETTLED_POST_MESSAGE];
+        unsettled = role === 'unsettled';
+        if (unsettled) kindGroups = [UNSETTLED_POST_MESSAGE];
         if (role === 'starter') kindGroups = [['SEND_MESSAGES']];
       }
     }
@@ -422,7 +427,7 @@ export async function authorizeChannelWrite(
     }
   }
 
-  return { ok: true, userId: author.id, server: server as ChannelWriteServer, forum };
+  return { ok: true, userId: author.id, server: server as ChannelWriteServer, forum, ...(unsettled ? { unsettled } : {}) };
 }
 
 /**
