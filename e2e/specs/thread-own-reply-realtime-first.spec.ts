@@ -85,19 +85,20 @@ for (const view of ['panel', 'full'] as const) {
     const list = scope.locator('[data-testid="message-list"]')
     await expect(list.getByText(`earlier in ${name}`)).toHaveCount(1, { timeout: 30_000 })
 
-    // The insert is stored; its answer waits until realtime has placed the row.
+    // The insert is stored; its answer waits until realtime has placed the row. No `times`: it
+    // counts the thread's own message reads, which fall back here.
     let stored: Record<string, any> | null = null
     let releaseAnswer!: () => void
     const answerHeld = new Promise<void>((resolve) => { releaseAnswer = resolve })
     await page.route('**/rest/v1/messages*', async (route: Route) => {
       const request = route.request()
-      if (request.method() !== 'POST' || !(request.postData() ?? '').includes(threadId)) return route.fallback()
+      if (stored || request.method() !== 'POST' || !(request.postData() ?? '').includes(threadId)) return route.fallback()
       const response = await route.fetch()
       const body = await response.json()
       stored = Array.isArray(body) ? body[0] : body
       await answerHeld
       await route.fulfill({ response, json: body })
-    }, { times: 1 })
+    })
 
     const editor = scope.locator('[data-testid="message-input"] .rich-text-editor')
     await editor.click()
