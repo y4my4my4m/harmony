@@ -138,7 +138,12 @@ test('a phone opened after ten minutes suspended sends no idle heartbeat and sho
     await phone.waitForTimeout(1_000)
     await phone.clock.runFor(60_000)
     await expect.poll(published, { timeout: 15_000 }).toBe('true:2:false')
-    expect(beats.take().filter((idle) => idle)).toHaveLength(1)
+    // The request event can reach the test after the row it wrote: poll the capture too.
+    const sent: boolean[] = []
+    await expect.poll(() => {
+      sent.push(...beats.take())
+      return sent.filter((idle) => idle).length
+    }, { timeout: 5_000 }).toBe(1)
   })
 
   await test.step('then suspended past the idle window and opened ten minutes later: online at once', async () => {
