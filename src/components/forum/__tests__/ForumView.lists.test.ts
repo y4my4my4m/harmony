@@ -339,10 +339,11 @@ describe('ForumView lists', () => {
     await flushPromises()
     expect(ids(wrapper, 'forum-posts')).toEqual(['p1', 'p2', 'p3', 'p4'])
 
-    // p4, the oldest loaded post, takes a reply; a new post opens and its thread:insert reads the first page again.
+    // p4, the oldest loaded post, takes a reply; a post with a message this client never listed
+    // arrives and reads the first page again.
     Object.assign(rows[3], { last_message_at: at(9), sort_at: at(9) })
     rows.push(post('new', 'f1', { created_at: at(10), last_message_at: at(10), sort_at: at(10) }))
-    useThreadsStore().upsert({ id: 'new', channel_id: 'f1', name: 'new', archived: false, created_at: at(10) })
+    useThreadsStore().upsert({ id: 'new', channel_id: 'f1', name: 'new', archived: false, created_at: at(10), message_count: 1 })
     await nextTick()
     await vi.advanceTimersByTimeAsync(500)
     await flushPromises()

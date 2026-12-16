@@ -129,9 +129,7 @@ class ThreadService {
 
     if (error || !data) {
       debug.error('Failed to create thread:', error)
-      const err: any = new Error(error?.message || 'create_thread returned no id')
-      err.code = 'THREAD_CREATE_FAILED'
-      throw err
+      throw threadCreateError(error, 'create_thread returned no id')
     }
     return data as string
   }
@@ -148,9 +146,7 @@ class ThreadService {
 
     if (error || !data) {
       debug.error('Failed to create channel thread:', error)
-      const err: any = new Error(error?.message || 'create_channel_thread returned no id')
-      err.code = 'THREAD_CREATE_FAILED'
-      throw err
+      throw threadCreateError(error, 'create_channel_thread returned no id')
     }
     return data as string
   }
@@ -1065,6 +1061,38 @@ class ThreadService {
     }
   }
 
+  /**
+   * First message of each thread, as list_forum_posts reads a post's starter: the earliest by
+   * (created_at, id) that is not the server's own, readable, with its bot author. One read of at
+   * most `held` rows (the messages the threads hold together, 100 at most); a thread whose first
+   * message lies past them is absent from the answer.
+   */
+  async firstMessages(threadIds: string[], held: number): Promise<Map<string, Message>> {
+    const found = new Map<string, Message>()
+    if (!threadIds.length) return found
+    const { data, error } = await supabase
+      .from('messages')
+      .select('*')
+      .in('thread_id', threadIds)
+      .not('is_system', 'is', true)
+      .order('created_at', { ascending: true })
+      .order('id', { ascending: true })
+      .limit(Math.min(Math.max(held, threadIds.length), 100))
+    if (error) throw error
+    const firsts: Message[] = []
+    const seen = new Set<string>()
+    for (const row of (data ?? []) as Message[]) {
+      if (!row.thread_id || seen.has(row.thread_id)) continue
+      seen.add(row.thread_id)
+      firsts.push(row)
+    }
+    const readable = await this.readableMessages(firsts)
+    for (const message of await Promise.all(readable.map((m) => this.withBotAuthor(m)))) {
+      if (message.thread_id) found.set(message.thread_id, message)
+    }
+    return found
+  }
+
   // Utility Methods
 
   /**
@@ -1178,6 +1206,22 @@ class ThreadService {
 /** A standalone thread's parent: its own 'started a thread' notice, not a message to show. */
 export function isThreadNoticeParent(message?: Pick<Message, 'is_system' | 'metadata'> | null): boolean {
   return !!message?.is_system && (message.metadata as { type?: string } | null | undefined)?.type === 'thread_created'
+}
+
+/**
+ * A refused create_thread or create_channel_thread. The database error's message, details and
+ * hint stay as raised: an AutoMod block carries the rule's notice in details and its block message
+ * in hint (automod_thread_name_guard), which moderationRejectionFromError reads.
+ */
+function threadCreateError(
+  error: { message?: string; details?: string | null; hint?: string | null } | null,
+  fallback: string,
+): Error {
+  return Object.assign(new Error(error?.message || fallback), {
+    code: 'THREAD_CREATE_FAILED',
+    details: error?.details ?? null,
+    hint: error?.hint ?? null,
+  })
 }
 
 /** sanitize_entity_name('100', 'required') on threads.name. */

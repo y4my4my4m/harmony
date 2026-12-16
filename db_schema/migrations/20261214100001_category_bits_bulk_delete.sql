@@ -9,7 +9,10 @@
 --                                 preference MANAGE_THREADS (bit 32) keeps its stored value unless
 --                                 the save changes MANAGE_CHANNELS (bit 2) in that mask; then it
 --                                 follows MANAGE_CHANNELS. A mask that takes MANAGE_THREADS that way
---                                 clears it from the other: a template row holds no bit in both.
+--                                 clears it from the other: a template row holds no bit in both. An
+--                                 allow takes it that way only from a caller who may grant it (the
+--                                 owner, ADMINISTRATOR or MANAGE_THREADS); from any other it keeps
+--                                 the stored bit.
 --   tg_profile_message_counter    DELETE: one UPDATE per author per statement, from the transition
 --                                 table, in author order. GREATEST(n - k, 0) equals k single
 --                                 decrements floored at 0. trg_profile_message_counter_del is a
@@ -54,6 +57,7 @@ DECLARE
     v_old_deny bigint;
     v_allow_moved boolean;
     v_deny_moved boolean;
+    v_grants_threads boolean;
     v_preferred bigint;
     v_named bigint;
     v_key text;
@@ -156,7 +160,15 @@ BEGIN
         v_allow := (v_allow & v_named) | (v_old_allow & ~v_named);
         v_deny := (v_deny & v_named) | (v_old_deny & ~v_named);
         IF v_allow_moved THEN
-            v_allow := (v_allow & ~c_threads) | ((v_allow & 4) << 30);
+            IF (v_allow & 4) <> 0 AND (v_old_allow & c_threads) = 0 AND v_grants_threads IS NULL THEN
+                v_grants_threads := v_outranks
+                    OR (SELECT COALESCE((p ->> 'ADMINISTRATOR')::boolean, false)
+                               OR COALESCE((p ->> 'MANAGE_THREADS')::boolean, false)
+                          FROM public.get_user_permissions(v_me, v_server) p);
+            END IF;
+            v_allow := (v_allow & ~c_threads)
+                       | CASE WHEN (v_old_allow & c_threads) <> 0 OR v_grants_threads IS NOT FALSE
+                              THEN (v_allow & 4) << 30 ELSE 0 END;
             v_deny := v_deny & ~(v_allow & c_threads);
         END IF;
         IF v_deny_moved THEN
@@ -263,8 +275,7 @@ BEGIN
 END;
 $$;
 
-DROP TRIGGER IF EXISTS trg_profile_message_counter_del ON public.messages;
-CREATE TRIGGER trg_profile_message_counter_del
+CREATE OR REPLACE TRIGGER trg_profile_message_counter_del
     AFTER DELETE ON public.messages
     REFERENCING OLD TABLE AS old_rows
     FOR EACH STATEMENT EXECUTE FUNCTION public.tg_profile_message_counter();

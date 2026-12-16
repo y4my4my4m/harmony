@@ -228,7 +228,7 @@ import Icon from '@/components/common/Icon.vue';
 import EncryptedGlyphPreview from '@/components/encryption/EncryptedGlyphPreview.vue';
 import { runtimeConfig } from '@/services/runtimeConfig';
 import { isMassMentionWord } from '@/utils/massMentions';
-import { roleMentionColor } from '@/utils/roleMentions';
+import { rolePillStyle } from '@/utils/roleMentions';
 import { emojiSequenceRegex } from '@/utils/unicodeEmoji';
 
 interface Props {
@@ -373,10 +373,7 @@ const isFederatedMention = (part: MessagePart): boolean => !!mentionSuffix(part)
 const { t } = useI18n();
 
 /** Role colour on every role pill, the default grey included: a person's pill is never coloured. */
-const roleMentionStyle = (roleColor: string | null | undefined) => {
-  const color = roleMentionColor(roleColor);
-  return { color, background: color + '1a' };
-};
+const roleMentionStyle = (roleColor: string | null | undefined) => rolePillStyle(roleColor);
 
 /** A user pill whose name would read as @everyone or @here shows the handle, unlike the role pill. */
 const readsAsMassMention = (part: MessagePart): boolean => {

@@ -129,8 +129,8 @@
                   :key="role.id"
                   class="role-badge"
                   :style="{ 
-                    backgroundColor: role.color,
-                    borderColor: role.color + '33',
+                    backgroundColor: roleColor(role.color) ?? undefined,
+                    borderColor: roleColorWithAlpha(role.color, '33') ?? undefined,
                     color: roleLabelColor(role.color)
                   }"
                 >
@@ -454,7 +454,7 @@ import { useActivityPubStore } from '../stores/useActivityPub'
 import { useServerChannelStore } from '../stores/useServerChannel'
 import { instanceStaffBadge, type InstanceStaffBadge } from '@/utils/instanceBadge'
 import { useUserData, DEFAULT_USER_COLOR } from '@/composables/useUserData'
-import { profileColor } from '@/utils/profileColor'
+import { profileColor, roleColor, roleColorWithAlpha } from '@/utils/profileColor'
 import { contrastRatio } from '@/utils/colorUtils'
 import { useLayoutState } from '@/composables/useLayoutState'
 import { getBannerUrl, getRawBannerUrl } from '@/utils/bannerUtils'

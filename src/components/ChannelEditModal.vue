@@ -73,7 +73,10 @@
                 type="text"
                 class="form-input"
                 @input="onNameInput"
-                @keydown.enter="saveChanges"
+                @keydown.enter="onNameEnter"
+                @compositionstart="nameIme.compositionStart()"
+                @compositionend="nameIme.compositionEnd($event)"
+                @blur="nameIme.reset()"
                 ref="nameInput"
               />
               <div class="character-count" aria-hidden="true">{{ nameLength(editedName) }}/{{ NAME_MAX_LENGTH }}</div>
@@ -167,7 +170,7 @@
                       :checked="getPermState(role.id, Permission.VIEW_CHANNEL) === 'allow'"
                       @change="setRoleCanView(role.id, ($event.target as HTMLInputElement).checked)"
                     />
-                    <span class="role-color-dot" :style="{ background: role.color || '#99aab5' }" aria-hidden="true"></span>
+                    <span class="role-color-dot" :style="{ background: roleColor(role.color) ?? '#99aab5' }" aria-hidden="true"></span>
                     <span>{{ role.name }}</span>
                   </label>
                   <span v-if="assignableRoles.length === 0" class="private-desc">{{ t('channel.private.noRoles') }}</span>
@@ -187,15 +190,18 @@
             />
           </template>
 
-          <!-- Forum tab -->
-          <template v-else-if="activeTab === 'forum'">
-            <ForumSettingsSection v-if="channel" :channel-id="channel.id" />
-          </template>
-
           <!-- Webhooks tab -->
           <template v-else-if="activeTab === 'webhooks'">
             <ChannelWebhooksSection v-if="channel" :channel-id="channel.id" :forum="isForum" />
           </template>
+
+          <!-- Forum tab -->
+          <ForumSettingsSection
+            v-if="channel && forumTabOpened"
+            v-show="activeTab === 'forum'"
+            ref="forumSection"
+            :channel-id="channel.id"
+          />
         </div>
 
         <div class="modal-footer">
@@ -238,6 +244,8 @@ import { useServerChannelStore } from '@/stores/useServerChannel'
 import HashTagIcon from '@/components/icons/HashTag.vue'
 import ForumSettingsSection from '@/components/forum/ForumSettingsSection.vue'
 import { isForumChannel } from '@/utils/forumChannel'
+import { roleColor } from '@/utils/profileColor'
+import { createImeKeyFilter } from '@/utils/editorShortcuts'
 import SpeakerIcon from '@/components/icons/Speaker.vue'
 import Icon from '@/components/common/Icon.vue'
 import ToggleSwitch from '@/components/common/ToggleSwitch.vue'
@@ -313,7 +321,11 @@ const slowmodeSpoken = computed(() => formatSlowmode(t, editedSlowmode.value, 'l
 // The name follows its type's rule (utils/channelName.ts) as it is typed. A name left untouched
 // is saved as it is.
 // The cap counts code points, as char_length does; maxlength would count UTF-16 units.
+// Text of an open composition stays as typed: writing the field cancels the composition. The
+// input event v-model dispatches at compositionend carries no isComposing and formats the
+// committed text.
 const onNameInput = (event: Event) => {
+  if ((event as InputEvent).isComposing) return
   editedName.value = clipName(formatChannelNameFor(props.channel?.type, editedName.value))
   const input = event.target as HTMLInputElement
   if (input.value !== editedName.value) input.value = editedName.value
@@ -326,6 +338,12 @@ const nameToSave = computed(() => {
 const isValidName = computed(() => {
   return nameToSave.value.length > 0 && nameLength(nameToSave.value) <= NAME_MAX_LENGTH
 })
+
+// Enter that commits an input method's conversion stays in the field (ImeKeyFilter).
+const nameIme = createImeKeyFilter()
+const onNameEnter = (event: KeyboardEvent) => {
+  if (!nameIme.isImeKey(event)) void saveChanges()
+}
 
 // General-tab values as loaded, for the unsaved-changes check.
 const savedGeneral = ref({ name: '', description: '', slowmodeIndex: 0 })
@@ -342,7 +360,7 @@ const closeModal = () => {
 let closePrompt: Promise<void> | null = null
 function requestClose() {
   if (closePrompt) return
-  if (!generalDirty.value && !permissionsDirty.value) {
+  if (!generalDirty.value && !permissionsDirty.value && !forumDirty.value) {
     closeModal()
     return
   }
@@ -457,6 +475,16 @@ const tabs = computed(() => {
   return list
 })
 const activeTab = ref<ChannelEditTab>('general')
+
+// The Forum tab's section stays mounted from its first visit until the dialog closes or shows
+// another channel; requestClose reads its draft.
+const forumSection = ref<InstanceType<typeof ForumSettingsSection> | null>(null)
+const forumTabOpened = ref(false)
+const forumDirty = computed(() => !!forumSection.value?.dirty)
+watch([() => props.show, () => props.channel?.id, activeTab], ([visible, channelId], before) => {
+  if (!visible || channelId !== before?.[1]) forumTabOpened.value = false
+  if (visible && activeTab.value === 'forum') forumTabOpened.value = true
+}, { immediate: true })
 
 const { onKeydown: onTabsKeydown } = useRovingTabindex(tablistEl, {
   itemSelector: '[role="tab"]',

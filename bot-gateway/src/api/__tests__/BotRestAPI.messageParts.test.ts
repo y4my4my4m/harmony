@@ -137,12 +137,15 @@ describe('GET /channels/:id/messages content_raw', () => {
     expect(JSON.stringify(mocks.createSignedUrls.mock.calls)).not.toContain('gone.png')
   })
 
-  it('reads one thread with thread_id and refuses a malformed one', async () => {
+  it('reads one thread with thread_id, and no message for a thread_id that names no thread', async () => {
     const res = await supertest(app()).get(`/api/v1/channels/${GENERAL}/messages`).query({ thread_id: THREAD })
     expect(res.status).toBe(200)
     expect(res.body.map((m: { id: string }) => m.id)).toEqual([msg(5)])
-    expect((await supertest(app()).get(`/api/v1/channels/${GENERAL}/messages`).query({ thread_id: 'nope' })).status).toBe(400)
-    expect((await supertest(app()).get(`/api/v1/channels/${GENERAL}/messages`).query({ thread_id: [THREAD, THREAD] })).status).toBe(400)
+    const malformed = [
+      await supertest(app()).get(`/api/v1/channels/${GENERAL}/messages`).query({ thread_id: 'nope' }),
+      await supertest(app()).get(`/api/v1/channels/${GENERAL}/messages`).query({ thread_id: [THREAD, THREAD] }),
+    ]
+    expect(malformed.map((r) => [r.status, r.body])).toEqual([[200, []], [200, []]])
   })
 
   it('carries content_raw on GET /messages/:id and the Discord-id lookup', async () => {

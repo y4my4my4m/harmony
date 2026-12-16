@@ -10,6 +10,7 @@ import {
   botCanSeeChannel,
   botCanWriteChannel,
   botChannelMask,
+  botManagesChannel,
   botManagesThreads,
   grantableRoleBits,
   installMask,
@@ -34,6 +35,10 @@ describe('installMask', () => {
     expect(installMask({ read_messages: true, manage_channels: true, manage_roles: true })).toBe(
       permissionMask('VIEW_CHANNEL', 'READ_MESSAGE_HISTORY', 'MANAGE_CHANNELS', 'MANAGE_THREADS', 'MANAGE_ROLES'),
     )
+  })
+
+  it('gives send_messages the thread bits Discord\'s @everyone holds by default', () => {
+    expect(installMask({ send_messages: true })).toBe(permissionMask('SEND_MESSAGES', 'SEND_MESSAGES_IN_THREADS', 'CREATE_PUBLIC_THREADS'))
   })
 
   it('reads absent or non-true flags as not granted', () => {
@@ -140,6 +145,16 @@ describe('botCanWriteChannel', () => {
     expect(botCanWriteChannel({ read_messages: true, allowed_channel_ids: [CHANNEL] }, open, CHANNEL, 'send_messages')).toBe(false)
   })
 
+  it('checks the bit a message needs where it goes in place of the flag\'s own', () => {
+    const IN_THREADS = permissionMask('SEND_MESSAGES_IN_THREADS')
+    const threadsDenied = { ...open, permissions: 0n, deny: IN_THREADS }
+    expect(botCanWriteChannel(READER, open, CHANNEL, 'send_messages', IN_THREADS)).toBe(true)
+    expect(botCanWriteChannel(READER, threadsDenied, CHANNEL, 'send_messages', IN_THREADS)).toBe(false)
+    expect(botCanWriteChannel(READER, threadsDenied, CHANNEL, 'send_messages')).toBe(true)
+    expect(botCanWriteChannel({ ...READER, allowed_channel_ids: [CHANNEL] }, threadsDenied, CHANNEL, 'send_messages', IN_THREADS)).toBe(true)
+    expect(botCanWriteChannel({ read_messages: true }, open, CHANNEL, 'send_messages', IN_THREADS)).toBe(false)
+  })
+
   it('needs visibility alone without a flag', () => {
     expect(botCanWriteChannel({}, open, CHANNEL, null)).toBe(true)
     expect(botCanWriteChannel({}, hidden, CHANNEL, null)).toBe(false)
@@ -168,6 +183,24 @@ describe('botManagesThreads', () => {
   it('needs the channel visible', () => {
     expect(botManagesThreads(manager, { ...open, deny: VIEW_CHANNEL }, CHANNEL)).toBe(false)
     expect(botManagesThreads({ ...manager, allowed_channel_ids: [OTHER_CHANNEL] }, open, CHANNEL)).toBe(false)
+  })
+})
+
+describe('botManagesChannel', () => {
+  const MANAGE_CHANNELS = permissionMask('MANAGE_CHANNELS')
+  const manager = { ...READER, manage_channels: true }
+
+  it('needs the manage_channels flag and the bit', () => {
+    expect(botManagesChannel(manager, open, CHANNEL)).toBe(true)
+    expect(botManagesChannel(READER, open, CHANNEL)).toBe(false)
+    expect(botManagesChannel(READER, { ...open, allow: MANAGE_CHANNELS }, CHANNEL)).toBe(false)
+    expect(botManagesChannel(manager, { ...open, deny: MANAGE_CHANNELS }, CHANNEL)).toBe(false)
+  })
+
+  it('holds in a listed channel whatever @everyone\'s override denies, and needs the channel visible', () => {
+    expect(botManagesChannel({ ...manager, allowed_channel_ids: [CHANNEL] }, { ...open, deny: MANAGE_CHANNELS | VIEW_CHANNEL }, CHANNEL)).toBe(true)
+    expect(botManagesChannel(manager, { ...open, deny: VIEW_CHANNEL }, CHANNEL)).toBe(false)
+    expect(botManagesChannel({ ...manager, allowed_channel_ids: [OTHER_CHANNEL] }, open, CHANNEL)).toBe(false)
   })
 })
 

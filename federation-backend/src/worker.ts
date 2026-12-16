@@ -22,6 +22,7 @@ import { startVoiceParticipantSweep, stopVoiceParticipantSweep } from './service
 import { startVoicePresenceRefresh, stopVoicePresenceRefresh } from './services/voicePresenceRefresh.js';
 
 let deliveryRetryIntervalId: ReturnType<typeof setInterval> | null = null;
+let deliveryPruneIntervalId: ReturnType<typeof setInterval> | null = null;
 let notificationListener: NotificationListener | null = null;
 
 export async function startWorker(): Promise<void> {
@@ -103,6 +104,15 @@ export async function startWorker(): Promise<void> {
 
   logger.info('Delivery queue retry processor started (30s interval)');
 
+  deliveryPruneIntervalId = setInterval(async () => {
+    try {
+      const pruned = await DeliveryQueue.pruneFinished();
+      if (pruned > 0) logger.info(`Delivery queue: ${pruned} finished deliveries pruned`);
+    } catch (error) {
+      logger.error('Failed to prune the delivery queue:', error);
+    }
+  }, 5 * 60_000);
+
   startVoiceParticipantSweep();
   startVoicePresenceRefresh();
   logger.info('Harmony Federation Worker is ready');
@@ -114,6 +124,10 @@ export async function stopWorker(): Promise<void> {
   if (deliveryRetryIntervalId) {
     clearInterval(deliveryRetryIntervalId);
     deliveryRetryIntervalId = null;
+  }
+  if (deliveryPruneIntervalId) {
+    clearInterval(deliveryPruneIntervalId);
+    deliveryPruneIntervalId = null;
   }
   stopVoiceParticipantSweep();
   stopVoicePresenceRefresh();

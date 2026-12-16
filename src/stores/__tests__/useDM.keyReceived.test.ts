@@ -71,4 +71,29 @@ describe('useDM re-decrypt on megolm-key-received', () => {
       expect(store.currentDMMessages.map((m: any) => m.id)).toEqual(['b1', 'b2'])
     })
   }
+
+  it('an edit applied in place during the pass stays, in the list and in the cache', async () => {
+    // processMessageDecryption reads the rows as they are when the pass starts.
+    decrypt.mockImplementation((messages: any[]) => {
+      const out = messages.map((m) => (m.encrypted ? { ...m, decrypted: true } : m))
+      return new Promise((resolve) => { release = () => resolve(out) })
+    })
+    const store = useDMStore()
+    store.currentConversationId = 'conv-a'
+    store.currentDMMessages = []
+    store.addMessageToCache({ ...row('a1', 'conv-a', true), created_at: new Date(1) })
+    store.addMessageToCache({ ...row('a2', 'conv-a', true), created_at: new Date(2) })
+
+    const pass = store.reprocessEncryptedDMMessages('conv-a')
+    const edited = { ...row('a2', 'conv-a', true), decrypted: true, content: [{ type: 'text', text: 'edited' }] }
+    store.updateMessageInCache('a2', edited)
+    release()
+    await new Promise((r) => setTimeout(r, 0))
+    store.updateMessageInCache('a1', { ...row('a1', 'conv-a', true), decrypted: true, content: [{ type: 'text', text: 'edited-1' }] })
+    release()
+    await pass
+
+    expect(store.currentDMMessages.map((m: any) => m.content[0].text)).toEqual(['edited-1', 'edited'])
+    expect(store.cachedConversation('conv-a')!.messages.map((m: any) => m.content[0].text)).toEqual(['edited-1', 'edited'])
+  })
 })

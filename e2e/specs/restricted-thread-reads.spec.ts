@@ -1,6 +1,7 @@
 // Journey: a thread change in a channel some members cannot view reaches every member of the
 // server as ids only, and a member reads the thread back. A member who cannot view the channel
-// reads nothing; a thread of a channel the member views is read.
+// reads nothing; a thread of a channel the member views, held in the open channel's thread list,
+// is read.
 //
 // Realtime here is FakeRealtime: the e2e stack runs none. It sends the events as
 // broadcast_thread_change does on the server's structure topic.
@@ -76,7 +77,10 @@ test('a restricted thread event is read back only for a channel the member views
   })
 
   await signIn(page, member)
-  await openChannel(page, server.id, server.generalChannelId)
+  const threadList = page.waitForResponse((r) => decodeURIComponent(r.url()).includes('/rest/v1/threads?')
+    && decodeURIComponent(r.url()).includes(`channel_id=eq.${viewed}`), { timeout: 30_000 })
+  await openChannel(page, server.id, viewed)
+  await (await threadList).finished()
   await expect(page.locator(`.channel-sidebar .channel-wrapper[data-channel-id="${viewed}"]`)).toHaveCount(1, { timeout: 15_000 })
   await expect(page.locator(`.channel-sidebar .channel-wrapper[data-channel-id="${hidden}"]`)).toHaveCount(0)
   const topic = `realtime:server-structure:${server.id}`

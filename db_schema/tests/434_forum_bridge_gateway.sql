@@ -1,7 +1,7 @@
 -- The bot gateway's forum feeds, bridged renames and post starts (20261203200001_forum_bridge_feed.sql).
 --
 -- Fixture server_1 (alice owns it) and #general. Added: forums help and ideas with tags question
--- and solved (moderated); bridge434 running a Discord bridge on server_1 that pairs help and
+-- and solved (moderated); bridge434, installed with manage_channels, running a Discord bridge on server_1 that pairs help and
 -- #general, with a running history import of help; bot434, a bot with no bridge. Discord users:
 -- dana (...9001) opted out; eve (...9002), gus (...9004) and hank (...9005) opt out during the
 -- file; finn (...9003) at its end.
@@ -20,6 +20,8 @@ INSERT INTO public.forum_tags (id, channel_id, name, moderated, position) VALUES
 INSERT INTO public.bots (id, username, display_name, owner_id, is_public, bot_type) VALUES
   ('f434b000-0000-0000-0000-000000000001', 'bot434', 'Helper', '11111111-0000-0000-0000-000000000001', false, NULL),
   ('f434b000-0000-0000-0000-000000000002', 'bridge434', 'Bridge', '11111111-0000-0000-0000-000000000001', false, 'bridge');
+INSERT INTO public.bot_server_permissions (bot_id, server_id, installed_by, is_active, read_messages, send_messages, manage_channels)
+VALUES ('f434b000-0000-0000-0000-000000000002', '55555555-0000-0000-0000-000000000005', '11111111-0000-0000-0000-000000000001', true, true, true, true);
 INSERT INTO public.discord_bridges (id, server_id, mode, bot_id, discord_guild_id, created_by)
 VALUES ('f434d000-0000-0000-0000-000000000001', '55555555-0000-0000-0000-000000000005', 'self',
         'f434b000-0000-0000-0000-000000000002', '900000000000000434', '11111111-0000-0000-0000-000000000001');

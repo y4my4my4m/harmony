@@ -80,12 +80,14 @@ export type InstallRow = Record<string, unknown>
 // lack (view_channels, read_message_history, manage_roles, ...); an absent column reads as false.
 // send_tts_messages, change_nickname and manage_nicknames have no role-permission bit.
 // manage_channels carries MANAGE_THREADS: no install flag names that bit, and 20261203100001 gives
-// it to every role holding MANAGE_CHANNELS.
+// it to every role holding MANAGE_CHANNELS. send_messages carries SEND_MESSAGES_IN_THREADS and
+// CREATE_PUBLIC_THREADS, which Discord's @everyone holds by default; a channel override denying
+// them holds for bots as for members.
 const INSTALL_FLAG_BITS: Readonly<Record<string, bigint>> = {
   read_messages: permissionMask('VIEW_CHANNEL', 'READ_MESSAGE_HISTORY'),
   view_channels: permissionMask('VIEW_CHANNEL'),
   read_message_history: permissionMask('READ_MESSAGE_HISTORY'),
-  send_messages: permissionMask('SEND_MESSAGES'),
+  send_messages: permissionMask('SEND_MESSAGES', 'SEND_MESSAGES_IN_THREADS', 'CREATE_PUBLIC_THREADS'),
   manage_messages: permissionMask('MANAGE_MESSAGES'),
   embed_links: permissionMask('EMBED_LINKS'),
   attach_files: permissionMask('ATTACH_FILES'),
@@ -194,20 +196,23 @@ export type ChannelWriteFlag = keyof typeof CHANNEL_WRITE_BITS
 
 /**
  * A write in the channel: botCanSeeChannel, and for a flag, the install's flag and either the
- * channel listed in allowed_channel_ids or the flag's bit in botChannelMask. A null flag is a
- * write needing visibility alone, such as deleting the bot's own message.
+ * channel listed in allowed_channel_ids or `bit` in botChannelMask. `bit` is the flag's own, or
+ * the bit a message needs where it goes (channel_send_permission): SEND_MESSAGES_IN_THREADS for a
+ * reply in a thread, CREATE_PUBLIC_THREADS for a thread outside a forum. A null flag is a write
+ * needing visibility alone, such as deleting the bot's own message.
  */
 export function botCanWriteChannel(
   install: InstallRow,
   layer: EveryoneLayer,
   channelId: string,
   flag: ChannelWriteFlag | null,
+  bit: bigint | null = flag === null ? null : CHANNEL_WRITE_BITS[flag],
 ): boolean {
   if (!botCanSeeChannel(install, layer, channelId)) return false
   if (flag === null) return true
   if (install[flag] !== true) return false
   if (installGrantsChannel(install, channelId)) return true
-  return (botChannelMask(install, layer, channelId) & CHANNEL_WRITE_BITS[flag]) !== 0n
+  return bit !== null && (botChannelMask(install, layer, channelId) & bit) !== 0n
 }
 
 const MANAGE_THREADS = permissionMask('MANAGE_THREADS')
@@ -221,6 +226,20 @@ export function botManagesThreads(install: InstallRow, layer: EveryoneLayer, cha
   if (!botCanSeeChannel(install, layer, channelId)) return false
   if (install.manage_channels === true && installGrantsChannel(install, channelId)) return true
   return (botChannelMask(install, layer, channelId) & MANAGE_THREADS) !== 0n
+}
+
+const MANAGE_CHANNELS = permissionMask('MANAGE_CHANNELS')
+
+/**
+ * The bot manages the channel, which a forum's settings and tags need (save_forum_tags):
+ * botCanSeeChannel, the install's manage_channels flag, and MANAGE_CHANNELS in botChannelMask or
+ * the channel listed in allowed_channel_ids.
+ */
+export function botManagesChannel(install: InstallRow, layer: EveryoneLayer, channelId: string): boolean {
+  if (!botCanSeeChannel(install, layer, channelId)) return false
+  if (install.manage_channels !== true) return false
+  if (installGrantsChannel(install, channelId)) return true
+  return (botChannelMask(install, layer, channelId) & MANAGE_CHANNELS) !== 0n
 }
 
 // Bits a bot may set on a role: the install's and @everyone's, which every member already holds.

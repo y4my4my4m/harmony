@@ -114,7 +114,8 @@ function fakeSupabase() {
           const res = { data: stored, error: null }
           // PostgREST: insert().select() resolves to an array; .single() to the row.
           const rows = { data: [stored], error: null }
-          return {
+          const inserted: any = {
+            setHeader() { return inserted },
             select: () => ({
               single: () => Promise.resolve(res),
               maybeSingle: () => Promise.resolve(res),
@@ -122,6 +123,7 @@ function fakeSupabase() {
             }),
             then: (resolve: any) => resolve(res),
           }
+          return inserted
         },
         upsert(row: Row) {
           ;(tables[table] ??= []).push({ id: `row-${nextId++}`, ...row })

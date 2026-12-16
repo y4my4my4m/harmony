@@ -112,8 +112,7 @@ $$;
 
 REVOKE ALL ON FUNCTION public.capture_deleted_thread_messages() FROM PUBLIC, anon, authenticated;
 
-DROP TRIGGER IF EXISTS "A_threads_capture_deleted_messages" ON public.threads;
-CREATE TRIGGER "A_threads_capture_deleted_messages"
+CREATE OR REPLACE TRIGGER "A_threads_capture_deleted_messages"
     AFTER DELETE ON public.threads
     FOR EACH ROW EXECUTE FUNCTION public.capture_deleted_thread_messages();
 

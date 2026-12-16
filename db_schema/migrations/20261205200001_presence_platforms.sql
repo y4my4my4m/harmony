@@ -8,6 +8,11 @@
 --   user_presence.status       the status the user chose, one for the account: 1 online, 2 away,
 --                              3 busy, 4 invisible
 --
+-- A device is live 150 s after its last heartbeat, 390 s while idle: an idle client whose last
+-- input is 15 minutes old beats every 300 s (userDataService), and 390 s covers that and 90 s of
+-- timer delay in a hidden page. The same window holds in presence_state, presence_publish,
+-- presence_sweep and @here (handle_role_mention_notifications, 20261216100004).
+--
 -- Published status: 0 with no live device or chosen invisible; chosen online reads away when
 -- every live device is idle; any other choice reads as chosen. Published phone: published
 -- online, every live device that is not idle is a phone, and profiles.presence_show_mobile.
@@ -22,7 +27,7 @@
 --
 -- presence_heartbeat keeps its three-argument call: p_is_mobile without p_platform is mobile or
 -- web. Such a client (1.9.9) shows the status it sends and reads none back, and resumes with that
--- status after its device row goes (150 s silent, presence_offline): the status it sent before is
+-- status after its device row goes (no longer live, presence_offline): the status it sent before is
 -- read from presence_device_statuses, so a resumed beat with it chooses nothing and a changed one
 -- is a choice. A device with no status kept (a new tab, a row from before this migration) chooses
 -- nothing on its first beat. It sends no p_idle and reports an idle device as status 2: after
@@ -58,8 +63,7 @@ BEGIN
 END;
 $$;
 
-DROP TRIGGER IF EXISTS presence_show_mobile_changed ON public.profiles;
-CREATE TRIGGER presence_show_mobile_changed
+CREATE OR REPLACE TRIGGER presence_show_mobile_changed
     AFTER UPDATE OF presence_show_mobile ON public.profiles
     FOR EACH ROW
     WHEN (OLD.presence_show_mobile IS DISTINCT FROM NEW.presence_show_mobile)
@@ -91,6 +95,17 @@ BEGIN;
 
 SET LOCAL lock_timeout = '3s';
 
+-- Whether this transaction adds presence_devices.platform: the stored statuses below convert then
+-- and on no later run.
+DO $$
+BEGIN
+    PERFORM set_config('harmony.presence_status_reset',
+                       (NOT EXISTS (SELECT 1 FROM information_schema.columns
+                                     WHERE table_schema = 'public' AND table_name = 'presence_devices'
+                                       AND column_name = 'platform'))::text, true);
+END;
+$$;
+
 ALTER TABLE public.presence_devices
     ADD COLUMN IF NOT EXISTS platform text NOT NULL DEFAULT 'web',
     ADD COLUMN IF NOT EXISTS idle boolean NOT NULL DEFAULT false,
@@ -101,11 +116,14 @@ ALTER TABLE public.presence_devices ADD CONSTRAINT presence_devices_platform_che
 UPDATE public.presence_devices SET platform = 'mobile' WHERE is_mobile AND platform <> 'mobile';
 
 -- A status 2 stored before this migration is an idle device's report or a chosen away, one
--- number for both. Idle is per device from here; every stored 2 becomes online.
-UPDATE public.user_presence SET status = 1 WHERE status = 2;
+-- number for both. Idle is per device from here; every stored 2 becomes online. A 2 stored after
+-- is a chosen away.
+UPDATE public.user_presence SET status = 1
+ WHERE status = 2 AND current_setting('harmony.presence_status_reset', true) = 'true';
 
--- Presence as others see it, from live devices (150 s) and the chosen status. self_mobile is
--- the phone rule without presence_show_mobile: the user's own view.
+-- Presence as others see it, from live devices and the chosen status. self_mobile is the phone
+-- rule without presence_show_mobile: the user's own view. presence_publish and presence_sweep
+-- compute the same state in their own reads.
 CREATE OR REPLACE FUNCTION public.presence_state(
     p_profile_id uuid,
     OUT online boolean,
@@ -135,11 +153,15 @@ AS $$
                    max(x.last_seen_at) AS seen
               FROM public.presence_devices x
              WHERE x.profile_id = up.profile_id
-               AND x.last_seen_at > now() - interval '150 seconds') d
+               AND x.last_seen_at > now() - CASE WHEN x.idle THEN interval '390 seconds'
+                                                 ELSE interval '150 seconds' END) d
      WHERE up.profile_id = p_profile_id;
 $$;
 
--- 20261113100001 with the state read from presence_state.
+-- 20261113100001 with presence_state's state computed in its own query: a presence_state call,
+-- a SQL function planned on every call, cost each heartbeat 0.2 to 0.4 ms (pgbench, 2,500
+-- accounts live, supabase/postgres 15.8.1.060). The row is locked by a statement of its own: a
+-- statement that waits for the lock reads the devices of the snapshot it took before the wait.
 CREATE OR REPLACE FUNCTION public.presence_publish(p_profile_id uuid)
 RETURNS void
 LANGUAGE plpgsql
@@ -147,34 +169,54 @@ SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $$
 DECLARE
-    v_row     public.user_presence%ROWTYPE;
     v_state   record;
+    v_publish boolean;
     v_payload jsonb;
     v_target  uuid;
 BEGIN
-    SELECT * INTO v_row FROM public.user_presence WHERE profile_id = p_profile_id FOR UPDATE;
+    PERFORM 1 FROM public.user_presence WHERE profile_id = p_profile_id FOR UPDATE;
     IF NOT FOUND THEN
         RETURN;
     END IF;
 
-    SELECT * INTO v_state FROM public.presence_state(p_profile_id);
+    SELECT up.published_status, up.published_mobile, up.published_at,
+           d.live AS online,
+           CASE WHEN NOT d.live OR up.status = 4 THEN 0::smallint
+                WHEN up.status = 1 AND d.all_idle THEN 2::smallint
+                ELSE up.status END AS status,
+           d.live AND up.status = 1 AND NOT d.all_idle AND d.active_mobile
+                  AND COALESCE(p.presence_show_mobile, true) AS mobile,
+           d.live AND NOT d.all_idle AND d.active_mobile AS self_mobile,
+           d.seen
+      INTO v_state
+      FROM public.user_presence up
+      LEFT JOIN public.profiles p ON p.id = up.profile_id
+     CROSS JOIN LATERAL (
+            SELECT count(*) > 0 AS live,
+                   COALESCE(bool_and(x.idle), false) AS all_idle,
+                   COALESCE(bool_and(x.platform = 'mobile') FILTER (WHERE NOT x.idle), false) AS active_mobile,
+                   max(x.last_seen_at) AS seen
+              FROM public.presence_devices x
+             WHERE x.profile_id = up.profile_id
+               AND x.last_seen_at > now() - CASE WHEN x.idle THEN interval '390 seconds'
+                                                 ELSE interval '150 seconds' END) d
+     WHERE up.profile_id = p_profile_id;
+
+    v_publish := (v_state.status <> v_state.published_status OR v_state.mobile <> v_state.published_mobile)
+                 AND NOT COALESCE(v_state.published_at > now() - interval '1 second', false);
 
     UPDATE public.user_presence
        SET online = v_state.online,
            is_mobile = v_state.self_mobile,
-           last_seen_at = COALESCE(v_state.seen, last_seen_at)
+           last_seen_at = COALESCE(v_state.seen, last_seen_at),
+           published_status = CASE WHEN v_publish THEN v_state.status ELSE published_status END,
+           published_mobile = CASE WHEN v_publish THEN v_state.mobile ELSE published_mobile END,
+           published_at = CASE WHEN v_publish THEN now() ELSE published_at END
      WHERE profile_id = p_profile_id;
 
-    IF v_state.status = v_row.published_status AND v_state.mobile = v_row.published_mobile THEN
+    IF NOT v_publish THEN
         RETURN;
     END IF;
-    IF v_row.published_at > now() - interval '1 second' THEN
-        RETURN;
-    END IF;
-
-    UPDATE public.user_presence
-       SET published_status = v_state.status, published_mobile = v_state.mobile, published_at = now()
-     WHERE profile_id = p_profile_id;
 
     v_payload := jsonb_build_object(
         'type', 'presence:update',
@@ -281,6 +323,7 @@ DECLARE
     v_platform text := COALESCE(p_platform, CASE WHEN p_is_mobile THEN 'mobile' ELSE 'web' END);
     v_idle     boolean := COALESCE(p_idle, false);
     v_prev     smallint;
+    v_known    boolean;
     v_kept     smallint;
     v_sent     smallint := p_status;
     v_chosen   smallint;
@@ -297,6 +340,7 @@ BEGIN
     SELECT d.status INTO v_prev
       FROM public.presence_devices d
      WHERE d.profile_id = v_me AND d.device_id = p_device_id;
+    v_known := FOUND;
     IF p_platform IS NULL THEN
         SELECT s.status INTO v_kept
           FROM public.presence_device_statuses s
@@ -310,14 +354,15 @@ BEGIN
         v_sent := v_prev;
     END IF;
 
-    -- At most 20 devices per profile: the oldest gives way.
-    DELETE FROM public.presence_devices
-     WHERE profile_id = v_me
-       AND device_id <> p_device_id
-       AND device_id IN (SELECT d.device_id FROM public.presence_devices d
-                          WHERE d.profile_id = v_me
-                          ORDER BY d.last_seen_at DESC
-                          OFFSET 19);
+    -- At most 20 devices per profile: a new one takes the place of the oldest.
+    IF NOT v_known THEN
+        DELETE FROM public.presence_devices
+         WHERE profile_id = v_me
+           AND device_id IN (SELECT d.device_id FROM public.presence_devices d
+                              WHERE d.profile_id = v_me
+                              ORDER BY d.last_seen_at DESC
+                              OFFSET 19);
+    END IF;
 
     INSERT INTO public.presence_devices (profile_id, device_id, is_mobile, platform, idle, status, last_seen_at)
     VALUES (v_me, p_device_id, v_platform = 'mobile', v_platform, v_idle, v_sent, now())
@@ -371,14 +416,17 @@ DECLARE
     v_profile uuid;
     v_count   integer := 0;
 BEGIN
-    DELETE FROM public.presence_devices WHERE last_seen_at <= now() - interval '150 seconds';
+    DELETE FROM public.presence_devices
+     WHERE last_seen_at <= now() - interval '150 seconds'
+       AND (NOT idle OR last_seen_at <= now() - interval '390 seconds');
     FOR v_profile IN
         WITH d AS (
             SELECT x.profile_id,
                    bool_and(x.idle) AS all_idle,
                    COALESCE(bool_and(x.platform = 'mobile') FILTER (WHERE NOT x.idle), false) AS active_mobile
               FROM public.presence_devices x
-             WHERE x.last_seen_at > now() - interval '150 seconds'
+             WHERE x.last_seen_at > now() - CASE WHEN x.idle THEN interval '390 seconds'
+                                                 ELSE interval '150 seconds' END
              GROUP BY x.profile_id)
         SELECT up.profile_id
           FROM public.user_presence up

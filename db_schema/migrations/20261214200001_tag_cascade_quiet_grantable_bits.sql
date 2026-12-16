@@ -111,8 +111,7 @@ GRANT EXECUTE ON FUNCTION public.assert_grantable_bits(jsonb, bigint) TO authent
 
 -- trigger_queue_thread_federation's body is one EXCEPTION block: a subtransaction per row. The
 -- tag cascade changes applied_tags only, which the function ignores under the flag.
-DROP TRIGGER IF EXISTS trigger_federate_thread ON public.threads;
-CREATE TRIGGER trigger_federate_thread
+CREATE OR REPLACE TRIGGER trigger_federate_thread
     BEFORE INSERT OR UPDATE ON public.threads
     FOR EACH ROW
     WHEN (current_setting('harmony.forum_tag_cascade', true) IS DISTINCT FROM 'on')

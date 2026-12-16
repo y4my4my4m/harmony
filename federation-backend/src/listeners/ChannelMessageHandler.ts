@@ -107,7 +107,7 @@ export async function handleChannelMessageFederation(
       logger.error(`Server ${server_id} not found`);
       return;
     }
-    if (!hostTakesDriveFiles(server)) delete message.drive_link_files;
+    if (message.drive_link_files && !(await hostTakesDriveFiles(server))) delete message.drive_link_files;
 
     if (message.is_system) {
       await federateSystemNotice(message, server, channel_id, channel_name);
@@ -354,7 +354,7 @@ export async function handleChannelMessageUpdate(
     if (!server) {
       return;
     }
-    if (!hostTakesDriveFiles(server)) delete message.drive_link_files;
+    if (message.drive_link_files && !(await hostTakesDriveFiles(server))) delete message.drive_link_files;
 
     // A bot's edit goes out as the server's Group, as its message did.
     const groupSigner = !message.author?.id && server.is_local_server !== false

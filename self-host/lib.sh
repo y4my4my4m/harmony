@@ -767,9 +767,11 @@ setup_kind() {
 # setup_number KIND: its menu number.
 setup_number() { case "$1" in public) echo 1 ;; tunnel) echo 2 ;; lan) echo 3 ;; esac; }
 
-# setup_infer NAME [doh]: the setup kind NAME's DNS suggests. tunnel: a Cloudflare Tunnel record,
-# or Cloudflare's edge addresses, which a proxied record answers with. lan: private addresses
-# only. public otherwise, also without records.
+# setup_infer NAME [doh]: the setup kind NAME's DNS and this host suggest. tunnel: a Cloudflare
+# Tunnel record set to DNS only, or a tunnel connector on this host (cloudflared_runs) while NAME
+# has no records or only Cloudflare's addresses. Every proxied record answers with Cloudflare's
+# addresses and hides its target: without a connector here they read as public, a proxy in front
+# of this server. lan: private addresses only. public otherwise, also without records.
 setup_infer() {
 	local addr cf=false private=false other=false
 	if tunnel_dns_only "$1" "${2:-}"; then echo tunnel; return 0; fi
@@ -780,27 +782,30 @@ setup_infer() {
 		else other=true
 		fi
 	done
-	if $cf; then echo tunnel
-	elif $private && ! $other; then echo lan
+	if ! $private && ! $other && cloudflared_runs; then echo tunnel
+	elif $private && ! $other && ! $cf; then echo lan
 	else echo public
 	fi
 }
 
 # setup_from_tls TLS NAME [doh]: the setup kind of a TLS mode. public for acme, or the contact
-# email CADDY_TLS holds for it; for internal, tunnel when NAME's DNS shows one (setup_infer),
-# else lan.
+# email CADDY_TLS holds for it; for internal, tunnel when setup_infer finds one, else lan.
 setup_from_tls() {
 	if [[ "$1" != internal ]]; then echo public; return 0; fi
 	if [[ "$(setup_infer "$2" "${3:-}")" == tunnel ]]; then echo tunnel; else echo lan; fi
 }
 
 # setup_installed NAME [doh]: the configured setup kind: SETUP in .env, else setup_from_tls of
-# CADDY_TLS, as for an install configured before SETUP existed. Empty without either.
+# CADDY_TLS, as for an install configured before SETUP existed. A CADDY_TLS edited by hand that
+# contradicts SETUP decides: internal beside public reads as that internal CA, an email beside
+# tunnel or lan as public. Empty without either.
 setup_installed() {
 	local s tls
 	s="$(setup_kind "$(env_get "$ENV_FILE" SETUP)")"
-	if [[ -n "$s" ]]; then echo "$s"; return 0; fi
 	tls="$(env_get "$ENV_FILE" CADDY_TLS)"
+	if [[ -n "$s" ]] && ! [[ ( "$s" == public && "$tls" == internal ) || ( "$s" != public && -n "$tls" && "$tls" != internal ) ]]; then
+		echo "$s"; return 0
+	fi
 	[[ -z "$tls" ]] || setup_from_tls "$tls" "$1" "${2:-}"
 }
 
@@ -830,17 +835,45 @@ setup_offer() {
 	esac
 }
 
+# cloudflared_container: a running container whose image names cloudflared, as one line: its
+# name, its network mode, then its extra hosts (HostConfig.ExtraHosts, NAME:ADDRESS; Docker stores
+# --add-host NAME=ADDRESS in that form too). Empty without one.
+cloudflared_container() {
+	local name
+	name="$({ docker ps --format '{{.Names}} {{.Image}}' 2>/dev/null || true; } | awk '$2 ~ /cloudflared/ {print $1; exit}')"
+	[[ -z "$name" ]] ||
+		printf '%s %s\n' "$name" "$(docker inspect -f '{{.HostConfig.NetworkMode}}{{range .HostConfig.ExtraHosts}} {{.}}{{end}}' "$name" 2>/dev/null)"
+}
+
+# cloudflared_process: a process named cloudflared runs on this host (/proc/PID/comm).
+cloudflared_process() { grep -qsxF cloudflared /proc/[0-9]*/comm; }
+
+# cloudflared_runs: a Cloudflare Tunnel connector runs on this host, in a container or as a service.
+cloudflared_runs() { [[ -n "$(cloudflared_container)" ]] || cloudflared_process; }
+
 # cloudflared_host: the name cloudflared reaches this server's Caddy by. host.docker.internal for
 # a cloudflared container on a network of its own; localhost for one on the host network, a
 # service on the host, or none found.
 cloudflared_host() {
-	local id
-	id="$({ docker ps --format '{{.ID}} {{.Image}}' 2>/dev/null || true; } | awk '$2 ~ /cloudflared/ {print $1; exit}')"
-	if [[ -n "$id" && "$(docker inspect -f '{{.HostConfig.NetworkMode}}' "$id" 2>/dev/null)" != host ]]; then
-		echo host.docker.internal
-	else
-		echo localhost
-	fi
+	local -a c
+	read -r -a c <<<"$(cloudflared_container)"
+	if [[ ${#c[@]} -gt 0 && "${c[1]:-}" != host ]]; then echo host.docker.internal; else echo localhost; fi
+}
+
+# cloudflared_unresolved: the name of a cloudflared container on a network of its own without a
+# host.docker.internal extra host; status 1 otherwise. Docker Engine on Linux resolves that name
+# in a container only through --add-host=host.docker.internal:host-gateway (getent hosts answers
+# 172.17.0.1 with it, nothing without it; Docker Engine 29.9.2).
+cloudflared_unresolved() {
+	local -a c
+	read -r -a c <<<"$(cloudflared_container)"
+	[[ ${#c[@]} -ge 2 && "${c[1]}" != host && " ${c[*]:2} " != *" host.docker.internal:"* ]] || return 1
+	printf '%s' "${c[0]}"
+}
+
+# cloudflared_add_host NAME: how cloudflared's container NAME gets host.docker.internal.
+cloudflared_add_host() {
+	printf '%s' "recreate it with --add-host=host.docker.internal:host-gateway: docker rm -f $1, then docker run -d --name $1 --restart unless-stopped --add-host=host.docker.internal:host-gateway cloudflare/cloudflared tunnel run --token <tunnel token>; in docker compose, extra_hosts: [\"host.docker.internal:host-gateway\"]"
 }
 
 # Newest backup directory under backups/; empty when none. Names sort by time.

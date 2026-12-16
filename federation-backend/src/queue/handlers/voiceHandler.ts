@@ -105,7 +105,7 @@ export async function handleVoiceJoinJob(data: FederationJobData): Promise<void>
 
       for (const group of remoteMemberGroups) {
         const inbox = group.shared_inbox || `https://${group.instance}/inbox`;
-        await DeliveryQueue.enqueue(joinActivity, inbox, user.id, 10);
+        await DeliveryQueue.enqueue(joinActivity, inbox, user.id, 9);
         logger.info(`Voice join queued for ${group.instance}`);
       }
 
@@ -194,7 +194,7 @@ export async function handleVoiceLeaveJob(data: FederationJobData): Promise<void
 
       for (const group of remoteMemberGroups) {
         const inbox = group.shared_inbox || `https://${group.instance}/inbox`;
-        await DeliveryQueue.enqueue(leaveActivity, inbox, user.id, 10);
+        await DeliveryQueue.enqueue(leaveActivity, inbox, user.id, 9);
         logger.info(`Voice leave queued for ${group.instance}`);
       }
 

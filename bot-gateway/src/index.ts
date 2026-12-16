@@ -476,6 +476,8 @@ async function shutdown() {
   stopEraseResume()
   stopAvatarPurge()
   stopPostStartSweep()
+  // Before the connections close: a THREAD_UPDATE or FORUM_UPDATE sent to none is saved as delivered.
+  await eventDispatcher.stopFeeds()
   // Awaited: the exit in the server.close callback drops bot_presence writes still in flight.
   await gateway.shutdown()
 

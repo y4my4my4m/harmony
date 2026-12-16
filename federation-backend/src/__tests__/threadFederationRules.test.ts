@@ -8,6 +8,8 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 //   refuse_forum_top_level_message   a forum takes no message outside a post (20261203100002)
 //   thread_message_handler           a thread counts its messages and takes the newest one's time
 //   automod_message_guard            a blocked message is dropped: the insert returns no row
+//   automod_thread_name_guard        a new thread outside a forum whose name is blocked, written
+//                                    for an actor (x-harmony-actor), raises AUTOMOD_BLOCKED
 
 vi.mock('../config/index.js', () => ({
   default: {
@@ -33,7 +35,7 @@ vi.mock('../utils/mentionResolver.js', () => ({
   resolveMentionUserIds: vi.fn(async (content: any) => content),
 }))
 vi.mock('../activitypub/DeliveryQueue.js', () => ({
-  DeliveryQueue: { enqueue: vi.fn(), sendToInbox: vi.fn() },
+  DeliveryQueue: { enqueue: vi.fn(), sendToInbox: vi.fn(), pace: vi.fn() },
 }))
 
 type Row = Record<string, any>
@@ -72,7 +74,7 @@ function embed(table: string, select: string, row: Row): Row {
 }
 
 /** A messages or threads row as the schema would store it, or the error its triggers raise. */
-function stored(table: string, row: Row): { row?: Row; error?: Row; dropped?: boolean } {
+function stored(table: string, row: Row, actor: string | null = null): { row?: Row; error?: Row; dropped?: boolean } {
   if (table === 'threads' && beforeThreadInsert) {
     const race = beforeThreadInsert
     beforeThreadInsert = null
@@ -83,6 +85,10 @@ function stored(table: string, row: Row): { row?: Row; error?: Row; dropped?: bo
   if (rows.some((r) => r.id === next.id)) return { error: { code: '23505', message: `duplicate key ${next.id}` } }
   if (table === 'threads' && next.ap_id && rows.some((r) => r.ap_id === next.ap_id)) {
     return { error: { code: '23505', message: `duplicate ap_id ${next.ap_id}` } }
+  }
+  if (table === 'threads' && actor && text(next.name).includes(AUTOMOD_BLOCKS)) {
+    const channel = (tables.channels ?? []).find((c) => c.id === next.channel_id)
+    if (Number(channel?.type) !== FORUM) return { error: { code: 'P0001', message: 'AUTOMOD_BLOCKED:keyword' } }
   }
   if (table === 'messages') {
     const channel = (tables.channels ?? []).find((c) => c.id === next.channel_id)
@@ -180,17 +186,35 @@ function fakeSupabase() {
           return builder
         },
         insert(row: Row) {
-          const result = stored(table, row)
-          const one = { data: result.row ?? null, error: result.error ?? (result.dropped ? { message: 'no rows' } : null) }
-          const many = { data: result.row ? [result.row] : [], error: result.error ?? null }
-          return {
+          // Stored when the request is sent, with the headers set on it by then.
+          let actor: string | null = null
+          let result: ReturnType<typeof stored> | null = null
+          const send = () => (result ??= stored(table, row, actor))
+          const pending: any = {
+            setHeader(name: string, value: string) {
+              if (name === 'x-harmony-actor') {
+                actorHeaders.push({ table, actor: value })
+                actor = value
+              }
+              return pending
+            },
             select: () => ({
-              single: () => Promise.resolve(one),
-              maybeSingle: () => Promise.resolve({ data: result.row ?? null, error: result.error ?? null }),
-              then: (resolve: any) => resolve(many),
+              single: () => {
+                const r = send()
+                return Promise.resolve({ data: r.row ?? null, error: r.error ?? (r.dropped ? { message: 'no rows' } : null) })
+              },
+              maybeSingle: () => {
+                const r = send()
+                return Promise.resolve({ data: r.row ?? null, error: r.error ?? null })
+              },
+              then: (resolve: any) => {
+                const r = send()
+                return resolve({ data: r.row ? [r.row] : [], error: r.error ?? null })
+              },
             }),
-            then: (resolve: any) => resolve({ data: null, error: result.error ?? null }),
+            then: (resolve: any) => resolve({ data: null, error: send().error ?? null }),
           }
+          return pending
         },
         upsert(row: Row) {
           stored(table, row)
@@ -303,6 +327,7 @@ beforeEach(() => {
   readers = {}
   everStored = []
   vi.mocked(DeliveryQueue.enqueue).mockReset()
+  vi.mocked(DeliveryQueue.pace).mockReset()
   vi.mocked(logger.error).mockClear()
   threadFetch = vi.spyOn(SignatureService, 'signedApFetch').mockImplementation(async () => new Response('', { status: 404 }))
   signingMember = vi.spyOn(ServerDiscoveryService, 'pickSigningMember').mockResolvedValue('bob')
@@ -752,6 +777,36 @@ describe('what a remote actor changes of a thread hosted here', () => {
     const blocked = await handleThreadActivity(chatThread('Update', GROUP_R, { id: copyUrl, name: 'after the block' }))
     expect(blocked).toEqual({ success: false, error: 'server is blocked on this instance' })
     expect(thread(THREAD)!.name).toBe('unlocked by the host')
+  })
+})
+
+describe('the name of a new thread from another instance', () => {
+  const url = `https://peer.test/threads/${THREAD}`
+  const create = (name: string, extra: Row = {}) => handleThreadActivity(chatThread('Create', EVE, {
+    id: url, name, context: `${GROUP_S}/channels/${C}`, attributedTo: EVE, 'harmony:standalone': true, ...extra,
+  }), { serverId: S })
+
+  it('passes the server\'s AutoMod as its creator\'s: a blocked one refuses the thread, for good', async () => {
+    const r = await create(`${AUTOMOD_BLOCKS} here`)
+    expect(r).toEqual({ success: false, error: 'AUTOMOD_BLOCKED:keyword' })
+    expect(actorHeaders).toEqual([{ table: 'threads', actor: 'eve' }])
+    expect(tables.threads).toEqual([])
+    expect(notices(C)).toEqual([])
+  })
+
+  it('an allowed one opens it', async () => {
+    expect((await create('fine name')).success).toBe(true)
+    expect(thread(THREAD)).toMatchObject({ name: 'fine name', created_by: 'eve' })
+  })
+
+  it('a copy takes its Group\'s thread unjudged: the host judged it', async () => {
+    const copyUrl = `https://remote.test/threads/${THREAD}`
+    const r = await handleThreadActivity(chatThread('Create', GROUP_R, {
+      id: copyUrl, name: `${AUTOMOD_BLOCKS} there`, context: `${GROUP_R}/channels/${CR}`, attributedTo: HOSTU, 'harmony:standalone': true,
+    }))
+    expect(r.success).toBe(true)
+    expect(actorHeaders).toEqual([])
+    expect(thread(THREAD)).toMatchObject({ name: `${AUTOMOD_BLOCKS} there` })
   })
 })
 
@@ -1271,14 +1326,25 @@ describe('a post another member\'s reply opens on the host, before its own first
     expect(thread(POST)).toMatchObject({ federation_status: 'synced', created_by: 'eve' })
   })
 
-  it('a reply arriving first from a member holding Send Messages in Threads alone is taken', async () => {
+  it('a reply arriving first from a member holding Send Messages in Threads alone is taken under the post read from its id', async () => {
     grant('dan', F, ['VIEW_CHANNEL', 'SEND_MESSAGES_IN_THREADS'])
     requireTag()
+    threadFetch.mockImplementation(async () => new Response(JSON.stringify(
+      { type: 'ChatThread', ...postObject(S, F, postUrl, EVE, { 'harmony:appliedTags': [TAG] }) },
+    ), { status: 200 }))
     await processServerInboxActivity(S, reply())
-    expect(thread(POST)).toMatchObject({ federation_status: 'stub', message_count: 1 })
-    expect((await handleThreadActivity(received(create()), { serverId: S })).success).toBe(true)
-    expect(thread(POST)).toMatchObject({ federation_status: 'synced', created_by: 'eve' })
+    expect(thread(POST)).toMatchObject({ federation_status: 'synced', created_by: 'eve', message_count: 1 })
     expect(messagesOf(POST).filter((m) => m.is_deleted !== true).map((m) => m.user_id)).toEqual(['dan'])
+  })
+
+  it('with no ChatThread had, a member without Send Messages opens nothing: the message would open the post as its creator\'s', async () => {
+    grant('dan', F, ['VIEW_CHANNEL', 'SEND_MESSAGES_IN_THREADS'])
+    const fresh = `https://peer.test/threads/00000000-0000-4000-8000-0000000000e9`
+    await processServerInboxActivity(S, note(DAN, S, F, 'never settles', { 'harmony:threadId': fresh }))
+    expect(thread('00000000-0000-4000-8000-0000000000e9')).toBeUndefined()
+    expect(tables.threads).toEqual([])
+    expect(tables.messages.filter((m) => m.channel_id === F)).toEqual([])
+    expect(threadFetch).toHaveBeenCalledWith(fresh, expect.anything())
   })
 
   it('a member holding neither Send Messages nor Send Messages in Threads opens nothing', async () => {
@@ -1336,6 +1402,69 @@ describe('a post another member\'s reply opens on the host, before its own first
     } finally {
       vi.useRealTimers()
     }
+  })
+})
+
+describe('a ChatThread settles or claims a stub only for the channel it names under the stub\'s server', () => {
+  // third.test hosts its own server, whose text channel #help holds tia's thread X.
+  const T = '00000000-0000-4000-8000-0000000000a9'
+  const H = '00000000-0000-4000-8000-0000000000c9'
+  const X = '00000000-0000-4000-8000-0000000000e7'
+  const xUrl = `https://third.test/threads/${X}`
+  const tiaThread = (extra: Row = {}) => ({
+    type: 'ChatThread', id: xUrl, name: 'Tia\'s own thread', attributedTo: TIA,
+    context: `https://third.test/servers/${T}/channels/${H}`, inReplyTo: `https://third.test/messages/${uuid()}`,
+    'harmony:serverId': T, 'harmony:channelId': H, 'harmony:channelName': 'help', ...extra,
+  })
+  const serve = (doc: Row) => threadFetch.mockImplementation(async () => new Response(JSON.stringify(doc), { status: 200 }))
+  const dansNote = () => note(DAN, S, F, 'Dan writes here', { 'harmony:threadId': xUrl })
+
+  it('a thread of another server whose channel shares the forum\'s name settles nothing, and is credited to no one', async () => {
+    serve(tiaThread())
+    await processServerInboxActivity(S, dansNote())
+    expect(thread(X)).toBeUndefined()
+    expect(tables.threads.filter((t) => t.created_by === 'tia')).toEqual([])
+    expect(tables.messages.filter((m) => m.channel_id === F)).toEqual([])
+    expect(notices(F)).toEqual([])
+  })
+
+  it('nor does one naming the forum by harmony:channelId under another server', async () => {
+    serve(tiaThread({ 'harmony:channelId': F }))
+    await processServerInboxActivity(S, dansNote())
+    expect(thread(X)).toBeUndefined()
+    expect(tables.messages.filter((m) => m.channel_id === F)).toEqual([])
+  })
+
+  it('a member\'s post in the forum, named by its context under the server\'s Group, settles under that member', async () => {
+    serve(tiaThread({ context: `${GROUP_S}/channels/${F}`, 'harmony:serverId': S, 'harmony:channelId': F, 'harmony:standalone': true }))
+    await processServerInboxActivity(S, dansNote())
+    expect(thread(X)).toMatchObject({ federation_status: 'synced', created_by: 'tia', message_count: 1 })
+  })
+
+  it('by harmony:channelId beside the server\'s id, with a context elsewhere', async () => {
+    serve(tiaThread({ context: `https://third.test/servers/${S}/channels/${F}`, 'harmony:serverId': S, 'harmony:channelId': F }))
+    await processServerInboxActivity(S, dansNote())
+    expect(thread(X)).toMatchObject({ federation_status: 'synced', created_by: 'tia' })
+  })
+
+  it('a context under the server\'s Group naming another of its channels claims no stub', async () => {
+    serve(tiaThread({ context: `${GROUP_S}/channels/${C}`, 'harmony:serverId': S, 'harmony:channelId': F }))
+    await processServerInboxActivity(S, dansNote())
+    expect(thread(X)).toBeUndefined()
+  })
+
+  it('on a copy, the Group\'s ChatThread naming the stub\'s channel by name alone claims nothing', async () => {
+    const url = `https://remote.test/threads/${THREAD}`
+    tables.threads.push({ id: THREAD, channel_id: CR, parent_message_id: 'p', name: 'Thread', created_by: 'hostu', ap_id: url, federation_status: 'stub' })
+    const r = await handleThreadActivity(chatThread('Create', GROUP_R, {
+      id: url, name: 'Renamed', attributedTo: HOSTU, context: `https://elsewhere.test/servers/${R}/channels/${CR}`,
+      'harmony:serverId': 'x', 'harmony:channelName': 'mirror',
+    }))
+    expect(r.success).toBe(false)
+    expect(thread(THREAD)).toMatchObject({ federation_status: 'stub', name: 'Thread' })
+    const ok = await handleThreadActivity(chatThread('Create', GROUP_R, { id: url, name: 'Renamed', attributedTo: HOSTU, context: `${GROUP_R}/channels/${CR}` }))
+    expect(ok.success).toBe(true)
+    expect(thread(THREAD)).toMatchObject({ federation_status: 'synced', name: 'Renamed' })
   })
 })
 
@@ -1557,7 +1686,7 @@ describe('a thread Delete on a copy', () => {
     expect(sent).toEqual([true, false, false])
   })
 
-  it('an instance before 1.9.10 also receives the Group\'s Delete of each message the thread took; a newer one the marker alone', async () => {
+  it('an instance before 1.9.10 receives the Group\'s Delete of each message the thread took, then the ChatThread\'s, paced; a newer one the marker alone, at once', async () => {
     readers[C] = [
       { instance: 'peer.test', member_ap_ids: [EVE], member_count: 1, shared_inbox: 'https://peer.test/inbox' },
       { instance: 'new.test', member_ap_ids: ['https://new.test/users/nia'], member_count: 1, shared_inbox: 'https://new.test/inbox' },
@@ -1575,10 +1704,16 @@ describe('a thread Delete on a copy', () => {
     const sent = vi.mocked(DeliveryQueue.enqueue).mock.calls.map((c) => [c[1], (c[0] as any).actor, typeof (c[0] as any).object === 'string'
       ? (c[0] as any).object : `${(c[0] as any).object?.type}:${(c[0] as any).object?.['harmony:withMessages']}`])
     expect(sent).toEqual([
-      ['https://peer.test/inbox', GROUP_S, 'https://harmony.test/messages/aaaaaaaa-0000-4000-8000-000000000001'],
-      ['https://peer.test/inbox', GROUP_S, 'https://peer.test/messages/x2'],
-      ['https://peer.test/inbox', GROUP_S, 'ChatThread:true'],
       ['https://new.test/inbox', GROUP_S, 'ChatThread:true'],
+    ])
+    const paced = vi.mocked(DeliveryQueue.pace).mock.calls.map((c) => [c[1], c[2], (c[0] as any[]).map((a) => [a.actor,
+      typeof a.object === 'string' ? a.object : `${a.object?.type}:${a.object?.['harmony:withMessages']}`])])
+    expect(paced).toEqual([
+      ['https://peer.test/inbox', { serverId: S }, [
+        [GROUP_S, 'https://harmony.test/messages/aaaaaaaa-0000-4000-8000-000000000001'],
+        [GROUP_S, 'https://peer.test/messages/x2'],
+        [GROUP_S, 'ChatThread:true'],
+      ]],
     ])
     expect(tables.federation_deleted_thread_messages).toEqual([])
   })

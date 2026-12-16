@@ -1,7 +1,8 @@
 -- Discord bridge forum feeds and writes after 20261203200001_forum_bridge_feed.sql.
 --
 -- Fixture server_1 and #general. Added: a forum with tags question and solved (moderated); bridge420
--- running a Discord bridge on server_1 that pairs the forum and #general; bot420, a bot with no
+-- running a Discord bridge on server_1 that pairs the forum and #general, installed with
+-- manage_channels as discord_bridge_provision_bot installs it; bot420, a bot with no
 -- bridge. Posts one and two and a #general thread are opened by the bridge (paired), post three by
 -- bot420 (not paired).
 
@@ -20,6 +21,8 @@ INSERT INTO public.forum_tags (id, channel_id, name, moderated, position) VALUES
 INSERT INTO public.bots (id, username, display_name, owner_id, is_public) VALUES
   ('f420b000-0000-0000-0000-000000000001', 'bot420', 'Helper', '11111111-0000-0000-0000-000000000001', false),
   ('f420b000-0000-0000-0000-000000000002', 'bridge420', 'Bridge', '11111111-0000-0000-0000-000000000001', false);
+INSERT INTO public.bot_server_permissions (bot_id, server_id, installed_by, is_active, read_messages, send_messages, manage_channels)
+VALUES ('f420b000-0000-0000-0000-000000000002', '55555555-0000-0000-0000-000000000005', '11111111-0000-0000-0000-000000000001', true, true, true, true);
 INSERT INTO public.discord_bridges (id, server_id, mode, bot_id, discord_guild_id, created_by)
 VALUES ('f420d000-0000-0000-0000-000000000001', '55555555-0000-0000-0000-000000000005', 'self',
         'f420b000-0000-0000-0000-000000000002', '900000000000000420', '11111111-0000-0000-0000-000000000001');
@@ -325,6 +328,8 @@ SELECT results_eq(
     'an imported thread keeps its Discord thread''s auto-archive duration');
 SELECT ok((SELECT last_message_at > now() - interval '2 hours' AND message_count = 1 FROM public.threads WHERE id = pg_temp.v('reopened')),
     'an open thread idles from its Discord activity; an older imported reply leaves that time');
+-- auto_archive_threads sweeps at most once a minute; pg_cron's thread-idle-sweep can run within that minute.
+DELETE FROM public.thread_idle_sweep;
 SELECT public.auto_archive_threads();
 SELECT results_eq(
     $q$SELECT archived FROM public.threads WHERE id IN (pg_temp.v('week'), pg_temp.v('day'), pg_temp.v('reopened'))

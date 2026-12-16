@@ -1806,6 +1806,52 @@ describe('THREAD_UPDATE and FORUM_UPDATE (20261203200001_forum_bridge_feed.sql)'
     expect(sent.filter((s) => s.event.t === 'FORUM_UPDATE').map((u) => u.event.d.channel_id)).toEqual(['forum-2'])
   })
 
+  describe('while the gateway shuts down', () => {
+    const fresh = () => new EventDispatcher({ sendToMultipleBots: (botIds: string[], event: any) => sent.push({ botIds, event }) } as any)
+    const saved = () => db.rows('bot_gateway_feeds').find((row) => row.feed === 'thread_state_changes')
+
+    /** A dispatcher resuming this gateway's feeds, past their grace. */
+    async function resumed(): Promise<EventDispatcher> {
+      const next = fresh()
+      expect(await (next as any).initializeChangeFeed()).toBe(true)
+      const now = Date.now()
+      vi.spyOn(Date, 'now').mockImplementation(() => now + 80_000)
+      return next
+    }
+
+    it('marks no change delivered once the connections are closed; the next gateway sends it', async () => {
+      db.rows('threads').push(thread('t-before', GENERAL, dbClock + 1_000))
+      const d = dispatcher as any
+      await d.pollThreadChanges()
+      expect(threadUpdates()).toEqual(['t-before'])
+
+      d.gateway.closed = true
+      db.rows('threads').push(thread('t-during', GENERAL, dbClock + 2_000))
+      await d.pollThreadChanges()
+      expect(threadUpdates()).toEqual(['t-before'])
+      await dispatcher.shutdown()
+      expect(saved()!.state.seen.map(([id]: [string]) => id)).toEqual(['t-before'])
+
+      const next = await resumed()
+      await (next as any).pollThreadChanges()
+      expect(threadUpdates()).toEqual(['t-before', 't-during'])
+      await next.shutdown()
+    })
+
+    it('stops following threads and forums at stopFeeds, and saves the position before what changed after', async () => {
+      await dispatcher.stopFeeds()
+      db.rows('threads').push(thread('t-after', GENERAL, dbClock + 1_000))
+      await (dispatcher as any).pollThreadChanges()
+      expect(threadUpdates()).toEqual([])
+      expect(saved()!.state.seen).toEqual([])
+
+      const next = await resumed()
+      await (next as any).pollThreadChanges()
+      expect(threadUpdates()).toEqual(['t-after'])
+      await next.shutdown()
+    })
+  })
+
   it('waits for the database clock before following threads', async () => {
     const fresh = new EventDispatcher({ sendToMultipleBots: (botIds: string[], event: any) => sent.push({ botIds, event }) } as any)
     db.rows('threads').push(thread('t-early', GENERAL, dbClock + 1_000))

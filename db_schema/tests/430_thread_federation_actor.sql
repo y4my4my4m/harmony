@@ -261,6 +261,8 @@ UPDATE public.threads SET last_message_at = now() - interval '3 days', state_cha
        auto_archive_duration = 1440
  WHERE id IN ('e4300000-0000-0000-0000-000000000010', 'e4300000-0000-0000-0000-000000000020');
 ALTER TABLE public.threads ENABLE TRIGGER zz_threads_state_changed;
+-- auto_archive_threads sweeps at most once a minute; pg_cron's thread-idle-sweep can run within that minute.
+DELETE FROM public.thread_idle_sweep;
 SELECT tests.authenticate_as('aaaaaaaa-0000-0000-0000-000000000001');
 SELECT lives_ok($q$SELECT public.auto_archive_threads()$q$, 'alice''s client runs the idle sweep');
 SELECT tests.clear_authentication();

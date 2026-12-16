@@ -86,8 +86,11 @@ vi.mock('@/services/UserEventChannel', () => ({
     on: (type: string, cb: (p: any) => void) => { userEvents.handlers[type] = cb; return () => { delete userEvents.handlers[type] } },
   },
 }))
+const input = vi.hoisted(() => ({ last: 0 }))
 vi.mock('@/services/ActivityTracker', () => ({
-  activityTracker: Object.assign(new EventTarget(), { startTracking: () => {}, stopTracking: () => {} }),
+  activityTracker: Object.assign(new EventTarget(), {
+    startTracking: () => {}, stopTracking: () => {}, lastActivityAt: () => input.last,
+  }),
 }))
 vi.mock('@/services/unifiedEmojiService', () => ({ loadEmojiData: vi.fn(), isLoaded: { value: true } }))
 vi.mock('@/utils/clientDeviceId', () => ({ getClientDeviceId: () => 'tab-1' }))
@@ -167,6 +170,7 @@ describe('presence', () => {
       try {
         await userDataService.initialize(ME, 'me')
         await userDataService.initializeBackgroundFeatures()
+        input.last = Date.now()
         activityTracker.dispatchEvent(new CustomEvent('idle-change', { detail: { idle: true } }))
         db.calls.length = 0
         await vi.advanceTimersByTimeAsync(60 * 60_000)
@@ -175,7 +179,8 @@ describe('presence', () => {
       }
       expect(db.calls.some((c) => c.fn === 'presence_offline')).toBe(false)
       const beats = db.calls.filter((c) => c.fn === 'presence_heartbeat')
-      expect(beats.length).toBeGreaterThanOrEqual(59)
+      // A minute apart until fifteen minutes after the last input, five minutes apart after.
+      expect(beats.length).toBe(14 + 9)
       expect(beats.every((c) => c.args.p_idle === true && !('p_status' in c.args))).toBe(true)
     })
 

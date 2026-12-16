@@ -279,7 +279,8 @@ const inviterDisplayNameParts = computed(() => {
   if (!creator?.displayName && !creator?.username) return undefined
   if (!instanceSettings.settings.allowCustomEmojisInDisplayNames) return undefined
   const dn = creator.displayName || creator.username || ''
-  return userDataService.resolveDisplayNameParts(dn)
+  // An account of the instance hosting the server: none of this instance's custom emoji.
+  return userDataService.resolveDisplayNameParts(dn, undefined, { customEmoji: false })
 })
 
 // Home instance rules first, then server rules: an invite's, else the discovered Group's.

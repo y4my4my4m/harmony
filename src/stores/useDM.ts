@@ -31,7 +31,7 @@ import { useToast } from 'vue-toastification'
 import { i18n } from '@/i18n'
 import { isMatrixMention } from '@/utils/matrixMentions'
 import { NEWER_PAGE, acceptsLiveRow, appendNewer, cursorOf, isPendingRow, mergeTail, newestPersisted } from '@/utils/messageWindow'
-import { gapCursor, leavesHole, noteAnswered, noteDelivered, pollIdsOf, rereadHeldRows } from '@/stores/shared/gapFill'
+import { gapCursor, joinUnderWay, leavesHole, noteAnswered, noteDelivered, pollIdsOf, rereadHeldRows } from '@/stores/shared/gapFill'
 
 /** Rows a catch-up after the newest loaded message reads at once. */
 const CATCH_UP_LIMIT = 50
@@ -267,20 +267,48 @@ export const useDMStore = defineStore('dm', () => {
 
       try { ensureMessageEmbeds(fresh) } catch (e) { debug.warn('Failed to prepare embeds for caught-up DM messages:', e) }
 
-      const merged = [...currentDMMessages.value]
-      for (const m of fresh) insertMessageSorted(merged, m)
-      currentDMMessages.value = merged
+      // The join's reconcile or realtime may have landed some of them during the awaits.
+      const shown = new Set(currentDMMessages.value.map(m => m.id))
+      const landing = fresh.filter(m => !shown.has(m.id))
+      if (landing.length > 0) {
+        const merged = [...currentDMMessages.value]
+        for (const m of landing) insertMessageSorted(merged, m)
+        currentDMMessages.value = merged
+      }
 
       const cached = messageCache.value.get(conversationId)
       if (cached) {
-        cached.messages = [...merged]
+        const kept = new Set(cached.messages.map(m => m.id))
+        for (const m of fresh) if (!kept.has(m.id)) insertMessageSorted(cached.messages, m)
         cached.lastFetchedAt = new Date()
         cached.lastModified = new Date()
       }
-      debug.log(`DM revalidate: merged ${fresh.length} missed message(s) for ${conversationId}`)
+      debug.log(`DM revalidate: merged ${landing.length} missed message(s) for ${conversationId}`)
     } catch (error) {
       debug.warn('Revalidate recent DM messages failed (non-fatal):', error)
     }
+  }
+
+  // Conversation whose catch-up read is its topic's join read (catchUpCached).
+  let catchUpAtJoin: string | null = null
+  // Conversation whose topic joined while its newest page was read: reconciled once it answers.
+  let reconcileAfterPage: string | null = null
+
+  /**
+   * The catch-up of a list shown from the cache. A join of the conversation's topic under way
+   * reconciles a held list once joined; a read sent before the join misses rows committed
+   * between its snapshot and the join.
+   */
+  const catchUpCached = (conversationId: string) => {
+    if (
+      currentConversationId.value === conversationId
+      && currentDMMessages.value.length > 0
+      && joinUnderWay(`dm-conversation-${conversationId}`)
+    ) {
+      catchUpAtJoin = conversationId
+      return
+    }
+    void revalidateRecentDMMessages(conversationId)
   }
 
   const addMessageToCache = (message: Message) => {
@@ -357,15 +385,17 @@ export const useDMStore = defineStore('dm', () => {
   const reprocessEncryptedDMMessages = async (roomId?: string) => {
     try {
       const every = !roomId || roomId === '*'
+      // Snapshots are copies: an edit replaces its row in the live array in place.
       if ((every || currentConversationId.value === roomId) && hasUndecrypted(currentDMMessages.value)) {
-        const snapshot = currentDMMessages.value
+        const snapshot = [...currentDMMessages.value]
         const decrypted = await processMessageDecryption(snapshot)
         currentDMMessages.value = withDecryptedRows(currentDMMessages.value, snapshot, decrypted)
       }
       const rooms = every ? [...messageCache.value.keys()] : [roomId]
       for (const id of rooms) {
-        const snapshot = messageCache.value.get(id)?.messages
-        if (!snapshot?.length || !hasUndecrypted(snapshot)) continue
+        const held = messageCache.value.get(id)?.messages
+        if (!held?.length || !hasUndecrypted(held)) continue
+        const snapshot = [...held]
         const decrypted = await processMessageDecryption(snapshot)
         const entry = messageCache.value.get(id)
         if (entry) entry.messages = withDecryptedRows(entry.messages, snapshot, decrypted)
@@ -1744,7 +1774,7 @@ export const useDMStore = defineStore('dm', () => {
         loadCachedMessages(conversationId)
         // Stale-while-revalidate: catch up on messages that arrived while this
         // conversation was not the active subscription. Mirrors the channel path.
-        void revalidateRecentDMMessages(conversationId)
+        catchUpCached(conversationId)
         return
       }
 
@@ -1756,7 +1786,7 @@ export const useDMStore = defineStore('dm', () => {
         if (currentConversationId.value !== conversationId) return
         if (isCacheValid(conversationId)) {
           loadCachedMessages(conversationId)
-          void revalidateRecentDMMessages(conversationId)
+          catchUpCached(conversationId)
           return
         }
       }
@@ -1880,6 +1910,10 @@ export const useDMStore = defineStore('dm', () => {
       await fetchPromise
     } finally {
       pendingMessagesFetch.value.delete(fetchKey)
+      if (beforeMessageId === undefined && reconcileAfterPage === conversationId) {
+        reconcileAfterPage = null
+        if (currentConversationId.value === conversationId) void reconcileConversationMessages(conversationId)
+      }
     }
   }
 
@@ -2327,7 +2361,7 @@ export const useDMStore = defineStore('dm', () => {
     if (isCacheValid(conversationId)) {
       debug.log('Loading cached messages instantly for conversation:', conversationId)
       loadCachedMessages(conversationId)
-      void revalidateRecentDMMessages(conversationId)
+      catchUpCached(conversationId)
       return true // cache hit
     } else {
       debug.log('No valid cache, will need to fetch messages for conversation:', conversationId)
@@ -2368,6 +2402,8 @@ export const useDMStore = defineStore('dm', () => {
   const cleanupConversationSubscription = (conversationId: string) => {
     const channelName = `dm-conversation-${conversationId}`
     const subscription = dmSubscriptions.value.get(channelName)
+    if (catchUpAtJoin === conversationId) catchUpAtJoin = null
+    if (reconcileAfterPage === conversationId) reconcileAfterPage = null
     
     if (subscription) {
       debug.log(`Cleaning up conversation subscription: ${channelName}`)
@@ -2723,12 +2759,18 @@ export const useDMStore = defineStore('dm', () => {
 
         // Every SUBSCRIBED, the first included, pulls rows newer than the
         // newest held: rows inserted between the page fetch and the join, or
-        // during a drop, reach no transport. An empty list is the page fetch's
-        // to fill on the first join or while a fetch runs; otherwise it is an
-        // empty conversation, and every row is newer.
+        // during a drop, reach no transport. A newest page read at the join
+        // was asked for before it: the pull follows its answer. An empty list
+        // is the page fetch's to fill until a page answered; after an empty
+        // page every row is newer.
         onStatusChange: (status, name) => {
           debug.log(`${name} status: ${status}`)
           dmConnectionStatus.value = status
+          if (catchUpAtJoin === conversationId && status !== 'connecting' && status !== 'reconnecting') {
+            catchUpAtJoin = null
+            // The join failed before it subscribed: its catch-up read runs now.
+            if (status !== 'connected') void revalidateRecentDMMessages(conversationId)
+          }
           if (status !== 'connected') return
           const rejoin = joinedOnce
           joinedOnce = true
@@ -2744,10 +2786,10 @@ export const useDMStore = defineStore('dm', () => {
               for (const id of gone) handleMessageDelete({ old: { id, conversation_id: conversationId } })
             }).catch((error) => debug.warn('DM held-row re-read failed:', error))
           }
-          if (
-            currentConversationId.value === conversationId &&
-            (currentDMMessages.value.length > 0 || (rejoin && !loadingMessages.value))
-          ) {
+          if (currentConversationId.value !== conversationId) return
+          if (pendingMessagesFetch.value.has(conversationId)) {
+            reconcileAfterPage = conversationId
+          } else if (currentDMMessages.value.length > 0 || allMessagesLoaded.value || (rejoin && !loadingMessages.value)) {
             void reconcileConversationMessages(conversationId)
           }
         },
@@ -3011,6 +3053,8 @@ export const useDMStore = defineStore('dm', () => {
     currentDMMessages.value = []
     resetDetached()
     currentConversationId.value = null
+    catchUpAtJoin = null
+    reconcileAfterPage = null
     replyMessageCache.value.clear()
     fetchingReplyMessages.value.clear()
 

@@ -50,7 +50,7 @@
           <div 
             v-else-if="suggestion.isRole" 
             class="suggest-icon role-icon"
-            :style="{ backgroundColor: suggestion.roleColor || '#99AAB5' }"
+            :style="{ backgroundColor: roleColor(suggestion.roleColor) ?? '#99AAB5' }"
           >
             <Icon name="shield" :size="14" aria-hidden="true" />
           </div>
@@ -95,7 +95,7 @@
             </template>
             <template v-else>
               <div class="suggest-name-row">
-                <span v-if="suggestion.isRole" class="suggest-name role-name" :style="{ color: suggestion.roleColor || '#99AAB5' }">
+                <span v-if="suggestion.isRole" class="suggest-name role-name" :style="{ color: roleColor(suggestion.roleColor) ?? '#99AAB5' }">
                   <!-- eslint-disable-next-line vue/no-restricted-syntax -- a role, not a person's name -->
                   @{{ (suggestion.display_name || suggestion.name || '').replace(/^@/, '') }}
                 </span>
@@ -124,6 +124,7 @@ import { useI18n } from 'vue-i18n';
 import Avatar from '@/components/common/Avatar.vue';
 import Icon from '@/components/common/Icon.vue';
 import DisplayName from '@/components/DisplayName.vue';
+import { roleColor } from '@/utils/profileColor';
 import BridgeSourceBadge from '@/components/messages/BridgeSourceBadge.vue';
 import { bridgePlatformLabel } from '@/utils/messageAuthor';
 import { usePortalTarget } from '@/composables/usePortalTarget';

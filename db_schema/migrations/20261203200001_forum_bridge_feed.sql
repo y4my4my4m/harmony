@@ -12,7 +12,9 @@
 -- thread_state_changes, forum_setting_changes: those two feeds a page at a time, rows after
 --   (stamp, id) in that order, with the database clock; as channel_message_changes (20261009000001).
 -- bot_update_thread: a Discord bridge bot changes a thread its bridge paired (discord_bridge_threads):
---   name, archived, locked, auto_archive_duration, and in a forum pinned and applied_tags. Pinning
+--   name, archived, locked, auto_archive_duration, and in a forum pinned and applied_tags; a change
+--   of archived, locked, pinned or applied_tags needs MANAGE_THREADS in the channel
+--   (bot_channel_bits), as a member's. Pinning
 --   unpins the forum's other post. A bridged thread keeps moderated tags, as bot_create_thread;
 --   require_tag is not applied. A name is its Discord author's text: it is stored as 'Thread' where
 --   bridge_privacy_hides hides the words of the thread's starter (the notice's discord_user, or the
@@ -24,23 +26,27 @@
 --   as a message of the bot in the thread's channel, of the bridged Discord author it names
 --   (automod_bot_thread_title): exempt_bots applies as to the bot's messages. A blocked title
 --   writes nothing, leaves AutoMod's event and alert (forum_post_blocked), and the call returns
---   NULL.
+--   NULL; bot_create_thread opens a bridged thread (p_discord_thread_id) under the title 'Thread'
+--   instead, once the event and alert are left.
 -- bot_post_starts: forum posts a bot opened whose first message has not arrived. bot_create_thread
 --   adds the row with what reopens the post (args: its stored title, tags, Discord pair and named
 --   starter; no starter and 'Thread' where the title was withheld).
 --   bot_discard_post_start removes such a post of the bot, with its notice, while it holds no
---   message, and keeps the row (discarded_at). bot_reopen_post_start opens a discarded post again
---   under its id, or answers the post its Discord thread is paired with now. bot_sweep_post_starts
+--   message and is not locked, closed or pinned, and keeps the row (discarded_at).
+--   bot_reopen_post_start opens a discarded post again under its id, or answers the post its
+--   Discord thread is paired with now. bot_sweep_post_starts
 --   discards the posts opened more than p_grace_seconds ago, drops the rows of posts that hold a
 --   message or are gone, drops discarded rows after 30 days, and clears the title and starter of a
 --   row whose starter bridge_privacy_hides hides.
 -- bot_save_forum_tag, bot_delete_forum_tag: a Discord bridge bot whose bridge pairs the forum
---   (discord_bridge_channels) creates, changes or deletes one of its tags, then forum_changed.
+--   (discord_bridge_channels), installed with manage_channels and holding MANAGE_CHANNELS there,
+--   creates, changes or deletes one of its tags, then forum_changed.
 -- bot_update_forum_settings: the same bridge sets the forum's require_tag, default sort and layout,
 --   and default reaction (unicode), as /bridge clone-server copies them from Discord.
 -- bridge_import_thread: as 20261123300004_bridge_thread_titles.sql, plus applied_tags (at most 5 tag
 --   ids; a_threads_forum_rules keeps those of the forum) and pinned (the forum's other post loses the
---   pin): a history import brings a Discord forum's posts with their tags and pin. A post's starter
+--   pin; only for a bot holding MANAGE_THREADS there): a history import brings a Discord forum's
+--   posts with their tags and pin. A post's starter
 --   message is inside it, so a forum post is imported standalone. auto_archive_duration (as
 --   bot_create_thread) and, for an open thread, last_active_at (its last message or reopen on
 --   Discord, kept as last_message_at): auto_archive_threads() leaves open a thread Discord shows open.
@@ -49,6 +55,8 @@
 -- Error messages added, each beginning with its code:
 --   BRIDGE_THREAD_NOT_PAIRED   42501  no bridge of the bot paired the thread
 --   BRIDGE_CHANNEL_NOT_PAIRED  42501  no bridge of the bot pairs the forum
+--   MANAGE_THREADS_REQUIRED    42501  a lock, close, pin or tag change without MANAGE_THREADS
+--   MANAGE_CHANNELS_REQUIRED   42501  a forum tag or settings write without manage_channels and MANAGE_CHANNELS
 --   FORUM_REMOTE               42501  the thread or forum belongs to a copy
 --   THREAD_NOT_FORUM_POST      22023  pinned or applied_tags on a thread outside a forum
 --   FORUM_TAG_EMOJI            22023  emoji not 1 to 64 characters without whitespace
@@ -102,8 +110,7 @@ REVOKE ALL ON FUNCTION public.stamp_thread_state_change() FROM PUBLIC, anon, aut
 
 -- Last of the BEFORE triggers: after a_threads_forum_rules settles applied_tags and pinned, and after
 -- a_threads_client_write_guard, which refuses a client's own value.
-DROP TRIGGER IF EXISTS zz_threads_state_changed ON public.threads;
-CREATE TRIGGER zz_threads_state_changed
+CREATE OR REPLACE TRIGGER zz_threads_state_changed
     BEFORE INSERT OR UPDATE ON public.threads
     FOR EACH ROW EXECUTE FUNCTION public.stamp_thread_state_change();
 
@@ -120,8 +127,7 @@ $$;
 
 REVOKE ALL ON FUNCTION public.stamp_forum_settings_change() FROM PUBLIC, anon, authenticated;
 
-DROP TRIGGER IF EXISTS a_forum_settings_stamp ON public.forum_settings;
-CREATE TRIGGER a_forum_settings_stamp
+CREATE OR REPLACE TRIGGER a_forum_settings_stamp
     BEFORE UPDATE ON public.forum_settings
     FOR EACH ROW EXECUTE FUNCTION public.stamp_forum_settings_change();
 
@@ -141,8 +147,7 @@ $$;
 
 REVOKE ALL ON FUNCTION public.forum_tags_touch_forum() FROM PUBLIC, anon, authenticated;
 
-DROP TRIGGER IF EXISTS z_forum_tags_touch_forum ON public.forum_tags;
-CREATE TRIGGER z_forum_tags_touch_forum
+CREATE OR REPLACE TRIGGER z_forum_tags_touch_forum
     AFTER INSERT OR UPDATE OR DELETE ON public.forum_tags
     FOR EACH ROW EXECUTE FUNCTION public.forum_tags_touch_forum();
 
@@ -243,11 +248,75 @@ $$;
 
 REVOKE ALL ON FUNCTION public.automod_bot_thread_title() FROM PUBLIC, anon, authenticated;
 
-DROP TRIGGER IF EXISTS trg_moderate_bot_thread_title ON public.threads;
-CREATE TRIGGER trg_moderate_bot_thread_title
+CREATE OR REPLACE TRIGGER trg_moderate_bot_thread_title
     BEFORE INSERT OR UPDATE OF name ON public.threads
     FOR EACH ROW WHEN (current_setting('harmony.automod_thread_bot', true) <> '')
     EXECUTE FUNCTION public.automod_bot_thread_title();
+
+-- The bits a bot holds in a channel: botChannelMask (bot-gateway/src/auth/botPermissions.ts), and
+-- in a channel listed in the install's allowed_channel_ids also the install's own bits, which
+-- @everyone's override does not take there (botCanWriteChannel, botManagesThreads). 0 where the
+-- bot has no active install or cannot see the channel. The install's bits are bot_install_mask's,
+-- with MANAGE_THREADS (bit 32) for manage_channels and SEND_MESSAGES_IN_THREADS and
+-- CREATE_PUBLIC_THREADS (bits 13, 14) for send_messages, as installMask.
+CREATE OR REPLACE FUNCTION public.bot_channel_bits(p_bot_id uuid, p_channel_id uuid)
+RETURNS bigint
+LANGUAGE plpgsql
+STABLE
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+    v_server_id uuid;
+    v_install jsonb;
+    v_ids jsonb;
+    v_listed boolean;
+    v_own bigint;
+    v_everyone uuid;
+    v_permissions bigint;
+    v_allow bigint;
+    v_deny bigint;
+    v_base bigint;
+    v_mask bigint;
+BEGIN
+    SELECT c.server_id INTO v_server_id FROM public.channels c WHERE c.id = p_channel_id;
+    SELECT to_jsonb(i) INTO v_install
+      FROM public.bot_server_permissions i
+     WHERE i.bot_id = p_bot_id AND i.server_id = v_server_id AND i.is_active IS TRUE
+     LIMIT 1;
+    IF v_install IS NULL THEN
+        RETURN 0;
+    END IF;
+    v_ids := v_install -> 'allowed_channel_ids';
+    v_listed := jsonb_typeof(v_ids) = 'array' AND v_ids @> jsonb_build_array(p_channel_id::text);
+    IF jsonb_typeof(v_ids) = 'array' AND NOT v_listed THEN
+        RETURN 0;
+    END IF;
+    v_own := public.bot_install_mask(v_install)
+           | CASE WHEN v_install -> 'manage_channels' = 'true'::jsonb THEN 4294967296 ELSE 0 END
+           | CASE WHEN v_install -> 'send_messages' = 'true'::jsonb THEN 24576 ELSE 0 END;
+
+    SELECT r.id, r.permissions INTO v_everyone, v_permissions
+      FROM public.server_roles r
+     WHERE r.server_id = v_server_id AND r.is_default = true
+     LIMIT 1;
+    IF v_everyone IS NOT NULL THEN
+        SELECT bit_or(COALESCE(o.allow_permissions, 0)), bit_or(COALESCE(o.deny_permissions, 0))
+          INTO v_allow, v_deny
+          FROM public.channel_permission_overrides o
+         WHERE o.channel_id = p_channel_id AND o.role_id = v_everyone AND o.user_id IS NULL;
+    END IF;
+    -- ADMINISTRATOR is bit 0, VIEW_CHANNEL bit 1.
+    v_base := COALESCE(v_permissions, 0) | v_own;
+    v_mask := CASE WHEN (v_base & 1) <> 0 THEN -1
+                   ELSE (v_base & ~COALESCE(v_deny, 0)) | COALESCE(v_allow, 0) END;
+    IF v_listed THEN
+        RETURN v_mask | v_own;
+    END IF;
+    RETURN CASE WHEN (v_mask & 2) <> 0 THEN v_mask ELSE 0 END;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.bot_channel_bits(uuid, uuid) FROM PUBLIC, anon, authenticated;
 
 CREATE OR REPLACE FUNCTION public.bot_update_thread(p_bot_id uuid, p_thread_id uuid, p_patch jsonb)
 RETURNS uuid
@@ -352,6 +421,16 @@ BEGIN
                                        WHERE ft.id = t.id AND ft.channel_id = v_thread.channel_id)) THEN
             RAISE EXCEPTION 'FORUM_TAG_UNKNOWN' USING ERRCODE = '22023', HINT = 'A tag is not a tag of this forum.';
         END IF;
+    END IF;
+
+    -- MANAGE_THREADS is bit 32, as a member's lock, close, pin or retag of another's thread.
+    IF ((p_patch ? 'locked' AND (p_patch ->> 'locked')::boolean IS DISTINCT FROM COALESCE(v_thread.locked, false))
+        OR (p_patch ? 'archived' AND (p_patch ->> 'archived')::boolean IS DISTINCT FROM COALESCE(v_thread.archived, false))
+        OR (p_patch ? 'pinned' AND (p_patch ->> 'pinned')::boolean IS DISTINCT FROM COALESCE(v_thread.pinned, false))
+        OR (p_patch ? 'applied_tags' AND v_tags IS DISTINCT FROM COALESCE(v_thread.applied_tags, '{}')))
+       AND (public.bot_channel_bits(p_bot_id, v_thread.channel_id) & 4294967296) = 0 THEN
+        RAISE EXCEPTION 'MANAGE_THREADS_REQUIRED' USING ERRCODE = '42501',
+            HINT = 'Locking, closing, pinning and tagging a thread take Manage Threads.';
     END IF;
 
     IF p_patch ? 'name' THEN
@@ -543,6 +622,10 @@ BEGIN
     PERFORM set_config('harmony.automod_noted', '[]', true);
     PERFORM set_config('harmony.automod_thread_bot',
         jsonb_build_object('bot_id', p_bot_id, 'discord_user', v_notice -> 'discord_user')::text, true);
+    -- A bridged thread whose title AutoMod blocks opens as 'Thread', unjudged, after the match is
+    -- recorded: its Discord replies still arrive, each judged as a message.
+    <<attempt>>
+    LOOP
     BEGIN
         IF p_parent_message_id IS NOT NULL THEN
             SELECT m.id, m.channel_id, m.user_id, m.thread_id, m.is_system
@@ -611,12 +694,18 @@ BEGIN
             VALUES (v_thread_id, v_bridge_id, p_discord_thread_id)
             ON CONFLICT (thread_id) DO NOTHING;
         END IF;
+        EXIT attempt;
     EXCEPTION WHEN SQLSTATE 'HF002' THEN
         GET STACKED DIAGNOSTICS v_noted = PG_EXCEPTION_DETAIL;
         PERFORM set_config('harmony.automod_thread_bot', '', true);
         PERFORM public.forum_post_blocked(v_noted::jsonb);
-        RETURN NULL;
+        IF p_discord_thread_id IS NULL THEN
+            RETURN NULL;
+        END IF;
+        v_name := 'Thread';
+        v_notice := v_notice || jsonb_build_object('thread_name', v_name);
     END;
+    END LOOP;
     PERFORM set_config('harmony.automod_thread_bot', '', true);
     PERFORM set_config('harmony.automod_noted', '', true);
 
@@ -630,9 +719,10 @@ REVOKE ALL ON FUNCTION public.bot_create_thread(uuid, uuid, text, uuid, text, js
 GRANT EXECUTE ON FUNCTION public.bot_create_thread(uuid, uuid, text, uuid, text, jsonb, timestamptz, text, uuid[], integer) TO service_role;
 
 -- True: the post of the bot_post_starts row went, with its notice, and the row is kept as
--- discarded, with the post's title, tags and archive duration as they were. False: the post holds
--- a message or is gone, and the row went. The thread's row lock waits for a message insert in
--- flight (messages.thread_id's key share), as delete_emptied_thread.
+-- discarded, with the post's title, tags and archive duration as they were, which reopening
+-- restores. False: the post holds a message, is gone, or is locked, closed or pinned, which
+-- reopening would undo, and the row went; such a post stays. The thread's row lock waits for a
+-- message insert in flight (messages.thread_id's key share), as delete_emptied_thread.
 CREATE OR REPLACE FUNCTION public.post_start_discard(p_thread_id uuid)
 RETURNS boolean
 LANGUAGE plpgsql
@@ -643,8 +733,9 @@ DECLARE
     v_thread public.threads%ROWTYPE;
 BEGIN
     SELECT * INTO v_thread FROM public.threads t WHERE t.id = p_thread_id FOR UPDATE;
-    IF FOUND AND NOT EXISTS (SELECT 1 FROM public.messages m
-                              WHERE m.thread_id = p_thread_id AND m.is_system IS NOT TRUE) THEN
+    IF FOUND AND v_thread.locked IS NOT TRUE AND v_thread.archived IS NOT TRUE AND v_thread.pinned IS NOT TRUE
+       AND NOT EXISTS (SELECT 1 FROM public.messages m
+                        WHERE m.thread_id = p_thread_id AND m.is_system IS NOT TRUE) THEN
         -- The thread goes with its notice (threads_parent_message_id_fkey): a cascade, which
         -- discord_bridge_note_thread_deleted does not record as a person's delete.
         DELETE FROM public.messages m
@@ -772,7 +863,8 @@ COMMENT ON FUNCTION public.bot_sweep_post_starts(integer) IS
 REVOKE ALL ON FUNCTION public.bot_sweep_post_starts(integer) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.bot_sweep_post_starts(integer) TO service_role;
 
--- Raises unless p_channel_id is a forum of a server hosted here that a bridge of p_bot_id pairs.
+-- Raises unless p_channel_id is a forum of a server hosted here that a bridge of p_bot_id pairs, and
+-- the bot is installed with manage_channels and holds MANAGE_CHANNELS there (botManagesChannel).
 CREATE OR REPLACE FUNCTION public.bridge_forum_checked(p_bot_id uuid, p_channel_id uuid)
 RETURNS void
 LANGUAGE plpgsql
@@ -802,6 +894,16 @@ BEGIN
     END IF;
     IF v_local IS NOT TRUE THEN
         RAISE EXCEPTION 'FORUM_REMOTE' USING ERRCODE = '42501', HINT = 'A copy''s forum follows its host.';
+    END IF;
+    -- MANAGE_CHANNELS is bit 2, as save_forum_tags.
+    IF NOT EXISTS (SELECT 1
+                     FROM public.bot_server_permissions i
+                     JOIN public.channels c ON c.server_id = i.server_id
+                    WHERE c.id = p_channel_id AND i.bot_id = p_bot_id AND i.is_active IS TRUE
+                      AND to_jsonb(i) -> 'manage_channels' = 'true'::jsonb)
+       OR (public.bot_channel_bits(p_bot_id, p_channel_id) & 4) = 0 THEN
+        RAISE EXCEPTION 'MANAGE_CHANNELS_REQUIRED' USING ERRCODE = '42501',
+            HINT = 'A forum''s settings and tags take Manage Channels.';
     END IF;
 END;
 $$;
@@ -1122,8 +1224,8 @@ BEGIN
     END IF;
 
     -- A forum pins one post: Discord's pinned post takes the pin (a_threads_forum_rules leaves a
-    -- thread outside a forum unpinned).
-    IF v_pinned THEN
+    -- thread outside a forum unpinned), for a bot holding MANAGE_THREADS (bit 32) in the forum.
+    IF v_pinned AND (public.bot_channel_bits(p_bot_id, v_job.harmony_channel_id) & 4294967296) <> 0 THEN
         UPDATE public.threads SET pinned = false
          WHERE channel_id = v_job.harmony_channel_id AND pinned AND id <> v_thread_id;
         UPDATE public.threads SET pinned = true WHERE id = v_thread_id;

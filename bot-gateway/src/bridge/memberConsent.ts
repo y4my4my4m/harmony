@@ -42,6 +42,11 @@ async function bridgeCandidates(botIds: string[]): Promise<Set<string>> {
   return new Set(botIds.filter(id => candidates.get(id)?.value === true))
 }
 
+/** `botId` can be a bridge (bot_type 'bridge' or a bridge_platform). Throws when unavailable. */
+export async function isBridgeBot(botId: string): Promise<boolean> {
+  return (await bridgeCandidates([botId])).has(botId)
+}
+
 /** The bridge platform `botId` relays `channelId` to, or null. Throws when unavailable. */
 export function bridgeChannelPlatform(botId: string, channelId: string): Promise<BridgePlatform | null> {
   const key = `${botId}:${channelId}`

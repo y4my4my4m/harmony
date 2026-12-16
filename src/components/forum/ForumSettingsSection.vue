@@ -191,7 +191,7 @@ const snapshot = () => JSON.stringify({
   defaultLayout: defaultLayout.value,
   reaction: reaction.value,
 })
-const dirty = computed(() => snapshot() !== saved.value)
+const dirty = computed(() => ready.value && snapshot() !== saved.value)
 
 const reset = () => {
   const settings = forumStore.settingsOf(props.channelId)
@@ -317,6 +317,8 @@ const save = async () => {
     saving.value = false
   }
 }
+
+defineExpose({ dirty })
 </script>
 
 <style scoped>

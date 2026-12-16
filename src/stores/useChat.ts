@@ -24,7 +24,7 @@ import { releaseFloatingVideo } from '@/composables/useFloatingVideo';
 import { clearHistoryCutoffs } from '@/services/channelHistoryCutoff';
 import { useProfileStore } from '@/stores/useProfile';
 import { NEWER_PAGE, acceptsLiveRow, appendNewer, cursorOf, isPendingRow, mergeTail, newestPersisted } from '@/utils/messageWindow';
-import { forgetAnswered, gapCursor, leavesHole, noteAnswered, noteDelivered, pollIdsOf, rereadHeldRows } from '@/stores/shared/gapFill';
+import { forgetAnswered, gapCursor, joinUnderWay, leavesHole, noteAnswered, noteDelivered, pollIdsOf, rereadHeldRows } from '@/stores/shared/gapFill';
 
 // Newest-page loads started by prefetchChannelMessages, by channel id.
 const pendingPrefetch = new Map<string, Promise<void>>();
@@ -41,6 +41,12 @@ const CATCH_UP_LIMIT = 50;
 
 /** Rows per page of a channel held in messageCache only (loadCachedChannelPage). */
 const CACHED_PAGE_LIMIT = 30;
+
+/** Cursor of a list that holds its channel from the start: every row is after it. */
+const CHANNEL_START = { id: '', created_at: new Date(0) } as Pick<Message, 'id' | 'created_at'>;
+
+// Channel whose catch-up read is its topic's join read (_showFreshCache).
+let catchUpAtJoin: string | null = null;
 
 export const useChatStore = defineStore('chat', {
   state: () => ({
@@ -442,7 +448,14 @@ export const useChatStore = defineStore('chat', {
       // Stale-while-revalidate: per-channel realtime only delivers to the
       // active subscription, so messages sent while another channel was
       // open never reached this cache. Show cache instantly, then catch up.
-      void this.revalidateRecentMessages(channelId);
+      // A join of the channel's topic under way reads after the list once
+      // joined; a read sent before the join misses rows committed between
+      // its snapshot and the join.
+      if (this.realtimeChannelId === channelId && joinUnderWay(`channel-messages-${channelId}`)) {
+        catchUpAtJoin = channelId;
+      } else {
+        void this.revalidateRecentMessages(channelId);
+      }
       void this._refreshRemoteChannel(channelId);
       return true;
     },
@@ -627,19 +640,23 @@ export const useChatStore = defineStore('chat', {
           await serverUsersStore.fetchMultipleUserProfiles(userIds);
         }
         if (this.currentChannelId !== channelId || this.hasNewerMessages) return;
-
-        const merged = [...this.messages, ...fresh].sort(
-          (a: Message, b: Message) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
-        );
-        this.messages = merged;
+        // A join's read or realtime may have landed some of them during the awaits.
+        const shown = new Set(this.messages.map((m: Message) => m.id));
+        const landing = fresh.filter((m: Message) => !shown.has(m.id));
+        if (landing.length > 0) {
+          this.messages = [...this.messages, ...landing].sort(
+            (a: Message, b: Message) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
+          );
+        }
 
         const cached = this.messageCache.get(channelId);
         if (cached) {
-          cached.messages = [...merged];
+          const kept = new Set(cached.messages.map((m: Message) => m.id));
+          for (const m of fresh) if (!kept.has(m.id)) insertMessageSorted(cached.messages, m);
           cached.lastFetchedAt = new Date();
           cached.lastModified = new Date();
         }
-        debug.log(`Revalidate: merged ${fresh.length} missed message(s) for channel ${channelId}`);
+        debug.log(`Revalidate: merged ${landing.length} missed message(s) for channel ${channelId}`);
       } catch (error) {
         debug.warn('Revalidate recent messages failed (non-fatal):', error);
       }
@@ -700,15 +717,17 @@ export const useChatStore = defineStore('chat', {
     async reprocessEncryptedMessages(roomId?: string) {
       try {
         const every = !roomId || roomId === '*';
+        // Snapshots are copies: an edit replaces its row in the live array in place.
         if ((every || this.currentChannelId === roomId) && hasUndecrypted(this.messages)) {
-          const snapshot = this.messages;
+          const snapshot = [...this.messages];
           const decrypted = await processMessageDecryption(snapshot);
           this.messages = withDecryptedRows(this.messages, snapshot, decrypted);
         }
         const rooms = every ? [...this.messageCache.keys()] : [roomId];
         for (const id of rooms) {
-          const snapshot = this.messageCache.get(id)?.messages;
-          if (!snapshot?.length || !hasUndecrypted(snapshot)) continue;
+          const held = this.messageCache.get(id)?.messages;
+          if (!held?.length || !hasUndecrypted(held)) continue;
+          const snapshot = [...held];
           const decrypted = await processMessageDecryption(snapshot);
           const entry = this.messageCache.get(id);
           if (entry) entry.messages = withDecryptedRows(entry.messages, snapshot, decrypted);
@@ -1140,6 +1159,7 @@ export const useChatStore = defineStore('chat', {
         realtimeConnectionManager.unsubscribe(`channel-messages-${this.realtimeChannelId}`);
       }
       this.realtimeChannelId = null;
+      catchUpAtJoin = null;
     },
 
     subscribeToMessages(channelId: string) {
@@ -1370,12 +1390,15 @@ export const useChatStore = defineStore('chat', {
       const fillGap = async () => {
         const rejoin = joined;
         joined = true;
+        if (catchUpAtJoin === channelId) catchUpAtJoin = null;
         debug.log('Channel joined, gap-filling missed messages for:', channelId, { rejoin });
         try {
           if (store.currentChannelId !== channelId) return;
           // A detached list holds history; pages toward the present fill it.
           if (!store.hasNewerMessages) {
-            const cursor = gapCursor(store.messages);
+            // A list that holds the channel from its start (an empty channel) reads every row.
+            const delivered = gapCursor(store.messages);
+            const cursor = delivered ?? (store.allMessagesLoaded ? CHANNEL_START : undefined);
             const after = cursorOf(cursor);
             if (!cursor || !after) {
               await store.reloadNewestPage(channelId);
@@ -1422,6 +1445,11 @@ export const useChatStore = defineStore('chat', {
         onStatusChange: (status, name) => {
           debug.log(`${name} status: ${status}`);
           store.connectionStatus = status;
+          // The join failed before it subscribed: its catch-up read runs now.
+          if ((status === 'error' || status === 'disconnected') && catchUpAtJoin === channelId) {
+            catchUpAtJoin = null;
+            void store.revalidateRecentMessages(channelId);
+          }
         },
 
         gapFillOnJoin: true,

@@ -285,11 +285,10 @@ SELECT is((SELECT permissions FROM public.server_roles WHERE id = 'd4380000-0000
           'a save naming bit 32 sets MANAGE_THREADS apart from MANAGE_CHANNELS');
 
 SELECT tests.authenticate_as('bbbbbbbb-0000-0000-0000-000000000002');
-SELECT throws_ok(
-    $q$UPDATE public.server_roles SET permissions = 4 WHERE id = 'd4380000-0000-0000-0000-000000000107'$q$,
-    '42501', 'Cannot grant MANAGE_THREADS without holding it',
-    'MANAGE_THREADS granted with MANAGE_CHANNELS needs the writer to hold it');
+UPDATE public.server_roles SET permissions = 4 WHERE id = 'd4380000-0000-0000-0000-000000000107';
 SELECT tests.clear_authentication();
+SELECT is((SELECT permissions FROM public.server_roles WHERE id = 'd4380000-0000-0000-0000-000000000107'), 4::bigint,
+          'MANAGE_THREADS follows MANAGE_CHANNELS only from a writer who holds it');
 
 -- ---------------------------------------------------------------------------
 -- A webhook's forum post: AutoMod judges the title with the first message.

@@ -12,9 +12,11 @@
  * which federation_media_access refuses.
  *
  * A server hosted elsewhere takes the files only when its Group says it counts them as links
- * (HARMONY_DRIVE_LINKS, servers.federation_metadata.drive_links): a host before 1.9.10 counts
- * the file as an upload and refuses the message of an author without ATTACH_FILES there. To
- * any other host the link leaves as a link (hostTakesDriveFiles).
+ * (HARMONY_DRIVE_LINKS, servers.federation_metadata.drive_links) and its host's NodeInfo, at
+ * most an hour old, names Harmony 1.9.10 or later (instanceSoftware.ts harmonyHostsSince): a
+ * host before 1.9.10, one rolled back to it included, counts the file as an upload and refuses
+ * the message of an author without ATTACH_FILES there. To any other host the link leaves as a
+ * link (hostTakesDriveFiles).
  *
  * The part carries `driveUrl`: the link on this instance, https://<INSTANCE_DOMAIN>/d/<token> or
  * /drive/file/<id>, which a receiver shows once the file stops loading. A file linked under
@@ -28,17 +30,29 @@
 import config from '../config/index.js';
 import { logger } from '../utils/logger.js';
 import { PUBLIC_AUDIENCE } from '../utils/privateMedia.js';
+import { urlHost } from '../utils/apOrigin.js';
+import { harmonyHostsSince } from './instanceSoftware.js';
 
 type DriveLinkRef = { kind: 'file'; id: string } | { kind: 'token'; token: string };
 
 /** Group property: the server's host counts a Drive link's file part as a link, not an upload (1.9.10). */
 export const HARMONY_DRIVE_LINKS = 'harmony:driveLinks';
 
+/** First Harmony version whose hosts count a Drive link's file part as a link. */
+const DRIVE_LINKS_SINCE = [1, 9, 10];
+
 /** Messages to server `server` carry the files of their Drive links. */
-export function hostTakesDriveFiles(server: { is_local_server?: boolean | null; federation_metadata?: unknown }): boolean {
+export async function hostTakesDriveFiles(server: {
+  is_local_server?: boolean | null;
+  ap_id?: string | null;
+  host_domain?: string | null;
+  federation_metadata?: unknown;
+}): Promise<boolean> {
   if (server.is_local_server !== false) return true;
   const meta = server.federation_metadata as { drive_links?: unknown } | null | undefined;
-  return meta?.drive_links === true;
+  if (meta?.drive_links !== true) return false;
+  const host = urlHost(server.ap_id) ?? server.host_domain?.toLowerCase() ?? null;
+  return !!host && (await harmonyHostsSince([host], DRIVE_LINKS_SINCE)).has(host);
 }
 
 /** A linked file the room reads: the url as written, and the file part that stands for it. */

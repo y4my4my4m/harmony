@@ -29,6 +29,7 @@ import {
   threadForumProperties,
 } from './forumFederation.js';
 import { dropUnsettledPost, parentFor } from './threadStubs.js';
+import { groupIdOf, hostServerId } from './groupId.js';
 
 /**
  * On a thread Delete's ChatThread (1.9.10): `true`, its messages go with it; `false`, they stay in
@@ -182,7 +183,9 @@ function noticeOpener(author: GroupAuthor | null): Record<string, unknown> {
  *
  * Who writes:
  *   Create   the thread's creator: attributedTo is the signer and the thread id is on the
- *            signer's host. The same Create claims a stub (threadStubs.ts); no other row
+ *            signer's host. The same Create claims a stub (threadStubs.ts) when it names the
+ *            stub's channel under its server's Group (context, or harmony:channelId beside
+ *            harmony:serverId), never by channel name or parent message; no other row
  *            changes owner.
  *   Update   on a server hosted here, the thread's creator or a member holding MANAGE_THREADS
  *            in the channel; on a copy, the thread's creator, an account on the server's host.
@@ -199,7 +202,9 @@ function noticeOpener(author: GroupAuthor | null): Record<string, unknown> {
  *   - locked changes only with MANAGE_THREADS, and a locked thread takes no change without it;
  *   - a forum post's pin and moderated tags change only with MANAGE_THREADS, and a new post
  *     needs a forum's required tag (forumFederation.ts);
- *   - counts are this instance's own.
+ *   - counts are this instance's own;
+ *   - a new thread's name passes the server's AutoMod as its creator's, and a blocked one refuses
+ *     the thread (automod_thread_name_guard), not to be sent again.
  * last_message_at follows the messages held here; a thread holding none takes lastMessageAt,
  * never later than now.
  * harmony:autoArchived of a closed thread is stored as sent (threads.auto_archived): the cause of
@@ -343,6 +348,37 @@ export async function handleThreadActivity(
   };
 
   const refusedBy = (authz: Refused) => ({ success: false, error: authz.error, ...(authz.temporary ? { temporary: true } : {}) });
+
+  // The ChatThread names channel `channelId` under its server's Group: by its context there, or,
+  // with a context elsewhere or none, by harmony:channelId beside harmony:serverId naming the
+  // server. A channel name or a parent message names no stub's channel. Null when a read failed.
+  const namesChannelUnderGroup = async (channelId: string): Promise<boolean | null> => {
+    const { data: channel, error: channelError } = await supabase
+      .from('channels')
+      .select('id, server_id, ap_id')
+      .eq('id', channelId)
+      .maybeSingle();
+    if (channelError) return null;
+    if (!channel) return false;
+    const { data: server, error: serverError } = await supabase
+      .from('servers')
+      .select('id, ap_id, is_local_server')
+      .eq('id', channel.server_id)
+      .maybeSingle();
+    if (serverError) return null;
+    if (!server) return false;
+    const underGroup = `${groupIdOf(server)}/channels/`;
+    const ownUrl = typeof channel.ap_id === 'string' && channel.ap_id.startsWith(underGroup)
+      ? channel.ap_id
+      : `${underGroup}${channel.id}`;
+    const context = typeof object?.context === 'string' ? object.context : null;
+    if (context && (context.startsWith(underGroup) || sameUrl(context, channel.ap_id))) {
+      return sameUrl(context, ownUrl) || sameUrl(context, channel.ap_id);
+    }
+    const sentChannel = object?.['harmony:channelId'];
+    return object?.['harmony:serverId'] === hostServerId(server)
+      && typeof sentChannel === 'string' && sameUrl(`${underGroup}${sentChannel}`, ownUrl);
+  };
 
   // The state this Create or Update stores for a thread of `channelId`, by the rules above.
   // `asSent`: the host decided. `fresh`: the thread opens here (insert or stub claim).
@@ -571,6 +607,14 @@ export async function handleThreadActivity(
           existing: ExistingThread,
         ): Promise<{ success: boolean; error?: string; temporary?: boolean; openingMessageRefused?: boolean }> => {
           const isStub = existing.federation_status === THREAD_STUB_STATUS;
+          if (isStub) {
+            const named = await namesChannelUnderGroup(existing.channel_id);
+            if (named === null) return { success: false, error: 'channel lookup failed', temporary: true };
+            if (!named) {
+              logger.warn(`Rejecting thread Create from ${actorUrl}: ${threadObject.id} does not name the channel of stub ${existing.id} under its server`);
+              return { success: false, error: 'ChatThread names another channel than its stub' };
+            }
+          }
           const creatorUrl = existing.creator?.federated_id;
           if (!isStub && !relay && (!creatorUrl || !SignatureService.verifyActorMatch(actorUrl, creatorUrl))) {
             logger.warn(`Rejecting thread Create from ${actorUrl}: thread ${existing.id} belongs to ${creatorUrl ?? 'nobody'}`);
@@ -721,9 +765,12 @@ export async function handleThreadActivity(
 
         logger.info(`Inserting thread: id=${threadData.id || 'auto'}, channel_id=${threadData.channel_id}, parent_message_id=${threadData.parent_message_id}, created_by=${threadData.created_by}, ap_id=${threadData.ap_id}`);
 
-        const { error } = await supabase
-          .from('threads')
-          .insert(threadData);
+        // A new thread's name is judged as its creator's (automod_thread_name_guard on INSERT); a
+        // forum post's title goes with its starter.
+        const { error } = await actorWrite(
+          supabase.from('threads').insert(threadData),
+          asSent || state.forum ? null : creatorId,
+        );
 
         if (error && noticeId) {
           await supabase.from('messages').delete().eq('id', noticeId);
@@ -742,6 +789,10 @@ export async function handleThreadActivity(
             }
             logger.info(`Thread ${threadData.id} inserted concurrently`);
             return writeExisting(raced as unknown as ExistingThread);
+          }
+          if (error.code === 'P0001' && String(error.message ?? '').startsWith('AUTOMOD_BLOCKED:')) {
+            logger.info(`Rejecting thread Create from ${actorUrl}: its name is blocked by the server's AutoMod`);
+            return { success: false, error: error.message };
           }
           logger.error(`Failed to create federated thread: code=${error.code}, message=${error.message}, details=${error.details}`);
           return { success: false, error: error.message, temporary: true };
@@ -949,7 +1000,8 @@ export async function handleThreadActivity(
 
 /**
  * A thread write of a server hosted here on behalf of `actorId`, a member of another instance:
- * x-harmony-actor names that profile, by which automod_thread_name_guard judges a rename.
+ * x-harmony-actor names that profile, by which automod_thread_name_guard judges a new name or a
+ * rename.
  */
 function actorWrite<Q extends { setHeader(name: string, value: string): Q }>(query: Q, actorId: string | null): Q {
   return actorId ? query.setHeader('x-harmony-actor', actorId) : query;

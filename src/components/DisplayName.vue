@@ -97,16 +97,17 @@ const finalParts = computed<RenderPart[] | undefined>(() => {
   // the emoji data loaded; getUserDisplayName has stripped its shortcodes when the instance or the
   // theme hides custom emoji in names), or the fallback text. Fallback text may name a bridged or
   // a remote author, whose shortcodes name its own instance's emoji: it draws the unified pack's
-  // emoji and none of this instance's. A caller holding a name's emoji passes `parts`.
+  // emoji and none of this instance's, as a remote profile's name draws only its own emoji. A
+  // caller holding a name's emoji passes `parts`.
   const user = props.userId ? getUser(props.userId).value : null
   if (!parts || parts.length === 0) {
     const text = plainName.value
     if (!text) return undefined
 
     if (SHORTCODE_REGEX.test(text) && emojiPackLoaded.value) {
-      const resolved = user
+      const resolved = user && user.isLocal !== false
         ? userDataService.resolveDisplayNameParts(text, user.displayNameEmojis)
-        : userDataService.resolveDisplayNameParts(text, undefined, { customEmoji: false })
+        : userDataService.resolveDisplayNameParts(text, user?.displayNameEmojis, { customEmoji: false })
       if (resolved && resolved.length > 0) {
         parts = resolved
       }

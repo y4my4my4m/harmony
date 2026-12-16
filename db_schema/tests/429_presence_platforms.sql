@@ -82,10 +82,10 @@ UPDATE public.user_presence SET published_at = published_at - interval '2 second
 SELECT cmp_ok(public.presence_sweep(), '>=', 1, 'the sweep publishes it');
 SELECT is(pg_temp.shown(), '2:false', 'as away');
 UPDATE public.user_presence SET published_at = published_at - interval '2 seconds';
-UPDATE public.presence_devices SET last_seen_at = now() - interval '151 seconds'
+UPDATE public.presence_devices SET last_seen_at = now() - interval '391 seconds'
  WHERE profile_id = '22222222-0000-0000-0000-000000000002';
 SELECT public.presence_sweep();
-SELECT is(pg_temp.shown(), '0:false', 'devices silent for 150 s leave bob offline');
+SELECT is(pg_temp.shown(), '0:false', 'idle devices silent for 390 s leave bob offline');
 
 SELECT ok(has_function_privilege('authenticated', 'public.presence_heartbeat(text, smallint, boolean, text, boolean)', 'EXECUTE')
           AND NOT has_function_privilege('anon', 'public.presence_heartbeat(text, smallint, boolean, text, boolean)', 'EXECUTE')

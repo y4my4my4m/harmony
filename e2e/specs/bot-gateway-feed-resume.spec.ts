@@ -3,7 +3,7 @@
 //   - a bot is connected to a gateway; the owner pins one forum post, and the bot receives it;
 //   - the gateway stops; meanwhile the owner locks another post and adds a forum tag;
 //   - a gateway started under the same BOT_GATEWAY_ID sends the bot, reconnected within its
-//     30 s grace, the locked post and the forum once each, and not the pin it sent before the stop;
+//     75 s grace, the locked post and the forum once each, and not the pin it sent before the stop;
 //   - a gateway started at the same time under another name (a first start) sends neither.
 //
 // The bot gateways run as child processes (e2e/specs/botGateway.ts).
@@ -146,7 +146,7 @@ test('a restarted gateway sends what changed while it was down, once, and nothin
   const [after, other] = await Promise.all([connect(resumed), connect(fresh)])
   try {
     await test.step('the resumed gateway sends the locked post and the forum once its grace is over', async () => {
-      await expect.poll(() => threadUpdates(after, lockedId).length, { timeout: 60_000 }).toBe(1)
+      await expect.poll(() => threadUpdates(after, lockedId).length, { timeout: 100_000 }).toBe(1)
       await expect.poll(() => forumUpdates(after).length, { timeout: 10_000 }).toBe(1)
       // Three more polls: nothing comes twice.
       await new Promise((resolve) => setTimeout(resolve, 6_000))

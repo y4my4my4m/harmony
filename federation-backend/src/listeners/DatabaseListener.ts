@@ -16,6 +16,7 @@ import { convertContentToHTML, extractActivityPubTags, extractAttachments } from
 import { stickerNoteExtension } from '../utils/stickers.js';
 import { fileAttachmentsToAp } from '../utils/privateMedia.js';
 import { contentWithDriveFiles, HARMONY_DRIVE_LINKS, withDriveLinkFiles } from '../activitypub/driveLinkFiles.js';
+import { instanceSoftware } from '../activitypub/instanceSoftware.js';
 import { isAuthServiceLink, linkPreviewService } from '../services/LinkPreviewService.js';
 import { ActivityProcessor } from '../activitypub/ActivityProcessor.js';
 import { getFullServerBannerUrl, getFullServerIconUrl } from '../utils/urlUtils.js';
@@ -1299,7 +1300,8 @@ export async function handleNewDM(message: any): Promise<void> {
       .eq('id', message.id);
 
     // Public Drive files its links name (federation_drive_link_files answers a conversation
-    // those alone).
+    // those alone), attached for a Harmony recipient, which reads the file at each load. Other
+    // software stores a copy of an attachment that outlives the share: it gets the link alone.
     await withDriveLinkFiles(supabase, [message]);
     const sentContent = contentWithDriveFiles(message.content, message.drive_link_files);
 
@@ -1312,9 +1314,14 @@ export async function handleNewDM(message: any): Promise<void> {
         || profile.shared_inbox_url
         || `https://${profile.domain}/inbox`;
       // Attachment URLs name the recipient's instance.
+      const withDriveFiles = sentContent !== message.content
+        && await instanceSoftware(String(profile.domain)).catch(() => null) === 'harmony';
       const recipientNote = {
         ...note,
-        attachment: [...attachments, ...fileAttachmentsToAp(sentContent, String(profile.domain).toLowerCase())],
+        attachment: [
+          ...attachments,
+          ...fileAttachmentsToAp(withDriveFiles ? sentContent : message.content, String(profile.domain).toLowerCase()),
+        ],
       };
       const recipientActivity = {
         ...activity,

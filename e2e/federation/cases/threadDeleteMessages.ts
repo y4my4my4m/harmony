@@ -7,8 +7,9 @@
 //     its handler, as the worker would after BullMQ; no Delete of a message is queued. The
 //     peer's shared inbox receives the Group's Delete of the ChatThread, with harmony:withMessages
 //     true: a copy on 1.9.10 deletes the thread's messages with it. The peer names no version, as
-//     an instance before 1.9.10, which keeps them in the channel: the job also sends it the
-//     Group's Delete of each message (cases/threadDeleteOlderCopies.ts).
+//     an instance before 1.9.10, which keeps them in the channel: the job queues it the Group's
+//     Delete of each message, then the ChatThread's, which the delivery queue's pass sends
+//     (cases/threadDeleteOlderCopies.ts, cases/threadDeletePacing.ts).
 //
 // Hosted by the peer (its Group, fx_bob a member of the copy):
 //   - the Group's Delete of a copy's thread with harmony:withMessages removes it with the peer
@@ -88,7 +89,12 @@ export async function caseThreadDeleteMessages(ctx: EmptyThreadContext): Promise
       .filter((body) => body.type === 'Delete')
     const objectOf = (body: { object?: string | { id?: string } }) =>
       typeof body.object === 'string' ? body.object : body.object?.id
-    for (let i = 0; i < 50 && !expected.every((url) => deletes().some((body) => objectOf(body) === url)); i++) await sleep(100)
+    const { DeliveryQueue } = await backend('activitypub/DeliveryQueue.ts')
+    // The Deletes wait in federation_delivery_queue, one due every 2 s.
+    for (let i = 0; i < 50 && !expected.every((url) => deletes().some((body) => objectOf(body) === url)); i++) {
+      await DeliveryQueue.processQueue()
+      await sleep(250)
+    }
     const received = deletes().filter((body) => told.includes(objectOf(body) ?? ''))
     eq(received.map(objectOf).sort().join(' '), [...expected].sort().join(' '),
       'the peer\'s shared inbox receives the Delete of each message and of the ChatThread')

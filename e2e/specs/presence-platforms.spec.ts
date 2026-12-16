@@ -3,7 +3,7 @@
 // alice reads him in her server's member list.
 //
 //   phone alone                     the phone in place of the dot
-//   phone in the background         away, at once, with the dot
+//   phone in the background         away after two minutes, with the dot
 //   phone and an active browser     online, with the dot
 //   "Show when I'm on my phone" off online, with the dot, from the phone alone
 //
@@ -76,6 +76,7 @@ async function bobSeenBy(page: Page, state: string) {
 async function phonePage(browser: Browser): Promise<Page> {
   const context = await browser.newContext({ userAgent: IPHONE_UA, viewport: { width: 390, height: 844 }, hasTouch: true })
   const page = await context.newPage()
+  await page.clock.install()
   await signIn(page, bob)
   return page
 }
@@ -100,8 +101,11 @@ test('bob on his phone, in the background, at his desk, and with the phone turne
     await expect(row.locator('.avatar-status.status-online:not(.status-phone)')).toHaveCount(0)
   })
 
-  await test.step('the phone goes to the background: away at once, without the phone', async () => {
+  await test.step('the phone goes to the background: away after two minutes, without the phone', async () => {
     await setHidden(phone, true)
+    await phone.clock.runFor(60_000)
+    await phone.waitForTimeout(1_000)
+    await phone.clock.runFor(60_000)
     await expect.poll(devices, { timeout: 15_000 }).toEqual(['mobile:idle'])
     const row = await bobSeenBy(page, '2:false')
     await expect(row.locator('.avatar-status.status-away')).toBeVisible()

@@ -144,6 +144,7 @@ before_user_created_hook	event jsonb	jsonb	definer	public, pg_temp		unreferenced
 begin_account_move	p_target_profile_id uuid, p_password text	jsonb	definer	pg_catalog, public, pg_temp	authenticated+service_role	client
 begin_channel_history_view	p_channel_id uuid	timestamp with time zone	definer	public, pg_temp	authenticated+service_role	client
 bot_channel_access	p_bot_id uuid, p_channel_id uuid	text	definer	public, pg_temp	service_role	unreferenced
+bot_channel_bits	p_bot_id uuid, p_channel_id uuid	bigint	invoker	public, pg_temp	service_role	unreferenced
 bot_command_caller_state	p_user_id uuid, p_channel_id uuid, p_thread_id uuid, OUT o_error text, OUT o_server_id uuid, OUT o_mask bigint, OUT o_slowmode integer	record	definer	public, pg_temp		unreferenced
 bot_command_json	p_command bot_commands	jsonb	invoker	public, pg_temp		unreferenced
 bot_command_name	p_command jsonb	text	invoker	public, pg_temp		unreferenced
@@ -757,6 +758,7 @@ guard_dm_block		trigger	definer	public, pg_temp	service_role	trigger
 guard_emoji_object_delete		trigger	definer	public, pg_temp	service_role	trigger
 guard_follow_client_write		trigger	definer	public, pg_temp	service_role	trigger
 guard_forum_channel_type		trigger	invoker	public, pg_temp	anon+authenticated+service_role	trigger
+guard_forum_notice_delete		trigger	invoker	public, pg_temp	service_role	trigger
 guard_instance_config_operator_keys		trigger	invoker	public, pg_temp	service_role	trigger
 guard_integration_bot_client_write		trigger	invoker	public, pg_temp	service_role	trigger
 guard_integration_install_client_write		trigger	invoker	public, pg_temp	service_role	trigger
@@ -1199,6 +1201,7 @@ server_member_stats_on_insert		trigger	definer	public, pg_temp	service_role	trig
 server_member_stats_on_update		trigger	definer	public, pg_temp	service_role	trigger
 server_newcomer_alerts_state	p_server_id uuid	jsonb	invoker	public, pg_temp	service_role	unreferenced
 server_now		bigint	invoker	pg_catalog, pg_temp	authenticated+service_role	client
+server_role_color_checked		trigger	invoker	public, pg_temp	service_role	trigger
 server_settings_system_channel_check		trigger	definer	public, pg_temp		trigger
 server_template_bits	p_value jsonb, p_path text	bigint	invoker	public, pg_temp	service_role	unreferenced
 server_template_bool	p_value jsonb, p_path text, p_default boolean	boolean	invoker	public, pg_temp	service_role	unreferenced

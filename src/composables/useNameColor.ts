@@ -1,5 +1,6 @@
 import { useServerRolesStore } from '@/stores/useServerRoles'
 import { DEFAULT_USER_COLOR, useUserData } from '@/composables/useUserData'
+import { roleColor } from '@/utils/profileColor'
 
 /**
  * Colour of a person's name: their highest coloured role in `serverId`, else their profile
@@ -18,8 +19,8 @@ export function useNameColor() {
     deps ??= { roles: useServerRolesStore(), getUserColor: useUserData().getUserColor }
     if (serverId) {
       void deps.roles.ensureServerLoaded(serverId)
-      const roleColor = deps.roles.getUserRoleColor(serverId, userId)
-      if (roleColor) return roleColor
+      const colour = roleColor(deps.roles.getUserRoleColor(serverId, userId))
+      if (colour) return colour
     }
     return deps.getUserColor(userId).value
   }

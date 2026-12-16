@@ -36,9 +36,10 @@
 #   HARMONY_SMTP_PASS, HARMONY_SMTP_SENDER (noreply@DOMAIN)
 #   HARMONY_SETUP             public|tunnel|lan: how people reach the server (public IP and
 #                             Let's Encrypt, a Cloudflare Tunnel, this network only); default
-#                             the stored answer, else as DNS suggests (lib.sh setup_offer)
+#                             the stored answer, else as DNS and this host suggest (lib.sh
+#                             setup_offer); a Cloudflare-proxied A record is public
 #   HARMONY_TLS               acme|internal, the answer before HARMONY_SETUP: acme is public,
-#                             internal is tunnel when DNS shows a Cloudflare Tunnel, else lan
+#                             internal is tunnel when a Cloudflare Tunnel shows, else lan
 #   HARMONY_DB_DOMAIN         API name, default db.DOMAIN
 #   HARMONY_LIVEKIT_DOMAIN    LiveKit name, default live.DOMAIN
 # Host and source:
@@ -485,14 +486,16 @@ propose_flat_names() {
 
 # tunnel_routes NAME...: the public hostname each NAME needs on the Cloudflare Tunnel.
 tunnel_routes() {
-	local name host
+	local name host unresolved
 	host="$(cloudflared_host)"
 	info "Give the Cloudflare Tunnel these public hostnames (Cloudflare Zero Trust, Networks, Tunnels):"
 	for name in "$@"; do
 		printf '      %-32s %s\n' "$name" "https://$host:${HTTPS_PORT##*:}, Origin Server Name $name, No TLS Verify on"
 	done
 	info "Their records stay Proxied (orange cloud)."
-	if [[ "$host" == localhost ]]; then
+	if unresolved="$(cloudflared_unresolved)"; then
+		warn "cloudflared's container $unresolved cannot resolve host.docker.internal, and these routes answer 502 until it does: $(cloudflared_add_host "$unresolved")"
+	elif [[ "$host" == localhost ]]; then
 		info "cloudflared in a container reaches this server as host.docker.internal (--add-host=host.docker.internal:host-gateway), not localhost."
 	fi
 	if truthy "$VOICE"; then

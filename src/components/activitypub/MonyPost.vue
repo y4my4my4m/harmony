@@ -1973,7 +1973,8 @@ const handleShowReactionTooltip = (event: MouseEvent | FocusEvent, reaction: any
   }));
   
   // Add remote reactors from federated fetch. Use parts for display name so custom emojis
-  // render (synthetic id is not in user cache, so DisplayName cannot look up by userId).
+  // render (synthetic id is not in user cache, so DisplayName cannot look up by userId). A
+  // reactor's shortcodes draw the emoji its instance sent, none of this instance's.
   const remoteUsers = (reaction.reactors || []).map((reactor: any) => {
     debug.log('Remote reactor:', reactor);
     const displayName = reactor.display_name || reactor.username || t('activitypub.unknown');
@@ -1987,7 +1988,8 @@ const handleShowReactionTooltip = (event: MouseEvent | FocusEvent, reaction: any
       .filter((e: any) => e.name && e.url);
     const displayNameParts = userDataService.resolveDisplayNameParts(
       displayName,
-      pinnedEmojis.length ? pinnedEmojis : undefined
+      pinnedEmojis.length ? pinnedEmojis : undefined,
+      { customEmoji: false }
     );
     return {
       id: `${reactor.username}@${reactor.domain}`,

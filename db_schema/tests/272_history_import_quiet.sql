@@ -316,6 +316,7 @@ SELECT is_empty($q$
            'messages.a_messages_deleted_recipient_guard',
            'messages.a_messages_dm_block_edit_guard',
            'messages.a_messages_dm_block_guard',
+           'messages.a_messages_forum_notice_delete',
            'messages.a_messages_forum_top_level',
            'messages.a_messages_matrix_author_guard',
            'messages.a_messages_media_path_guard',

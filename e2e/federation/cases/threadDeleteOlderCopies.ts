@@ -4,10 +4,11 @@
 // Hosted here (the private server, the peer's user an accepted member). The peer's version is the
 // one its federated_instances row names, as a NodeInfo read records it:
 //   - Harmony 1.9.9: fx_alice deletes her thread holding her message and one of the peer's user;
-//     the thread's Delete job sends the Group's Delete of each message, under the id it arrived
-//     with, and of the ChatThread with harmony:withMessages true. A copy before 1.9.10 keeps a
-//     deleted thread's messages in the channel otherwise;
-//   - Harmony 1.9.10: the same sends the ChatThread's Delete alone;
+//     the thread's Delete job queues the Group's Delete of each message, under the id it arrived
+//     with, then the ChatThread's with harmony:withMessages true, which the delivery queue's pass
+//     sends in that order (cases/threadDeletePacing.ts). A copy before 1.9.10 keeps a deleted
+//     thread's messages in the channel otherwise;
+//   - Harmony 1.9.10: the same sends the ChatThread's Delete alone, at once;
 //   - a thread Delete job queued before the upgrade names no keeps_messages: its ChatThread's
 //     Delete says harmony:withMessages false, as that host kept the messages.
 
@@ -42,6 +43,7 @@ export async function caseThreadDeleteOlderCopies(ctx: ThreadDeleteOlderCopiesCo
   const { db, peer, ids, assert, eq } = ctx
   const backend = (p: string) => import(pathToFileURL(path.join(ctx.backendRoot, 'src', p)).href)
   const { handleThreadJob } = await backend('queue/handlers/threadHandler.ts')
+  const { DeliveryQueue } = await backend('activitypub/DeliveryQueue.ts')
   const peerHost = new URL(peer.base).host
   const group = `https://${ctx.instanceDomain}/servers/${ids.hostedServer}`
   const { data: before } = await db.from('federated_instances').select('*').eq('domain', peerHost).maybeSingle()
@@ -94,15 +96,21 @@ export async function caseThreadDeleteOlderCopies(ctx: ThreadDeleteOlderCopiesCo
     const n = peer.captured.length
     if (job) await handleThreadJob(job.data)
     const threadUrl = `https://${ctx.instanceDomain}/threads/${thread}`
-    for (let i = 0; i < 50 && !deletesTo(n).some((b) => objectOf(b) === threadUrl); i++) await sleep(100)
+    const ownUrl = `https://${ctx.instanceDomain}/messages/${own}`
+    // Paced Deletes wait in federation_delivery_queue, one due every 2 s.
+    for (let i = 0; i < 40 && !deletesTo(n).some((b) => objectOf(b) === threadUrl); i++) {
+      await DeliveryQueue.processQueue()
+      await sleep(250)
+    }
     await sleep(300)
-    const received = deletesTo(n)
+    const received = deletesTo(n).filter((b) => [threadUrl, ownUrl, theirsApId].includes(objectOf(b) ?? ''))
     const record2 = await db.from('federation_deleted_thread_messages').select('thread_id').eq('thread_id', thread).maybeSingle()
     return {
       threadUrl,
-      ownUrl: `https://${ctx.instanceDomain}/messages/${own}`,
+      ownUrl,
       theirsApId,
       objects: received.map(objectOf).sort(),
+      last: objectOf(received[received.length - 1] ?? {}),
       actors: [...new Set(received.map((b) => b.actor))],
       withMessages: received.find((b) => objectOf(b) === threadUrl)?.object?.['harmony:withMessages'],
       recordLeft: !!record2.data,
@@ -117,6 +125,7 @@ export async function caseThreadDeleteOlderCopies(ctx: ThreadDeleteOlderCopiesCo
     const older = await deleteThread()
     eq(older.objects.join(' '), [older.ownUrl, older.theirsApId, older.threadUrl].sort().join(' '),
       'a peer on 1.9.9 receives the Delete of each message, under the id it arrived with, and of the ChatThread')
+    eq(older.last, older.threadUrl, 'the ChatThread\'s last: the messages go while the thread stands')
     eq(older.actors.join(' '), group, 'each is the Group\'s')
     eq(older.withMessages, true, 'the ChatThread\'s names its messages as gone')
     eq(older.recordLeft, false, 'and the record of its messages is removed')

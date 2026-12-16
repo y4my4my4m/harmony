@@ -79,7 +79,7 @@
           v-for="role in userRoles"
           :key="role.id"
           class="role-badge"
-          :style="{ backgroundColor: role.color, borderColor: role.color + '33' }"
+          :style="{ backgroundColor: roleColor(role.color) ?? undefined, borderColor: roleColorWithAlpha(role.color, '33') ?? undefined }"
         >
           {{ role.name }}
         </div>
@@ -220,7 +220,7 @@ import { getBannerUrl } from '@/utils/bannerUtils'
 import { formatHandle } from '@/utils/handles'
 import { profileHandleParam } from '@/utils/permalinks'
 import CopyHandleButton from './CopyHandleButton.vue'
-import { profileColor } from '@/utils/profileColor'
+import { profileColor, roleColor, roleColorWithAlpha } from '@/utils/profileColor'
 
 const { t, locale } = useI18n()
 

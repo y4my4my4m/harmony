@@ -177,8 +177,11 @@ describe('the account status', () => {
     const beat = deferred<{ data: any; error: any }>()
     db.state.heartbeats.push(beat.promise)
     const sent = (userDataService as any).publishPresence() as Promise<void>
-    await userDataService.updateCurrentUserStatus(UserStatus.Busy)
+    // The choice's own heartbeat waits for the one in flight.
+    const choosing = userDataService.updateCurrentUserStatus(UserStatus.Busy)
+    await vi.waitFor(() => expect(called('presence_set_status')).toHaveLength(1))
     beat.resolve({ data: UserStatus.Online, error: null })
+    await choosing
     await sent
     expect(me()?.status).toBe(UserStatus.Busy)
 

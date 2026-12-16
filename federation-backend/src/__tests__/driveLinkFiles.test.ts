@@ -17,6 +17,10 @@ vi.mock('../config/index.js', () => ({ default: cfg, config: cfg }))
 vi.mock('../utils/logger.js', () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }))
+// Hosts whose NodeInfo names Harmony 1.9.10 or later.
+const current = vi.hoisted(() => new Set<string>())
+const harmonyHostsSince = vi.hoisted(() => vi.fn(async (hosts: string[]) => new Set(hosts.filter((h) => current.has(h)))))
+vi.mock('../activitypub/instanceSoftware.js', () => ({ harmonyHostsSince }))
 
 const { driveLinkRef, withDriveLinkFiles, contentWithDriveFiles, hostTakesDriveFiles } = await import('../activitypub/driveLinkFiles.js')
 const { channelMessageActivity } = await import('../activitypub/channelMessageActivity.js')
@@ -159,11 +163,16 @@ describe('the author, spellings, audiences and driveUrl of a linked file', () =>
     expect(supabase.rpc.mock.calls[0][1]).not.toHaveProperty('p_author')
   })
 
-  it('a server hosted elsewhere takes the files only when its Group says it counts them as links', () => {
-    expect(hostTakesDriveFiles({ is_local_server: true })).toBe(true)
-    expect(hostTakesDriveFiles({ is_local_server: false, federation_metadata: { drive_links: true } })).toBe(true)
-    expect(hostTakesDriveFiles({ is_local_server: false, federation_metadata: { message_polls: true } })).toBe(false)
-    expect(hostTakesDriveFiles({ is_local_server: false, federation_metadata: null })).toBe(false)
+  it('a server hosted elsewhere takes the files only when its Group says it counts them as links and its host runs 1.9.10 or later', async () => {
+    const copy = (meta: unknown, host = 'new.test') => ({ is_local_server: false, ap_id: `https://${host}/servers/${S}`, federation_metadata: meta })
+    current.clear()
+    current.add('new.test')
+    expect(await hostTakesDriveFiles({ is_local_server: true })).toBe(true)
+    expect(await hostTakesDriveFiles(copy({ drive_links: true }))).toBe(true)
+    expect(harmonyHostsSince).toHaveBeenLastCalledWith(['new.test'], [1, 9, 10])
+    expect(await hostTakesDriveFiles(copy({ drive_links: true }, 'rolledback.test'))).toBe(false)
+    expect(await hostTakesDriveFiles(copy({ message_polls: true }))).toBe(false)
+    expect(await hostTakesDriveFiles(copy(null))).toBe(false)
   })
 
   it('a file linked under several spellings leaves once', async () => {

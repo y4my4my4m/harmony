@@ -57,7 +57,7 @@
           v-for="role in userRoles"
           :key="role.id"
           class="role-badge"
-          :style="{ backgroundColor: role.color, borderColor: role.color + '33' }"
+          :style="{ backgroundColor: roleColor(role.color) ?? undefined, borderColor: roleColorWithAlpha(role.color, '33') ?? undefined }"
         >
           {{ role.name }}
         </div>
@@ -181,7 +181,7 @@ import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { useActivityPubStore } from '@/stores/useActivityPub'
 import { useUserData } from '@/composables/useUserData'
-import { profileColor } from '@/utils/profileColor'
+import { profileColor, roleColor, roleColorWithAlpha } from '@/utils/profileColor'
 import { services } from '@/services'
 import Avatar from './Avatar.vue'
 import DisplayName from '@/components/DisplayName.vue'

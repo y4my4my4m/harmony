@@ -123,7 +123,7 @@
         <div class="private-role-list">
           <label v-for="role in assignableRoles" :key="role.id" class="private-role">
             <input v-model="allowedRoleIds" type="checkbox" :value="role.id" />
-            <span class="role-dot" :style="{ background: role.color || '#99aab5' }"></span>
+            <span class="role-dot" :style="{ background: roleColor(role.color) ?? '#99aab5' }"></span>
             <span>{{ role.name }}</span>
           </label>
           <span v-if="assignableRoles.length === 0" class="encryption-option-hint">{{ $t('channel.private.noRoles') }}</span>
@@ -277,6 +277,7 @@ import { NAME_MAX_LENGTH, finalizeChannelNameFor, formatChannelNameFor, nameLeng
 import { SLOWMODE_STEPS, formatSlowmode } from '@/utils/slowmode'
 import { hasCapability } from '@/services/instanceCapabilities'
 import { FORUM_CHANNEL_TYPE } from '@/utils/forumChannel'
+import { roleColor } from '@/utils/profileColor'
 import type { HistoryVisibility } from '@/utils/channelEncryption'
 import { uid } from '@/utils/a11y/focus'
 

@@ -5,8 +5,9 @@
  * context-based subscriptions.
  *
  * Presence is kept in the database, keyed by the caller's profile: each tab
- * calls presence_heartbeat every HEARTBEAT_INTERVAL, and presence_offline once
- * when it goes Offline and when it closes. The status is the account's: a choice
+ * calls presence_heartbeat every HEARTBEAT_INTERVAL (every fifth while long idle,
+ * idleBeatHeld), and presence_offline once when it goes Offline and when it
+ * closes. The status is the account's: a choice
  * goes out once, through presence_set_status, and every tab takes the status the
  * heartbeat answers and the one presence:update carries on its own user channel
  * (`chosen`). Others' presence comes from
@@ -68,6 +69,14 @@ const FIRST_PAINT_PROFILES = 90
 
 /** get_presence answers at most this many profiles per call. */
 const PRESENCE_BATCH = 1000
+
+// A device idle this long after its last input beats every IDLE_BEAT_EVERY heartbeat intervals
+// (300 s); presence_state keeps an idle device live 390 s (20261205200001).
+const IDLE_SLOW_AFTER_MS = 15 * 60 * 1000
+const IDLE_BEAT_EVERY = 5
+// A presence request waits this long at most for the one in flight: a stalled connection does not
+// hold the tab's presence.
+const PRESENCE_WAIT_MS = 30 * 1000
 
 interface PresenceRow {
   profile_id: string
@@ -137,9 +146,15 @@ class UserDataService extends EventTarget {
   // presence_offline sent for this tab, or in flight: its device row is gone until the next heartbeat.
   private presenceOfflineSent = false
   private deviceIdle = false
+  // Heartbeat intervals since this tab's last presence_heartbeat.
+  private intervalsSinceBeat = 0
   // Set by goOffline: nothing is published until cleanup.
   private presenceEnded = false
   private presencePublishes = new Set<Promise<void>>()
+  // The publish in flight, and the one waiting for it. Requests of one tab go out one at a time:
+  // two in flight land in either order, and the older one's idle flag could stand.
+  private presenceSending: Promise<void> | null = null
+  private presenceWaiting: Promise<void> | null = null
   // The status the last successful publish carried; null before the first.
   private lastPublishedStatus: UserStatus | null = null
   // Status choices made in this tab, and those still on their way to the server. The account's
@@ -559,12 +574,40 @@ class UserDataService extends EventTarget {
     await this.publishPresence()
   }
 
-  /** This tab's presence: a heartbeat, or offline for UserStatus.Offline. */
+  /**
+   * This tab's presence: a heartbeat, or offline for UserStatus.Offline. A call while a publish is
+   * in flight waits for it, PRESENCE_WAIT_MS at most; calls made meanwhile share the waiting
+   * publish, which reads this tab's state when it is sent.
+   */
   private publishPresence(): Promise<void> {
     if (this.presenceEnded) return Promise.resolve()
-    const run = this.sendPresence()
+    if (this.presenceWaiting) return this.presenceWaiting
+    const ahead = this.presenceSending
+    const session = this.session
+    let run: Promise<void>
+    if (ahead) {
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const waited = Promise.race([
+        ahead.catch(() => {}),
+        new Promise<void>((resolve) => { timer = setTimeout(resolve, PRESENCE_WAIT_MS) }),
+      ])
+      run = waited.then(() => {
+        clearTimeout(timer)
+        if (this.presenceWaiting === run) this.presenceWaiting = null
+        if (this.presenceEnded || session !== this.session) return
+        this.presenceSending = run
+        return this.sendPresence()
+      })
+      this.presenceWaiting = run
+    } else {
+      run = this.sendPresence()
+      this.presenceSending = run
+    }
     this.presencePublishes.add(run)
-    return run.finally(() => this.presencePublishes.delete(run))
+    return run.finally(() => {
+      this.presencePublishes.delete(run)
+      if (this.presenceSending === run) this.presenceSending = null
+    })
   }
 
   private async sendPresence(): Promise<void> {
@@ -588,6 +631,7 @@ class UserDataService extends EventTarget {
     // An answer to a beat sent while a choice of this tab was on its way may predate it.
     const settled = this.statusChoicesInFlight === 0
     const choices = this.statusChoices
+    if (!offline) this.intervalsSinceBeat = 0
     const { data, error } = offline
       ? await supabase.rpc('presence_offline', { p_device_id: deviceId })
       : await supabase.rpc('presence_heartbeat', heartbeat)
@@ -792,10 +836,10 @@ class UserDataService extends EventTarget {
     this.heartbeatTimer = setInterval(async () => {
       if (this.currentUserId) {
         const userData = this.users.get(this.currentUserId)
-        if (userData) {
-          userData.lastHeartbeat = new Date().toISOString()
+        if (!this.idleBeatHeld()) {
+          if (userData) userData.lastHeartbeat = new Date().toISOString()
+          await this.publishPresence()
         }
-        await this.publishPresence()
         if (typeof document === 'undefined' || document.visibilityState !== 'hidden') {
           await this.refreshContextPresence(false)
         }
@@ -803,6 +847,18 @@ class UserDataService extends EventTarget {
     }, this.HEARTBEAT_INTERVAL)
   }
   
+  /**
+   * Whether this interval's heartbeat waits: a device idle IDLE_SLOW_AFTER_MS after its last input
+   * beats every IDLE_BEAT_EVERY intervals. An instance without presence-platforms lists a device
+   * 150 s after its last beat, idle or not: every interval beats there.
+   */
+  private idleBeatHeld(): boolean {
+    if (!this.deviceIdle || !hasCapability('presence-platforms')) return false
+    if (Date.now() - activityTracker.lastActivityAt() < IDLE_SLOW_AFTER_MS) return false
+    this.intervalsSinceBeat++
+    return this.intervalsSinceBeat < IDLE_BEAT_EVERY
+  }
+
   private async handleConnectionLost(): Promise<void> {
     if (!this.currentUserId) return
     
@@ -1147,7 +1203,7 @@ class UserDataService extends EventTarget {
       }
       if (updatedProfile.display_name !== undefined) {
         userData.displayName = updatedProfile.display_name
-        userData.displayNameParts = this.resolveDisplayNameParts(updatedProfile.display_name, userData.displayNameEmojis)
+        userData.displayNameParts = this.profileNameParts(userData)
       }
       if (updatedProfile.avatar_url !== undefined) {
         userData.avatarUrl = updatedProfile.avatar_url
@@ -1460,22 +1516,23 @@ class UserDataService extends EventTarget {
   private userFromProfile(profile: any): UserData {
     const existing = this.users.get(profile.id)
     const dn = profile.display_name || profile.username || 'Unknown'
+    const isLocal: boolean = profile.is_local ?? (
+      !profile.domain ||
+      profile.domain === runtimeConfig.domain
+    )
     return {
       id: profile.id,
       username: profile.username || 'Unknown',
       handle: profile.web_handle ?? undefined,
       displayName: dn,
       displayNameEmojis: existing?.displayNameEmojis,
-      displayNameParts: this.resolveDisplayNameParts(dn, existing?.displayNameEmojis),
+      displayNameParts: this.resolveDisplayNameParts(dn, existing?.displayNameEmojis, { customEmoji: isLocal }),
       avatarUrl: profile.avatar_url,
       bannerUrl: profile.banner_url,
       bio: profile.bio,
       color: profile.color,
       domain: profile.domain || runtimeConfig.domain as string,
-      isLocal: profile.is_local ?? (
-        !profile.domain ||
-        profile.domain === runtimeConfig.domain
-      ),
+      isLocal,
       // profiles.status is the user's manual choice; a cached entry holds presence, which wins.
       status: existing ? existing.status : (profile.status ?? UserStatus.Offline),
       customStatus: this.parseCustomStatus(profile.custom_status),
@@ -1581,7 +1638,7 @@ class UserDataService extends EventTarget {
         const existing = this.users.get(row.id)
         if (!existing) continue
         existing.displayNameEmojis = dnEmojis
-        existing.displayNameParts = this.resolveDisplayNameParts(existing.displayName, dnEmojis)
+        existing.displayNameParts = this.profileNameParts(existing)
         enrichedIds.push(row.id)
       }
     }
@@ -2140,13 +2197,21 @@ class UserDataService extends EventTarget {
   }
 
   /**
+   * A cached profile's name parts. A remote profile's shortcodes draw the emoji its instance sent
+   * (display_name_emojis) and none of this instance's custom emoji.
+   */
+  private profileNameParts(user: UserData): DisplayNamePart[] | undefined {
+    return this.resolveDisplayNameParts(user.displayName, user.displayNameEmojis, { customEmoji: user.isLocal !== false })
+  }
+
+  /**
    * Re-resolve display name parts for all cached users.
    * Called when the emoji cache updates (emoji renamed/deleted/added).
    */
   reResolveAllDisplayNames(): void {
     let changed = false
     for (const [_userId, userData] of this.users) {
-      const newParts = this.resolveDisplayNameParts(userData.displayName, userData.displayNameEmojis)
+      const newParts = this.profileNameParts(userData)
       const hadParts = !!userData.displayNameParts
       const hasParts = !!newParts
       if (hadParts !== hasParts || JSON.stringify(userData.displayNameParts) !== JSON.stringify(newParts)) {
@@ -2184,9 +2249,12 @@ class UserDataService extends EventTarget {
     }
     this.presenceOfflineSent = false
     this.deviceIdle = false
+    this.intervalsSinceBeat = 0
     activityTracker.removeEventListener('idle-change', this.onIdleChange)
     activityTracker.stopTracking()
     this.presenceEnded = false
+    this.presenceSending = null
+    this.presenceWaiting = null
     this.lastPublishedStatus = null
 
     if (this.customStatusExpiryTimer) {

@@ -3,8 +3,8 @@
 //   - a post opens with its first message in one call; a refused first message leaves no post, in
 //     one call or two; a message sent later with the removed post's id opens it again;
 //   - a post that gets no first message is removed 10 minutes after it opened;
-//   - a post locked from Discord still takes the bridge's relay of a moderator's message, and
-//     refuses a bot whose install lacks manage_channels;
+//   - a post locked from Discord refuses the bridge's relay, a moderator's message too, as 1.9.9,
+//     with or without manage_channels on the install;
 //   - a rename over the bridge keeps the title Thread of a post whose Discord starter opted out;
 //   - tag and settings writes are recorded in the bot audit log;
 //   - 2,100 threads changed in one statement reach the bridge as THREAD_UPDATE once each.
@@ -222,14 +222,14 @@ test('a post that gets no first message is removed 10 minutes after it opened', 
   expect(rows?.[0].discarded_at).not.toBeNull()
 })
 
-test('a post locked from Discord takes the relay of a moderator\'s message', async () => {
+test('a post locked from Discord refuses the bridge\'s relay, a moderator\'s message too', async () => {
   test.setTimeout(120_000)
   const locked = await api(`/threads/${oneCallId}`, { method: 'PATCH', body: { locked: true } })
   expect([locked.status, locked.json.locked]).toEqual([200, true])
 
   const relay = (text: string) => api(`/channels/${forumId}/messages`, { method: 'POST', body: { content: text, thread_id: oneCallId } })
   const relayed = await relay('A moderator replied on Discord')
-  expect([relayed.status, relayed.json.thread_id]).toEqual([201, oneCallId])
+  expect([relayed.status, relayed.json]).toEqual([403, { error: 'Thread is locked' }])
 
   // Manage Threads comes with the install's manage_channels flag.
   const flag = (value: boolean) => admin.from('bot_server_permissions').update({ manage_channels: value }).eq('bot_id', botId).eq('server_id', server.id)
@@ -303,7 +303,7 @@ test('the forum shows each post that holds a message, once, and none that was re
   await postCard(page, 'Opened in one call').locator('.forum-post-open').click()
   const messages = panel(page).locator('[data-testid="message-list"] .message-item')
   await expect(messages.filter({ hasText: 'First message of the post' })).toHaveCount(1, { timeout: 30_000 })
-  await expect(messages.filter({ hasText: 'A moderator replied on Discord' })).toHaveCount(1)
+  await expect(messages.filter({ hasText: 'A moderator replied on Discord' })).toHaveCount(0)
   await expect(messages.filter({ hasText: 'Not a moderator' })).toHaveCount(0)
 })
 

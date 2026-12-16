@@ -53,6 +53,13 @@ BEGIN;
 
 SET LOCAL lock_timeout = '3s';
 
+-- The locks the DDL below takes on hot tables, taken first, in the order a message insert takes
+-- them: an insert waits on messages holding none of the others. threads: ALTER TABLE; messages
+-- and channels: triggers.
+LOCK TABLE public.messages IN SHARE ROW EXCLUSIVE MODE;
+LOCK TABLE public.threads IN ACCESS EXCLUSIVE MODE;
+LOCK TABLE public.channels IN SHARE ROW EXCLUSIVE MODE;
+
 -- ---------------------------------------------------------------------------
 -- Messages outside a post
 -- ---------------------------------------------------------------------------
@@ -245,6 +252,16 @@ COMMENT ON FUNCTION public.bot_create_thread(uuid, uuid, text, uuid, text, jsonb
 
 REVOKE ALL ON FUNCTION public.bot_create_thread(uuid, uuid, text, uuid, text, jsonb, timestamptz, text, uuid[]) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.bot_create_thread(uuid, uuid, text, uuid, text, jsonb, timestamptz, text, uuid[]) TO service_role;
+
+-- 20261203200001 replaces this signature with one more argument; on its schema this file adds
+-- no second one.
+DO $$
+BEGIN
+    IF to_regprocedure('public.bot_create_thread(uuid, uuid, text, uuid, text, jsonb, timestamptz, text, uuid[], integer)') IS NOT NULL THEN
+        DROP FUNCTION public.bot_create_thread(uuid, uuid, text, uuid, text, jsonb, timestamptz, text, uuid[]);
+    END IF;
+END;
+$$;
 
 -- ---------------------------------------------------------------------------
 -- Webhooks
@@ -705,44 +722,41 @@ REVOKE ALL ON FUNCTION public.forum_post_search_title() FROM PUBLIC, anon, authe
 REVOKE ALL ON FUNCTION public.forum_post_search_starter() FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.forum_post_search_forum() FROM PUBLIC, anon, authenticated;
 
-DROP TRIGGER IF EXISTS z_threads_forum_post_search_insert ON public.threads;
-CREATE TRIGGER z_threads_forum_post_search_insert
+CREATE OR REPLACE TRIGGER z_threads_forum_post_search_insert
     AFTER INSERT ON public.threads
     FOR EACH ROW EXECUTE FUNCTION public.forum_post_search_title();
-DROP TRIGGER IF EXISTS z_threads_forum_post_search_update ON public.threads;
-CREATE TRIGGER z_threads_forum_post_search_update
+CREATE OR REPLACE TRIGGER z_threads_forum_post_search_update
     AFTER UPDATE OF name, channel_id ON public.threads
     FOR EACH ROW WHEN (OLD.name IS DISTINCT FROM NEW.name OR OLD.channel_id IS DISTINCT FROM NEW.channel_id)
     EXECUTE FUNCTION public.forum_post_search_title();
 
-DROP TRIGGER IF EXISTS z_messages_forum_post_search_insert ON public.messages;
-CREATE TRIGGER z_messages_forum_post_search_insert
+CREATE OR REPLACE TRIGGER z_messages_forum_post_search_insert
     AFTER INSERT ON public.messages
     FOR EACH ROW WHEN (NEW.thread_id IS NOT NULL AND NEW.is_system IS NOT TRUE)
     EXECUTE FUNCTION public.forum_post_search_starter();
-DROP TRIGGER IF EXISTS z_messages_forum_post_search_update ON public.messages;
-CREATE TRIGGER z_messages_forum_post_search_update
+CREATE OR REPLACE TRIGGER z_messages_forum_post_search_update
     AFTER UPDATE OF content, encrypted, is_system, thread_id, created_at ON public.messages
     FOR EACH ROW WHEN (OLD.thread_id IS NOT NULL OR NEW.thread_id IS NOT NULL)
     EXECUTE FUNCTION public.forum_post_search_starter();
-DROP TRIGGER IF EXISTS z_messages_forum_post_search_delete ON public.messages;
-CREATE TRIGGER z_messages_forum_post_search_delete
+CREATE OR REPLACE TRIGGER z_messages_forum_post_search_delete
     AFTER DELETE ON public.messages
     FOR EACH ROW WHEN (OLD.thread_id IS NOT NULL AND OLD.is_system IS NOT TRUE)
     EXECUTE FUNCTION public.forum_post_search_starter();
 
-DROP TRIGGER IF EXISTS z_channels_forum_post_search ON public.channels;
-CREATE TRIGGER z_channels_forum_post_search
+CREATE OR REPLACE TRIGGER z_channels_forum_post_search
     AFTER UPDATE OF type ON public.channels
     FOR EACH ROW WHEN (NEW.type = 15 AND OLD.type IS DISTINCT FROM 15)
     EXECUTE FUNCTION public.forum_post_search_forum();
 
 SELECT harmony_private.forum_post_search_fill(NULL);
 
--- Ids of p_channel_id's posts whose title or starter contains lower(btrim(p_query)), from
--- forum_post_search, past the policies of threads and messages: list_forum_posts keeps the posts
--- its caller reads and matches each again. A query of 3 characters or more reads the trigram
--- indexes; a shorter one, from which pg_trgm extracts no trigram, the forum's rows.
+-- Ids of p_channel_id's posts whose title, or starter the caller reads, contains
+-- lower(btrim(p_query)), from forum_post_search, past the policies of threads and messages:
+-- list_forum_posts keeps the posts its caller reads and matches each again. A starter older than
+-- the caller's history cutoff of the channel (current_user_history_cutoffs) is read only when
+-- the caller wrote it, as messages_select_channel_member reads it. A query of 3 characters or
+-- more reads the trigram indexes; a shorter one, from which pg_trgm extracts no trigram, the
+-- forum's rows.
 CREATE OR REPLACE FUNCTION harmony_private.forum_post_matches(p_channel_id uuid, p_query text)
 RETURNS SETOF uuid
 LANGUAGE plpgsql
@@ -753,22 +767,36 @@ AS $$
 DECLARE
     v_needle text := lower(btrim(p_query));
     v_pattern text;
+    v_cutoff timestamptz;
+    v_me uuid;
 BEGIN
     IF COALESCE(v_needle, '') = '' THEN
         RETURN;
+    END IF;
+    v_cutoff := (public.current_user_history_cutoffs() ->> p_channel_id::text)::timestamptz;
+    IF v_cutoff IS NOT NULL THEN
+        v_me := public.get_current_profile_id();
     END IF;
     IF char_length(v_needle) < 3 THEN
         RETURN QUERY
             SELECT f.thread_id FROM public.forum_post_search f
              WHERE f.channel_id = p_channel_id
-               AND (strpos(f.name_key, v_needle) > 0 OR strpos(f.starter_key, v_needle) > 0);
+               AND (strpos(f.name_key, v_needle) > 0
+                    OR (strpos(f.starter_key, v_needle) > 0
+                        AND (v_cutoff IS NULL OR f.starter_at >= v_cutoff
+                             OR EXISTS (SELECT 1 FROM public.messages m
+                                         WHERE m.id = f.starter_id AND m.user_id = v_me))));
         RETURN;
     END IF;
     -- LIKE's escape character is the backslash.
     v_pattern := '%' || replace(replace(replace(v_needle, '\', '\\'), '%', '\%'), '_', '\_') || '%';
     RETURN QUERY
         SELECT f.thread_id FROM public.forum_post_search f
-         WHERE (f.name_key LIKE v_pattern OR f.starter_key LIKE v_pattern)
+         WHERE (f.name_key LIKE v_pattern
+                OR (f.starter_key LIKE v_pattern
+                    AND (v_cutoff IS NULL OR f.starter_at >= v_cutoff
+                         OR EXISTS (SELECT 1 FROM public.messages m
+                                     WHERE m.id = f.starter_id AND m.user_id = v_me))))
            AND f.channel_id = p_channel_id;
 END;
 $$;
@@ -786,8 +814,8 @@ DROP FUNCTION IF EXISTS public.list_forum_posts(uuid, text, uuid[], text, boolea
 -- sort applies (forum_settings.default_sort, else activity).
 -- The search's candidates are forum_post_matches'; each is matched against the title and the
 -- starter as the caller reads them, in sort order, until the page is full (OFFSET 0 keeps the
--- match above the sort). Where the caller's history cutoff hides a post's first message, the
--- first message it reads matches only if the hidden one matches too.
+-- match above the sort). Where the caller's history cutoff hides a post's starter, the post
+-- matches by its title alone.
 -- 30,000 posts, one starter each, as a member, supabase/postgres 15.8.1.060: a search of 3 or
 -- more characters 10 to 40 ms; a search reading every post, as the arm did without
 -- forum_post_search, 85 to 90 ms unless the page filled early (26 to 35 ms). A one-letter query

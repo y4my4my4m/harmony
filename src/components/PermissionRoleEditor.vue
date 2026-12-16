@@ -24,7 +24,7 @@
             :aria-current="selectedRoleId === role.id ? 'true' : undefined"
             @click="selectedRoleId = role.id"
           >
-            <span class="role-color-dot" :style="{ background: role.color || '#99aab5' }" aria-hidden="true"></span>
+            <span class="role-color-dot" :style="{ background: roleColor(role.color) ?? '#99aab5' }" aria-hidden="true"></span>
             <span class="role-pill-name">{{ role.name }}</span>
             <template v-if="isDirty(role.id)">
               <span class="role-pill-dot" :title="t('a11y.unsavedChanges')" aria-hidden="true"></span>
@@ -43,7 +43,7 @@
       <template v-else-if="selectedRole">
         <header class="perm-editor-head">
           <div class="perm-editor-title">
-            <span class="role-color-dot" :style="{ background: selectedRole.color || '#99aab5' }" aria-hidden="true"></span>
+            <span class="role-color-dot" :style="{ background: roleColor(selectedRole.color) ?? '#99aab5' }" aria-hidden="true"></span>
             <h3 ref="roleTitleEl" :id="`${a11yId}-role-title`" tabindex="-1">{{ selectedRole.name }}</h3>
           </div>
           <p class="perm-editor-sub">
@@ -87,6 +87,7 @@ import { useI18n } from 'vue-i18n'
 import ChannelPermissionTriState, { type TriState } from '@/components/ChannelPermissionTriState.vue'
 import { useAnnouncer } from '@/composables/useAnnouncer'
 import { uid, focusProgrammatically } from '@/utils/a11y/focus'
+import { roleColor } from '@/utils/profileColor'
 import type { Permission, ServerRole } from '@/services/RoleService'
 import type { PermissionGroup } from '@/services/channelPermissionGroups'
 

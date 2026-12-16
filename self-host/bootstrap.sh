@@ -219,6 +219,36 @@ CREATE TABLE IF NOT EXISTS supabase_migrations.schema_migrations (
 );
 SQL
 
+# sqlstate_of FILE: the SQLSTATE of the first error in psql output written with VERBOSITY=verbose
+# ("psql:FILE:LINE: ERROR:  40P01: deadlock detected"); empty without one.
+sqlstate_of() {
+	awk 'match($0, /ERROR:  [0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z]: /) { print substr($0, RSTART + 8, 5); exit }' "$1"
+}
+
+# migrate_file FNAME: runs one migration file, output in TMP_DIR/mig_out. Under live traffic a
+# migration can lose a deadlock (40P01) or wait past its lock_timeout (55P03); such a file runs
+# again from its start, MIGRATION_TRIES times in all, after 2, 4, 8 and 16 s. A failed try rolls
+# back its open transaction; each migration from 20261203100001 on is one transaction or safe to
+# repeat. Any other error returns at once.
+MIGRATION_TRIES=5
+migrate_file() {
+	local try=1 state what
+	while :; do
+		if docker exec -e PGPASSWORD="$PG_PW" "$DB_CONTAINER" \
+			psql -U "$DB_USER" ${DB_HOST_ARGS[@]+"${DB_HOST_ARGS[@]}"} -d "$DB_NAME" -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -q \
+			-f "/tmp/db_schema/migrations/$1" >"$TMP_DIR/mig_out" 2>&1
+		then
+			return 0
+		fi
+		state="$(sqlstate_of "$TMP_DIR/mig_out")"
+		case "$state" in 40P01) what=deadlock ;; 55P03) what="lock timeout" ;; *) return 1 ;; esac
+		(( try < MIGRATION_TRIES )) || return 1
+		printf '  %s: %s (%s); try %d of %d in %d s\n' "$1" "$what" "$state" $((try + 1)) "$MIGRATION_TRIES" $((2 ** try))
+		sleep $((2 ** try))
+		try=$((try + 1))
+	done
+}
+
 applied="$(psql_exec -tAc 'SELECT version FROM supabase_migrations.schema_migrations')"
 pending=0
 failed=0
@@ -228,10 +258,7 @@ for f in "$REPO_DIR"/db_schema/migrations/*.sql; do
 	name="${fname:15}"; name="${name%.sql}"
 	grep -qxF "$version" <<<"$applied" && continue
 	pending=$((pending + 1))
-	if docker exec -e PGPASSWORD="$PG_PW" "$DB_CONTAINER" \
-		psql -U "$DB_USER" ${DB_HOST_ARGS[@]+"${DB_HOST_ARGS[@]}"} -d "$DB_NAME" -v ON_ERROR_STOP=1 -q \
-		-f "/tmp/db_schema/migrations/$fname" >"$TMP_DIR/mig_out" 2>&1
-	then
+	if migrate_file "$fname"; then
 		psql_exec -q -v version="$version" -v name="$name" >/dev/null <<'SQL'
 INSERT INTO supabase_migrations.schema_migrations (version, name)
 VALUES (:'version', :'name') ON CONFLICT (version) DO NOTHING;

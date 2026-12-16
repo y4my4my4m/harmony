@@ -18,6 +18,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   post needs, a default reaction drawn on every post, and the default order and layout. Posting needs
   **Send Messages**, replying **Send Messages in Threads**; roles, overrides, bans, timeouts, AutoMod,
   slow mode and server rules apply as in any channel, and a refused first message leaves no post.
+  Bots' slash commands work in a post's replies. Search finds a post by its first message only for
+  members who can read that message.
   Members on other Harmony instances read, post and reply with their titles and tags; an instance
   without forums shows a text channel whose posts open as threads. See [Forums](https://docs.mony.lol/use/forums)
   and [Forum channels](https://docs.mony.lol/run/forums).
@@ -25,13 +27,15 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   forum posts, and applies moderated tags, as on Discord. Roles and channel overrides that held
   **Manage Channels** hold it too after the update. A thread's author renames, closes and reopens it
   while it is unlocked, and deletes it while it is unlocked and holds only their own messages; a
-  refused delete says why. An app older than 1.9.10 that takes **Manage Channels** from
-  a role, a channel override or a category takes **Manage Threads** with it.
+  refused delete says why. Deleting a forum post through its hidden "started a thread" line follows
+  the same rule. An app older than 1.9.10 that takes **Manage Channels** from a role, a channel
+  override or a category takes **Manage Threads** with it; one that gives **Manage Channels** gives
+  **Manage Threads** with it only when its user may grant **Manage Threads**.
 - **Webhooks and bots post in forums.** A webhook in a forum opens a post with `thread_name`, tagged
   with `applied_tags`, or posts in one with `?thread_id=`, as on Discord; `?thread_id=` also posts in
   a thread of a text channel. AutoMod judges a post's title with its first message, and a blocked one
-  opens no post. A bot opens a post with `applied_tags` on `POST /channels/{id}/threads`.
-  The forum's **Edit channel** offers the **Webhooks** tab, and **Forum** copies a tag's ID. See
+  opens no post. A bot opens a post with `applied_tags` on `POST /channels/{id}/threads`; outside a
+  forum that call ignores forum fields, as before. The forum's **Edit channel** offers the **Webhooks** tab, and **Forum** copies a tag's ID. See
   [Webhooks API](https://docs.mony.lol/build/webhooks#threads-and-forum-posts).
 - **Server templates carry forums.** An exported template keeps each forum with its guidelines, tags
   and settings, and a server created from it has them. Custom emoji on tags are left out, as
@@ -43,7 +47,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   carries its posts as threads. `/bridge clone-server` creates a Harmony forum for each Discord forum
   with its tags, guidelines and settings, and `/bridge sync-order` orders it. The bot's invite asks
   for **Manage Threads**; a bot invited earlier still carries posts, and their lock, close, pin and
-  tags made on Harmony wait for a new invite. See [Forums](https://docs.mony.lol/run/discord-bridge#forums).
+  tags made on Harmony wait for a new invite. A Discord thread whose title the server's AutoMod
+  blocks opens as *Thread* and keeps its replies. In a Discord forum that requires a tag, a Harmony
+  post with no matching tag opens with the forum's first open tag. See [Forums](https://docs.mony.lol/run/discord-bridge#forums).
 - **Forum history import.** **Import history** brings in a paired Discord forum's posts, open and
   closed, with their titles, first messages, replies, tags, lock and pin, under the same instance
   setting, modes and second consent for a private forum as a channel. A forum paired with a text
@@ -53,8 +59,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   `PATCH /threads/{id}` change a forum and the threads a bridge paired, and `THREAD_UPDATE` and
   `FORUM_UPDATE` report Harmony's changes (capability `bridge_forums`), including those made while
   the bot gateway restarted (`BOT_GATEWAY_ID` names a gateway when several share a database). A
-  thread carries
-  `auto_archive_duration`, and `auto_archived` when Harmony closed it for inactivity. See
+  thread carries `auto_archive_duration`, and `auto_archived` when Harmony closed it for inactivity.
+  As for members, a bridge locks, closes, pins and retags threads with **Manage Threads** and edits a
+  forum's tags and settings with **Manage Channels**; it relays nothing into a thread locked on
+  Harmony. See
   [Bridges](https://docs.mony.lol/build/bridges#forums).
 - **Bots read attachments from message history.** `GET /channels/{id}/messages`, `GET /messages/{id}`
   and the Discord ID lookup return `content_raw`, the message's parts with its attachments signed as
@@ -84,28 +92,33 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   its link. A Drive link needs no permission to attach files, here or there; in a server hosted on
   another instance the file shows once that instance runs 1.9.10, and travels as its link until
   then. A link by the file's id rather than its share link carries only files shared with the
-  room. In a direct
-  message with someone on another instance, a file open to anyone with the link arrives as a file.
+  room. In a direct message with someone on another Harmony instance, a file open to anyone with the
+  link arrives as a file; Mastodon and other software get the link.
   See [Drive](https://docs.mony.lol/use/drive).
 - **`harmony install` asks how people reach the server.** Right after the domain: its own public IP
   (Let's Encrypt), a Cloudflare Tunnel with no open ports, or this network only (Caddy's own
-  certificates for both). The default follows the domain's DNS, and on a re-run the stored answer
+  certificates for both). The default follows the domain's DNS and a cloudflared running here (a
+  record Cloudflare proxies to this server keeps Let's Encrypt), and on a re-run the stored answer
   (`SETUP` in `self-host/.env`; `HARMONY_SETUP` without a terminal). Behind a tunnel the installer
   proposes API and voice names one level below the Cloudflare zone (`db-chat.example.com`), which
   Cloudflare's free certificate covers, before any record exists; prints the public hostname each
-  name needs (`https://localhost:443`, Origin Server Name, No TLS Verify); names records that bypass
-  the tunnel; and says that calls need 7881/tcp and 7882/udp forwarded, or TURN. A LAN install is
-  told where Caddy's root certificate is. `harmony doctor` warns when a tunnel install's name points
-  at this server or at any address outside Cloudflare's. `HARMONY_TLS` keeps working, and an
+  name needs (`https://localhost:443`, or `host.docker.internal` with the
+  `--add-host=host.docker.internal:host-gateway` a cloudflared container needs, Origin Server Name,
+  No TLS Verify); names records that bypass the tunnel; and says that calls need 7881/tcp and
+  7882/udp forwarded, or TURN. A LAN install is told where Caddy's root certificate is.
+  `harmony doctor` warns when a tunnel install's name points at this server or at any address
+  outside Cloudflare's, and names the HTTP code and server of a proxy that answers in Harmony's
+  place. `HARMONY_TLS` keeps working, a `CADDY_TLS` set by hand stays through updates, and an
   existing instance needs nothing: its kind is read from its TLS mode and DNS. See
   [The questions](https://docs.mony.lol/self-host/install#the-questions).
 
 ### Changed
 
 - **Away follows every device, and idle never means offline.** Each device goes idle after five
-  minutes without input, and a phone as soon as the app goes to the background; you show as away
-  once all of them are idle. Before, one idle tab showed you away while you were using your phone,
-  and fifteen idle minutes took you offline with the tab still open. A status you choose (away,
+  minutes without input, and a phone two minutes after the app goes to the background; you show as
+  away once all of them are idle. Before, one idle tab showed you away while you were using your
+  phone, and fifteen idle minutes took you offline with the tab still open. An app left without input
+  for fifteen minutes checks in every five minutes instead of every minute. A status you choose (away,
   do not disturb, invisible) applies everywhere, and your panel shows one picked on another device.
   Away chosen before the update reads online once: choose it again. An app from before the update
   sets the status it shows when it opens or that you change there.
@@ -123,6 +136,18 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - **Servers typed `Organization` are read.** A chat server whose actor is an `Organization` with a
   Harmony chat marker is looked up, joined, listed and updated as a `Group` is. Harmony still sends
   `Group`.
+- **Bots follow thread permissions.** A bot replies in a thread with **Send Messages in Threads**
+  and starts one with **Create Public Threads**, as members do; a bot installed with **Send
+  Messages** holds both unless a role or channel override denies them. Starting a thread with a
+  Discord thread already paired in another channel answers 409.
+- **Forums need the 1.9.10 app.** The 1.9.9 desktop and mobile apps show a forum as a text channel
+  where messages and new threads fail, and offer **Delete thread** to members with **Manage
+  Channels**. On an updated server deleting a thread needs **Manage Threads**, and a delete the
+  server refuses only hides the thread in the old app until it reloads. Update the app to read and
+  post in forums.
+- **Deleting a thread reaches instances still on 1.9.9 gradually.** They receive the deletions of
+  its messages at most 30 a minute, after live messages, and then the thread's; on instances running
+  1.9.10 the thread and its messages go at once.
 
 ### Fixed
 
@@ -181,7 +206,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   member list's bots and bridged people, autocomplete, the command bar, notifications, system lines,
   reactions, profile cards, link previews, Drive, moderation, settings and admin lists. Pinned
   messages and thread headers now colour a member by role, as the channel does. A bot, bridged or
-  remote name draws standard emoji, never this instance's custom emoji of the same name.
+  remote name draws standard emoji and the custom emoji its own instance sent, never this instance's
+  custom emoji of the same name, also in a post's reactions, the inviter to a server on another
+  instance and a Drive file's owner.
 - **An answer only you can see stays where it arrived.** A private reply to a slash command was
   drawn after the newest message, so an earlier command's answer sat below a later public one. It now
   sits among the messages at its time, as on Discord, and scrolls up with them.
@@ -205,7 +232,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   channel read the messages it missed; opening another channel before that read returned put them in
   the channel now open, until you left it. They now go to the channel they were sent in. Decrypting
   an encrypted channel or direct message after a key arrives no longer replaces the one opened in
-  the meantime.
+  the meantime, and keeps an edit that arrives while it runs.
 - **Deleting thousands of messages at once.** Deleting a channel or a thread with thousands of
   messages updates each author's message count once instead of once per message, and the reactions
   removed with the messages send no updates, so the delete finishes within the request time limit.
@@ -231,15 +258,39 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   dialog and the voice list show the item open now, not the one before.
 - **Forum posts from other instances.** A post keeps its author when another member's reply
   arrives before it, and stays hidden until it is complete. Members who may only reply in threads
-  can reply to it. A creator on another instance deletes a thread under the same rule as here.
-  Instances still on 1.9.9 also remove a deleted thread's replies.
-- **AutoMod checks forum titles from bots and bridges.** A bot's or bridge's post title or rename
-  that the server's AutoMod blocks is refused, as its message would be.
+  can reply to it. Opening one needs **Send Messages**, as here, and a post is credited only to the
+  person who opened it in that forum. A creator on another instance deletes a thread under the same
+  rule as here. Instances still on 1.9.9 also remove a deleted thread's replies.
+- **AutoMod checks thread names when a thread starts.** A thread's name is judged when a member here
+  or on another instance starts it, as its renames are, and a refused one shows the server's block
+  message; a forum post's title is judged with its first message. A bot's post title or rename
+  that the server's AutoMod blocks is refused, as its message would be; a thread a bridge relays
+  from Discord opens as *Thread* instead.
 - **An app older than 1.9.10 keeps your status.** Coming back from the background, it no longer
   replaces Do Not Disturb or Invisible chosen on another device.
-- **Profile colours from other instances** are colours only; one can no longer load an outside image.
+- **Profile and role colours** are colours only; one can no longer load an outside image. A role
+  colour is hex (`#rgb`, `#rrggbb` or `#rrggbbaa`): another value is refused from members and dropped
+  from imports and other instances. Role mentions and badges in `#rgb` or with transparency get their
+  tint and border.
 - **Drive files from other instances** are checked when they fail to load or are opened, not each
   time a message shows.
+- **`harmony update` on a busy instance.** The database update no longer deadlocks with messages
+  being sent, and a step that loses a deadlock or a lock wait to live traffic runs again, up to five
+  times. Before, an update under load could stop part way and fail the same way on every retry.
+- **Direct messages catch up once.** Going back to a direct message you had just open no longer
+  shows the messages it missed twice, and opening one no longer misses a message sent while it loads.
+- **Typing with an input method in Edit thread and Edit channel.** Enter that confirms Japanese,
+  Chinese or Korean input no longer saves the name, and a channel name can be typed with an input
+  method again.
+- **Your away state stays put.** Two status updates from the same tab crossing on the network no
+  longer flip a device back to active or away.
+- **Threads in private channels cost less.** A change to a thread in a private channel is read at
+  most twice every three seconds, and only by members showing that thread or its channel's threads.
+- **Fediverse link previews name the post's own author.** A post naming an account of another site
+  as its author showed that account's name and avatar. A failed read of a site's instance information
+  no longer stops previews of its posts for five minutes.
+- **The federation delivery queue keeps no old entries.** Delivered and cancelled entries are
+  removed after three days.
 
 ## [1.9.9] - 2026-12-02
 

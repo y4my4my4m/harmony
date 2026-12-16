@@ -3,6 +3,7 @@
 
 import type { Message } from '@/types'
 import { supabase } from '@/supabase'
+import { realtimeConnectionManager } from '@/services/RealtimeConnectionManager'
 import { isPendingRow, rowTime } from '@/utils/messageWindow'
 
 type Row = Pick<Message, 'id' | 'created_at'> & { sending?: boolean }
@@ -57,11 +58,15 @@ type HeldRow = Row & {
   thread_id?: string | null
 }
 
+/** Columns the change check of rereadHeldRows compares. */
+const CHANGE_COLUMNS = 'id, created_at, updated_at, is_pinned, is_deleted, thread_id'
+
 /**
  * Changes a gap may have hidden on held rows: edits and soft deletes (updated_at), pins and
- * thread moves (no updated_at move, migration 20261009000001). One primary-key read of the
- * newest HELD_REREAD server rows. `changed` holds the server rows that differ; `gone` the ids
- * the read no longer returns (deleted, or no longer visible).
+ * thread moves (no updated_at move, migration 20261009000001). A primary-key read of the change
+ * columns of the newest HELD_REREAD server rows, then one of the full rows that differ.
+ * `changed` holds those full rows; `gone` the ids a read no longer returns (deleted, or no longer
+ * visible).
  */
 export async function rereadHeldRows(
   rows: readonly HeldRow[],
@@ -71,10 +76,10 @@ export async function rereadHeldRows(
     if (!isPendingRow(rows[i])) held.push(rows[i])
   }
   if (!held.length) return { changed: [], gone: [] }
-  const { data, error } = await supabase.from('messages').select('*').in('id', held.map((m) => m.id))
+  const { data, error } = await supabase.from('messages').select(CHANGE_COLUMNS).in('id', held.map((m) => m.id))
   if (error) throw error
   const read = new Map((data ?? []).map((row: any) => [row.id as string, row]))
-  const changed: Record<string, any>[] = []
+  const differ: string[] = []
   const gone: string[] = []
   for (const mine of held) {
     const theirs = read.get(mine.id)
@@ -89,9 +94,31 @@ export async function rereadHeldRows(
       || !!theirs.is_pinned !== !!mine.is_pinned
       || !!theirs.is_deleted !== !!mine.is_deleted
       || (theirs.thread_id ?? null) !== (mine.thread_id ?? null)
-    ) changed.push(theirs)
+    ) differ.push(mine.id)
+  }
+  if (!differ.length) return { changed: [], gone }
+  const full = await supabase.from('messages').select('*').in('id', differ)
+  if (full.error) throw full.error
+  const fullRows = new Map((full.data ?? []).map((row: any) => [row.id as string, row]))
+  const changed: Record<string, any>[] = []
+  for (const id of differ) {
+    const row = fullRows.get(id)
+    if (row) changed.push(row)
+    else gone.push(id)
   }
   return { changed, gone }
+}
+
+/**
+ * A join of `channelName` under way on an open socket. Its gap fill reads after the join; a
+ * catch-up read sent before the join is answered from an earlier snapshot, and rows committed
+ * between that snapshot and the join reach neither.
+ */
+export function joinUnderWay(channelName: string): boolean {
+  const socket = (supabase as unknown as { realtime?: { isConnected?: () => boolean } }).realtime
+  if (socket?.isConnected?.() !== true) return false
+  const status = realtimeConnectionManager.getSubscriptionStatus(channelName)
+  return status === 'connecting' || status === 'reconnecting'
 }
 
 /** Ids of the polls held rows show. */

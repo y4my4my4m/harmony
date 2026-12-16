@@ -24,7 +24,7 @@
             :checked="modelValue.roleIds.includes(role.id)"
             @change="toggleRole(role.id, ($event.target as HTMLInputElement).checked)"
           />
-          <span class="role-dot" :style="{ background: role.color || '#99aab5' }" aria-hidden="true"></span>
+          <span class="role-dot" :style="{ background: roleColor(role.color) ?? '#99aab5' }" aria-hidden="true"></span>
           <span>{{ role.name }}</span>
         </label>
         <span v-if="rolesLoaded && assignableRoles.length === 0" class="privacy-hint">{{ t('category.private.noRoles') }}</span>
@@ -82,6 +82,7 @@ import { readAllRows } from '@/services/pagedRead'
 import { searchServerMembers } from '@/services/memberDirectoryService'
 import { debug } from '@/utils/debug'
 import { uid } from '@/utils/a11y/focus'
+import { roleColor } from '@/utils/profileColor'
 import { roleService, type ServerRole } from '@/services/RoleService'
 import type { CategoryPrivacy } from '@/services/categoryPermissions'
 

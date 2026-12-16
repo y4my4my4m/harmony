@@ -424,7 +424,7 @@ import type { ThreadWithDetails } from '@/services/ThreadService'
 import type { FilePreviewData } from '@/components/FilePreview.vue'
 import { attachmentParts, mediaRoom } from '@/services/privateMedia'
 import { insertMessageSorted, placeStoredRow } from '@/stores/shared/messageCacheUtils'
-import { noteAnswered } from '@/stores/shared/gapFill'
+import { joinUnderWay, noteAnswered, noteDelivered } from '@/stores/shared/gapFill'
 import { sendKeyForThread, takeSendTurn } from '@/stores/shared/sendOrder'
 import { keepPendingEdit } from '@/stores/shared/optimisticEdit'
 import { useConfirmDialog } from '@/composables/useConfirmDialog'
@@ -669,11 +669,14 @@ const arrivedDuringFetch = new Set<string>()
 // The topic joined while a refresh ran: replies committed between the refresh's read and the join
 // reach neither, and are read once it answers.
 let gapAfterRefresh = false
+// A cached list's refresh left to its topic's join: read after the join, it covers the join.
+let refreshAtJoin: { threadId: string; seq: number } | null = null
 
 /**
  * Stale-while-revalidate. The store entry (or the opener's copy) and any
  * cached messages render first; metadata and messages then refresh in
- * parallel. The parent message comes from the channel list when loaded.
+ * parallel. A cached list whose topic is joining refreshes once joined. The
+ * parent message comes from the channel list when loaded.
  */
 const loadThread = async () => {
   // Draft mode: no load, parent message only.
@@ -681,6 +684,7 @@ const loadThread = async () => {
     ++loadSeq
     refreshInFlight = false
     refreshingThreadId = null
+    refreshAtJoin = null
     thread.value = null
     loading.value = false
     messages.value = []
@@ -691,11 +695,12 @@ const loadThread = async () => {
   const threadId = props.threadId || props.initialThread?.id
   if (!threadId || isOptimisticThreadId(threadId)) return
   // One open changes both isVisible and threadId; the second watcher joins
-  // the refresh the first started.
-  if (refreshInFlight && refreshingThreadId === threadId) return
+  // the refresh the first started, or left to the join.
+  if ((refreshInFlight && refreshingThreadId === threadId) || refreshAtJoin?.threadId === threadId) return
   const seq = ++loadSeq
   loadingMore.value = false
   gapAfterRefresh = false
+  refreshAtJoin = null
 
   const seeded = threadsStore.byId[threadId] ?? props.initialThread ?? null
   thread.value = seeded
@@ -717,29 +722,44 @@ const loadThread = async () => {
     loading.value = true
   }
 
-  refreshInFlight = true
-  refreshingThreadId = threadId
-  arrivedDuringFetch.clear()
-  try {
-    const [details, fresh] = await Promise.all([
-      threadService.getThread(threadId, true),
-      threadService.getThreadMessages(threadId, { force: true }),
-    ])
-    if (seq !== loadSeq) return
+  if (cached && seq === loadSeq && joinUnderWay(`thread-messages-${threadId}`)) {
+    refreshAtJoin = { threadId, seq }
+    await readThreadDetails(seq, threadId)
+    return
+  }
+  await Promise.all([readThreadDetails(seq, threadId), refreshThreadMessages(seq, threadId, !!cached)])
+}
 
+const readThreadDetails = async (seq: number, threadId: string) => {
+  try {
+    const details = await threadService.getThread(threadId, true)
+    if (seq !== loadSeq) return
     if (details) {
       thread.value = threadsStore.upsert(details)
       isMember.value = details.is_member ?? true
     } else {
       void checkThreadMissing(threadId)
     }
+  } catch (error) {
+    console.error('Failed to load thread:', error)
+  }
+}
+
+/** The thread's newest page over the list shown: rows realtime delivers during the read stay. */
+const refreshThreadMessages = async (seq: number, threadId: string, cachedShown: boolean) => {
+  refreshInFlight = true
+  refreshingThreadId = threadId
+  arrivedDuringFetch.clear()
+  try {
+    const fresh = await threadService.getThreadMessages(threadId, { force: true })
+    if (seq !== loadSeq) return
     const before = messages.value.length
     messages.value = mergeFreshThreadMessages(messages.value, fresh.messages, {
       freshHasMore: fresh.has_more,
       arrivedDuringFetch,
     })
     hasMore.value = fresh.has_more
-    if (!cached || messages.value.length !== before) {
+    if (!cachedShown || messages.value.length !== before) {
       await nextTick()
       scrollToBottom()
     }
@@ -756,6 +776,15 @@ const loadThread = async () => {
       }
     }
   }
+}
+
+/** Runs the refresh left to the join of `threadId`'s topic, if the load that left it is current. */
+const takeRefreshAtJoin = (threadId: string): boolean => {
+  const pending = refreshAtJoin
+  if (pending?.threadId !== threadId) return false
+  refreshAtJoin = null
+  if (pending.seq === loadSeq) void refreshThreadMessages(pending.seq, threadId, true)
+  return true
 }
 
 interface DraftThreadStart {
@@ -1056,9 +1085,30 @@ const handleSendMessage = async (content: string, files: FilePreviewData[] = [],
   messageText.value = ''
   if (threadDraftKey.value) draftsStore.clearDraft(threadDraftKey.value)
   const savedReplyTo = replyMessageId || replyingToMessageId.value || undefined
+  const replyTarget = {
+    id: replyingToMessageId.value,
+    name: replyingToUserName.value,
+    userId: replyingToUserId.value,
+  }
   replyingToMessageId.value = ''
   replyingToUserName.value = ''
   replyingToUserId.value = ''
+  // The thread the send was made in; the reply bar comes back only while it is shown.
+  let sentIn: unknown
+  // The text and the reply bar come back together onto an empty composer; a reply target picked
+  // meanwhile stays.
+  const restoreDraft = () => {
+    if (messageText.value) return
+    messageText.value = savedContent
+    if (!savedReplyTo || replyingToMessageId.value || thread.value !== sentIn) return
+    if (replyTarget.id === savedReplyTo) {
+      replyingToMessageId.value = replyTarget.id
+      replyingToUserName.value = replyTarget.name
+      replyingToUserId.value = replyTarget.userId
+    } else {
+      handleReplyingTo(savedReplyTo)
+    }
+  }
   
   try {
     let targetThreadId = thread.value?.id
@@ -1068,6 +1118,7 @@ const handleSendMessage = async (content: string, files: FilePreviewData[] = [],
     const draft = draftForSend()
     if (inDraftMode && !draft) throw new Error('Draft thread has no channel')
     if (draft) targetThreadId = draft.tempId
+    sentIn = thread.value
 
     if (!targetThreadId) {
       throw new Error('No thread ID')
@@ -1118,7 +1169,7 @@ const handleSendMessage = async (content: string, files: FilePreviewData[] = [],
       if (!bound) {
         removeMessageById(tempId)
         settleReply(false)
-        if (!messageText.value) messageText.value = savedContent
+        restoreDraft()
         return
       }
       targetThreadId = bound.id
@@ -1143,7 +1194,7 @@ const handleSendMessage = async (content: string, files: FilePreviewData[] = [],
     } else {
       removeMessageById(tempId)
       settleReply(false)
-      if (!messageText.value) messageText.value = savedContent
+      restoreDraft()
       // No row: the thread is gone or the send failed.
       if (sendResult.status !== 'declined') {
         debug.error('Failed to send thread message:', sendResult.error)
@@ -1523,6 +1574,7 @@ const setupRealtimeSubscription = () => {
       const payloadNew = payload.new as any
       
       if (payloadNew.thread_id === thread.value?.id) {
+        noteDelivered([payloadNew])
         // The send response may have placed it already.
         if (messages.value.some(m => m.id === payloadNew.id)) return
         const newMessage = await readableArrival({
@@ -1609,6 +1661,7 @@ const setupRealtimeSubscription = () => {
     },
   }
 
+  const subscribedId = thread.value.id
   // broadcast_message_event sends each reply to its thread's topic.
   threadSubscription.value = realtimeConnectionManager.subscribeBroadcast({
     channelName,
@@ -1617,6 +1670,10 @@ const setupRealtimeSubscription = () => {
     gapFillOnJoin: true,
     // Replies sent while the topic was down reach no transport.
     onReconnected: () => fillReplyGap(),
+    // A join that failed before it subscribed leaves the refresh it was to make to a read now.
+    onStatusChange: (status) => {
+      if (status === 'error' || status === 'disconnected') takeRefreshAtJoin(subscribedId)
+    },
   })
 
   debug.log(`Subscribed to thread messages: ${channelName}`)
@@ -1626,6 +1683,8 @@ const setupRealtimeSubscription = () => {
 const fillReplyGap = async () => {
   const threadId = thread.value?.id
   if (!threadId || isOptimisticThreadId(threadId)) return
+  // The refresh left to this join reads after it.
+  if (takeRefreshAtJoin(threadId)) return
   if (refreshInFlight) {
     gapAfterRefresh = true
     return

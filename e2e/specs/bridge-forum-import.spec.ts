@@ -101,8 +101,10 @@ test.beforeAll(async () => {
   if (error || !data?.bot?.id || !data?.token) throw new Error(`create_bot: ${error?.message}`)
   botId = data.bot.id
   token = data.token
+  // As discord_bridge_provision_bot installs a bridge: an import takes Discord's pin with MANAGE_THREADS.
   const install = await admin.from('bot_server_permissions').insert({
     bot_id: botId, server_id: server.id, installed_by: owner.id, is_active: true, read_messages: true, send_messages: true,
+    manage_channels: true,
   })
   if (install.error) throw new Error(`install: ${install.error.message}`)
 

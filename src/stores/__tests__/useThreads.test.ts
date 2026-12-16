@@ -21,6 +21,7 @@ import {
   landThreadReply,
   isThreadExpired,
   CHANNEL_THREAD_PAGE,
+  RESTRICTED_READ_DELAY,
 } from '@/stores/useThreads'
 
 const CH = 'chan-1'
@@ -179,14 +180,18 @@ describe('useThreadsStore', () => {
     })
 
     it('reads the row for a restricted broadcast, and drops it when not visible', async () => {
+      vi.useFakeTimers()
       const store = useThreadsStore()
       service.getThreadRow.mockResolvedValueOnce(row('t1', { name: 'fresh' }))
       await store.applyBroadcast({ type: 'thread:insert', restricted: true, new: { id: 't1' } })
+      await vi.advanceTimersByTimeAsync(RESTRICTED_READ_DELAY)
       expect(store.byId.t1.name).toBe('fresh')
 
       service.getThreadRow.mockResolvedValueOnce(null)
       await store.applyBroadcast({ type: 'thread:update', restricted: true, new: { id: 't1' } })
+      await vi.advanceTimersByTimeAsync(RESTRICTED_READ_DELAY)
       expect(store.byId.t1).toBeUndefined()
+      vi.useRealTimers()
     })
 
     it('a re-read after a message delete keeps a thread whose row exists and drops one whose row is gone', async () => {
@@ -234,16 +239,21 @@ describe('useThreadsStore', () => {
     })
 
     it('reads it for a restricted update too, and not for a restricted insert', async () => {
+      vi.useFakeTimers()
       const store = useThreadsStore()
+      store.upsert(row('t1'))
       service.getThreadRow.mockResolvedValue(row('t1'))
       service.isThreadMember.mockResolvedValueOnce(true)
       await store.applyBroadcast({ type: 'thread:update', restricted: true, new: { id: 't1' } })
+      await vi.advanceTimersByTimeAsync(RESTRICTED_READ_DELAY)
       expect(store.byId.t1.is_member).toBe(true)
 
       service.getThreadRow.mockResolvedValue(row('t2'))
       await store.applyBroadcast({ type: 'thread:insert', restricted: true, new: { id: 't2' } })
+      await vi.advanceTimersByTimeAsync(RESTRICTED_READ_DELAY)
       expect(store.byId.t2.is_member).toBe(false)
       expect(service.isThreadMember).toHaveBeenCalledTimes(1)
+      vi.useRealTimers()
     })
 
     it('a failed membership read leaves it unknown, and the next reopening update reads again', async () => {

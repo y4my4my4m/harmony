@@ -225,6 +225,8 @@ export class WebSocketGateway {
   private heartbeatInterval: NodeJS.Timeout | null = null
   private revalidateInterval: NodeJS.Timeout | null = null
   private revalidating = false
+  /** shutdown() ran: no connection takes an event. */
+  closed = false
   
   // Harmony channel ID -> bridged users.
   private bridgedUsersByChannel = new Map<string, Map<string, BridgedUser[]>>()
@@ -885,6 +887,7 @@ export class WebSocketGateway {
    * bot_presence writes settle; the close handlers that follow write nothing.
    */
   shutdown(): Promise<void> {
+    this.closed = true
     if (this.heartbeatInterval) {
       clearInterval(this.heartbeatInterval)
     }

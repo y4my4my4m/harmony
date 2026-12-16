@@ -29,9 +29,9 @@ const HOLD_MAX_MS = 10 * 60 * 1000
 // bot_gateway_feeds (20261214100003): where each feed of each gateway stopped.
 const POSITIONS = 'bot_gateway_feeds'
 // A feed that resumes holds its first pass this long, so bots reconnecting after the restart receive
-// what changed meanwhile. A Discord bridge retries 2, 4, 8, 16 and 32 s apart, +-20% (bridge
-// HarmonyClient reconnectBackoff).
-const RESUME_GRACE_MS = 30_000
+// what changed meanwhile. A Discord bridge retries 2, 4, 8, 16, 32, then 60 s apart, +-20%: 72 s at
+// most (bridge HarmonyClient reconnectBackoff).
+const RESUME_GRACE_MS = 75_000
 // A feed that hands nothing over saves its cursor at most this often.
 const SAVE_IDLE_MS = 60_000
 // Keys saved as handed over, the newest. A restart hands the others over again.

@@ -92,10 +92,18 @@
 // a thread's Delete takes its messages only with harmony:withMessages (cases/forumStubs.ts). A
 // post another member's reply opens first settles under its own creator, keeping the messages
 // their authors could send there (cases/forumReplyFirst.ts).
-// A copy before 1.9.10 is told of each message a deleted thread took (cases/threadDeleteOlderCopies.ts).
+// A copy before 1.9.10 is told of each message a deleted thread took (cases/threadDeleteOlderCopies.ts),
+// through the delivery queue, paced, after live deliveries; its version is its NodeInfo at most an
+// hour old (cases/threadDeletePacing.ts).
 // A Drive link's file leaves to a host that takes it as a link, once, never to the public audience
 // by a server share, with its link (cases/driveLinkAuthors.ts); the host takes it without Attach
-// Files, and a link by file id carries no public file (cases/driveLinkHosts.ts).
+// Files, and a link by file id carries no public file (cases/driveLinkHosts.ts); a host whose
+// NodeInfo no longer names 1.9.10 gets the link alone (cases/driveLinkRollback.ts). In a DM the
+// file goes to a Harmony recipient alone (cases/dmDriveLinks.ts).
+// A forum post settles only under a ChatThread naming its forum under the server's Group, and a
+// member without Send Messages opens none no ChatThread settles (cases/forumStubChannel.ts).
+// A remote thread whose name the host's AutoMod blocks opens nothing (cases/threadNameAutomod.ts).
+// A post card names an author on the post's own host only (cases/linkPreviewAuthor.ts).
 // The proxy authenticates its caller with a Supabase JWT; roundtrip.ts signs
 // those itself and gateway.conf answers /auth/v1/user (auth-user-shim.sql).
 //
@@ -191,6 +199,12 @@ import { caseDriveLinkAuthors } from './cases/driveLinkAuthors.ts'
 import { caseDriveLinkHosts } from './cases/driveLinkHosts.ts'
 import { caseForumReplyFirst } from './cases/forumReplyFirst.ts'
 import { caseThreadDeleteOlderCopies } from './cases/threadDeleteOlderCopies.ts'
+import { caseThreadDeletePacing } from './cases/threadDeletePacing.ts'
+import { caseDmDriveLinks } from './cases/dmDriveLinks.ts'
+import { caseDriveLinkRollback } from './cases/driveLinkRollback.ts'
+import { caseForumStubChannel } from './cases/forumStubChannel.ts'
+import { caseLinkPreviewAuthor } from './cases/linkPreviewAuthor.ts'
+import { caseThreadNameAutomod } from './cases/threadNameAutomod.ts'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const BACKEND_ROOT = process.env.HMFED_BACKEND_ROOT ?? path.resolve(__dirname, '../../federation-backend')
@@ -3053,6 +3067,14 @@ async function main() {
       }),
       ids: { alice: ALICE, aliceAuth: ALICE_AUTH, remote: REMOTE, hostedServer: PRIV_SERVER, hostedChannel: PRIV_GENERAL },
     })
+    await caseThreadDeletePacing({
+      db, peer, instanceDomain: INSTANCE_DOMAIN, backendRoot: BACKEND_ROOT, assert, eq,
+      asUser: (auth) => createClient(env.HMFED_SUPABASE_URL, env.HMFED_SUPABASE_ANON_KEY, {
+        auth: { autoRefreshToken: false, persistSession: false },
+        global: { headers: { Authorization: `Bearer ${userToken(auth, env.HMFED_JWT_SECRET)}` } },
+      }),
+      ids: { alice: ALICE, aliceAuth: ALICE_AUTH, hostedServer: PRIV_SERVER, hostedChannel: PRIV_GENERAL },
+    })
     await caseApConformance({
       db, peer, localUrl, instanceDomain: INSTANCE_DOMAIN, backendRoot: BACKEND_ROOT, post, signedHeaders, get, assert, eq,
       ids: { alice: ALICE, carol: CAROL, remote: REMOTE, pubServer: PUB_SERVER },
@@ -3121,6 +3143,14 @@ async function main() {
     await caseDriveLinkHosts({
       db, peer, localUrl, instanceDomain: INSTANCE_DOMAIN, backendRoot: BACKEND_ROOT, post, signedHeaders, assert, eq,
       ids: { alice: ALICE, remote: REMOTE, hostedServer: PRIV_SERVER, hostedChannel: PRIV_GENERAL },
+    })
+    await caseDriveLinkRollback({
+      db, peer, instanceDomain: INSTANCE_DOMAIN, backendRoot: BACKEND_ROOT, assert, eq,
+      ids: { alice: ALICE, bob: BOB, remoteRef: REMOTE_REF, remoteChannel: REMOTE_CHANNEL },
+    })
+    await caseDmDriveLinks({
+      db, peer, instanceDomain: INSTANCE_DOMAIN, backendRoot: BACKEND_ROOT, assert, eq,
+      ids: { alice: ALICE, conversation: CONVERSATION },
     })
     await caseMemberRemoval({
       db, peer, localUrl, instanceDomain: INSTANCE_DOMAIN, backendRoot: BACKEND_ROOT, post, signedHeaders, assert, eq,
@@ -3206,6 +3236,15 @@ async function main() {
     await caseForumReplyFirst({
       db, peer, localUrl, instanceDomain: INSTANCE_DOMAIN, post, signedHeaders, assert, eq,
       ids: { remote: REMOTE, hostedServer: PRIV_SERVER },
+    })
+    await caseForumStubChannel({
+      db, peer, localUrl, instanceDomain: INSTANCE_DOMAIN, post, signedHeaders, assert, eq,
+      ids: { remote: REMOTE, hostedServer: PRIV_SERVER },
+    })
+    await caseLinkPreviewAuthor({ db, peer, backendRoot: BACKEND_ROOT, assert, eq, ids: { alice: ALICE, channel: PUB_GENERAL } })
+    await caseThreadNameAutomod({
+      db, peer, localUrl, instanceDomain: INSTANCE_DOMAIN, post, signedHeaders, assert, eq,
+      ids: { remote: REMOTE, hostedServer: PRIV_SERVER, hostedChannel: PRIV_GENERAL },
     })
     await caseDiscovery({
       db, peer, localUrl, instanceDomain: INSTANCE_DOMAIN, backendRoot: BACKEND_ROOT, env, get, signedGetHeaders, assert, eq,

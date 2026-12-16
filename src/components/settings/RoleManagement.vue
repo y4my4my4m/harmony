@@ -72,7 +72,7 @@
                   </svg>
                 </span>
                 <span class="drag-handle-spacer" v-else aria-hidden="true"></span>
-                <span class="role-color" :style="{ background: role.color || '#99AAB5' }" aria-hidden="true"></span>
+                <span class="role-color" :style="{ background: roleColor(role.color) ?? '#99AAB5' }" aria-hidden="true"></span>
                 <span class="role-pill-name">{{ role.name }}</span>
                 <span v-if="role.is_admin" class="role-badge admin">{{ t('server.roleManagement.badgeAdmin') }}</span>
                 <span v-else-if="role.is_default" class="role-badge default">{{ t('server.roleManagement.badgeDefault') }}</span>
@@ -99,7 +99,7 @@
           <!-- Editor header -->
           <header class="editor-head">
             <div class="editor-title">
-              <span class="role-color" :style="{ background: selectedRole.color || '#99AAB5' }" aria-hidden="true"></span>
+              <span class="role-color" :style="{ background: roleColor(selectedRole.color) ?? '#99AAB5' }" aria-hidden="true"></span>
               <h3 :id="`${a11yId}-editor-title`">{{ selectedRole.name }}</h3>
               <span v-if="selectedRole.is_admin" class="role-badge admin">{{ t('server.roleManagement.badgeAdmin') }}</span>
               <span v-else-if="selectedRole.is_default" class="role-badge default">{{ t('server.roleManagement.badgeDefault') }}</span>
@@ -473,6 +473,7 @@ import { useToast } from 'vue-toastification'
 import { useProfileStore } from '@/stores/useProfile'
 
 import { uid, focusElement, focusProgrammatically } from '@/utils/a11y/focus'
+import { roleColor } from '@/utils/profileColor'
 
 // Ids pairing controls with their labels, tabs with their panel.
 const a11yId = uid('role-management')
@@ -712,7 +713,7 @@ const hasChanges = computed(() => {
 
 const formOf = (role: ServerRole): RoleForm => ({
   name: role.name,
-  color: role.color || '#99AAB5',
+  color: roleColor(role.color) ?? '#99AAB5',
   hoist: role.hoist || false,
   mentionable: role.mentionable || false,
   permissions: ensurePermissionsArray(role.permissions),
@@ -727,7 +728,7 @@ function formDiffers(form: RoleForm, role: ServerRole): boolean {
   const currentPerms = ensurePermissionsArray(role.permissions)
   return (
     form.name !== role.name ||
-    form.color !== (role.color || '#99AAB5') ||
+    form.color !== (roleColor(role.color) ?? '#99AAB5') ||
     form.hoist !== role.hoist ||
     form.mentionable !== role.mentionable ||
     form.selfAssignable !== (role.self_assignable === true) ||

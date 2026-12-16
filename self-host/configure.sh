@@ -293,7 +293,9 @@ case "${HARMONY_TLS:-}" in
 	*) die "HARMONY_TLS must be acme or internal" ;;
 esac
 # Setup kind, as lib.sh setup_offer reads it but without DNS: HARMONY_SETUP; else HARMONY_TLS,
-# acme as public and internal as a configured tunnel or lan; else SETUP. The question shows the
+# acme as public and internal as a configured tunnel or lan; else SETUP, except where CADDY_TLS
+# edited by hand contradicts it: internal beside public keeps the internal CA and leaves SETUP
+# unwritten, an email beside tunnel or lan keeps Let's Encrypt as public. The question shows the
 # same menu as lib.sh setup_menu.
 setup_kind() {
 	case "$(printf '%s' "$1" | lower | tr -d '[:space:]')" in
@@ -312,8 +314,10 @@ if [[ -n "${HARMONY_SETUP:-}" ]]; then
 	[[ -n "$SETUP_DEFAULT" ]] || die "HARMONY_SETUP must be public, tunnel or lan"
 elif [[ "${HARMONY_TLS:-}" == acme ]]; then
 	SETUP_DEFAULT=public
-elif [[ "${HARMONY_TLS:-}" == internal && "$SETUP_DEFAULT" == public ]]; then
+elif [[ "$TLS_DEFAULT" == n && "$SETUP_DEFAULT" == public ]]; then
 	SETUP_DEFAULT=""
+elif [[ "$TLS_DEFAULT" == y && -n "$OLD_TLS" && ( "$SETUP_DEFAULT" == tunnel || "$SETUP_DEFAULT" == lan ) ]]; then
+	SETUP_DEFAULT=public
 fi
 
 if $REFRESH; then

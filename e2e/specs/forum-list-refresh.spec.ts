@@ -1,8 +1,8 @@
 // Journey: a forum's post list after this session missed changes, and the forum's first read.
 //   - a post closed and replied to, and a post renamed, while the reader was on another server
 //     show closed, unread and renamed when the reader comes back;
-//   - Load more lists every post after the oldest loaded post took a reply and a new post read
-//     the first page again;
+//   - Load more lists every post after the oldest loaded post took a reply and a new post was
+//     drawn from its thread:insert row;
 //   - opening a forum reads its settings and its posts at once and lists once; a sort the viewer
 //     picked lists once when the forum opens again;
 //   - settings that cannot be read show an error with Retry, and New post waits for them;
@@ -174,16 +174,21 @@ test('Load more lists every post after the oldest loaded one took a reply and a 
   await more.dispatchEvent('click')
   await expect(openCards(page)).toHaveCount(60, { timeout: 30000 })
 
-  // Post 02, the oldest loaded, takes a reply; a new post's thread:insert reads the first page again.
+  // Post 02, the oldest loaded, takes a reply (thread:update); a new post opens and its
+  // thread:insert, sent before its first message, draws it with no list read.
   await reply(forums.big, ids[1], 'a bump')
   const fresh = await openPost(forums.big, 'Post 62')
-  const head = page.waitForResponse((r) => r.url().includes('/rpc/list_forum_posts'), { timeout: 30000 })
+  let listReads = 0
+  page.on('request', (r) => { if (r.url().includes('/rpc/list_forum_posts')) listReads += 1 })
+  const { data: bumped } = await admin.from('threads').select('*').eq('id', ids[1]).single()
+  await broadcast(page, { type: 'thread:update', new: bumped })
   await broadcast(page, {
     type: 'thread:insert',
-    new: { id: fresh, channel_id: forums.big, name: 'Post 62', archived: false, created_at: new Date().toISOString() },
+    new: { id: fresh, channel_id: forums.big, name: 'Post 62', archived: false, created_at: new Date().toISOString(), message_count: 0 },
   })
-  expect((await head).ok()).toBe(true)
   await expect(openCards(page)).toHaveCount(61, { timeout: 30000 })
+  await page.waitForTimeout(1000)
+  expect(listReads).toBe(0)
 
   await more.dispatchEvent('click')
   await expect(openCards(page)).toHaveCount(62, { timeout: 30000 })

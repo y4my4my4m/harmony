@@ -472,6 +472,7 @@ export class EventDispatcher {
    * Throws when the pairs cannot be read.
    */
   private async dispatchThreadUpdates(rows: ThreadStateRow[]): Promise<FeedFailure<ThreadStateRow>[]> {
+    this.refuseClosedGateway()
     const pairs = await this.discordThreadPairs(rows.map((r) => r.id))
     // The page's starter messages, one read, made for the first row a bridge reads.
     let subjects: Promise<Map<string, string[]>> | null = null
@@ -526,6 +527,11 @@ export class EventDispatcher {
     return failed
   }
 
+  /** Throws once the gateway's connections are closed: a feed row sent to none stays undelivered. */
+  private refuseClosedGateway() {
+    if (this.gateway.closed) throw new Error('Gateway shut down')
+  }
+
   /**
    * thread id -> the Discord bridge pair of it: the bridge's bot and the Discord thread. Throws
    * when a read fails.
@@ -556,6 +562,7 @@ export class EventDispatcher {
    * read.
    */
   private async dispatchForumUpdates(rows: ForumStampRow[]): Promise<FeedFailure<ForumStampRow>[]> {
+    this.refuseClosedGateway()
     const forums = await loadForums([...new Set(rows.map((r) => r.channel_id))])
     const failed: FeedFailure<ForumStampRow>[] = []
     for (const row of rows) {
@@ -1343,7 +1350,17 @@ export class EventDispatcher {
   }
   
   // SHUTDOWN
-  
+
+  /** Stops the THREAD_UPDATE and FORUM_UPDATE feeds after the pass in hand and saves where they stopped. */
+  async stopFeeds() {
+    for (const interval of [this.threadPollingInterval, this.forumPollingInterval]) {
+      if (interval) clearInterval(interval)
+    }
+    this.threadPollingInterval = null
+    this.forumPollingInterval = null
+    await Promise.all([this.threadFeed.close(), this.forumFeed.close()])
+  }
+
   async shutdown() {
     if (this.pollingInterval) {
       clearInterval(this.pollingInterval)
@@ -1361,18 +1378,13 @@ export class EventDispatcher {
       clearInterval(this.permissionRefreshInterval)
       this.permissionRefreshInterval = null
     }
-    for (const interval of [
-      this.memberPollingInterval, this.moderationPollingInterval, this.webhookRefreshInterval,
-      this.threadPollingInterval, this.forumPollingInterval,
-    ]) {
+    for (const interval of [this.memberPollingInterval, this.moderationPollingInterval, this.webhookRefreshInterval]) {
       if (interval) clearInterval(interval)
     }
     this.memberPollingInterval = null
     this.moderationPollingInterval = null
-    this.threadPollingInterval = null
-    this.forumPollingInterval = null
     this.webhookRefreshInterval = null
-    await Promise.all([this.threadFeed.close(), this.forumFeed.close()])
+    await this.stopFeeds()
 
     for (const channel of this.subscriptions) {
       await channel.unsubscribe()

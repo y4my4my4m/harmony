@@ -6,8 +6,9 @@
  * metadata.software_source is an admin's and is the answer as is. A lookup reads NodeInfo
  * (/.well-known/nodeinfo, schema 2.0 or 2.1) once NODEINFO_TTL_MS has passed since its last
  * answer (metadata.nodeinfo_read_at) and NODEINFO_RETRY_MS since the last attempt
- * (metadata.software_checked_at), admin-set rows included. Each read stores software.name,
- * software.version, usage.users.total and usage.localPosts through
+ * (metadata.software_checked_at), admin-set rows included; for a Harmony instance both are
+ * HARMONY_NODEINFO_TTL_MS, as its version decides what it is sent (harmonyHostsSince). Each read
+ * stores software.name, software.version, usage.users.total and usage.localPosts through
  * record_instance_nodeinfo. Without a NodeInfo answer the software comes from actor and
  * object documents (detectSoftwareFromDocument): those this process fetches, reported
  * through noteDocumentSoftware, and ap_actor_cache rows for the host, written through
@@ -45,6 +46,7 @@ export function engagementFamily(software: string | null | undefined): Engagemen
 const CACHE_TTL_MS = 3600_000;
 const NODEINFO_TTL_MS = 24 * 3600_000;
 const NODEINFO_RETRY_MS = 6 * 3600_000;
+const HARMONY_NODEINFO_TTL_MS = 3600_000;
 const NODEINFO_TIMEOUT_MS = 5_000;
 const CACHED_ACTORS_READ = 5;
 
@@ -273,12 +275,14 @@ async function softwareFromCachedActors(host: string): Promise<string | null> {
 
 /**
  * True when NodeInfo is to be read: NODEINFO_TTL_MS after its last answer and
- * NODEINFO_RETRY_MS after the last attempt. A row written before nodeinfo_read_at existed
- * counts its last attempt as answered when NodeInfo named its software.
+ * NODEINFO_RETRY_MS after the last attempt, HARMONY_NODEINFO_TTL_MS after both for a Harmony
+ * instance. A row written before nodeinfo_read_at existed counts its last attempt as answered
+ * when NodeInfo named its software.
  */
-function nodeinfoDue(meta: Record<string, any>, answeredBefore: boolean, now: number): boolean {
+function nodeinfoDue(meta: Record<string, any>, answeredBefore: boolean, now: number, harmony: boolean): boolean {
   const checkedAt = Date.parse(meta.software_checked_at ?? '') || 0;
   const readAt = Date.parse(meta.nodeinfo_read_at ?? '') || (answeredBefore ? checkedAt : 0);
+  if (harmony) return now - readAt > HARMONY_NODEINFO_TTL_MS && now - checkedAt > HARMONY_NODEINFO_TTL_MS;
   return now - readAt > NODEINFO_TTL_MS && now - checkedAt > NODEINFO_RETRY_MS;
 }
 
@@ -297,7 +301,7 @@ async function lookupSoftware(host: string): Promise<string | null> {
   const adminSet = !!stored && !source;
 
   let current = stored;
-  if (nodeinfoDue(meta, source === 'nodeinfo' && !!stored, Date.now())) {
+  if (nodeinfoDue(meta, source === 'nodeinfo' && !!stored, Date.now(), stored === 'harmony')) {
     const facts = await fetchNodeinfo(host);
     const recorded = await recordInstanceNodeinfo(host, facts, true);
     if (recorded !== undefined) current = recorded;
@@ -314,11 +318,14 @@ async function lookupSoftware(host: string): Promise<string | null> {
   return current;
 }
 
-/** Software name of `host` (URL host, lowercased), or null when unknown. */
-export async function instanceSoftware(host: string): Promise<string | null> {
+/**
+ * Software name of `host` (URL host, lowercased), or null when unknown. `fresh` skips this
+ * process's cache: the stored row is read, and NodeInfo where it is due.
+ */
+export async function instanceSoftware(host: string, fresh = false): Promise<string | null> {
   const key = host.toLowerCase();
   const hit = cache.get(key);
-  if (hit && hit.expires > Date.now()) return hit.software;
+  if (!fresh && hit && hit.expires > Date.now()) return hit.software;
 
   let pending = inFlight.get(key);
   if (!pending) {
@@ -339,4 +346,48 @@ export async function instanceSoftware(host: string): Promise<string | null> {
 
 export async function instanceEngagementFamily(host: string): Promise<EngagementFamily> {
   return engagementFamily(await instanceSoftware(host));
+}
+
+/**
+ * `version` is `since` or later: major.minor.patch compared as numbers; a leading `v` and
+ * anything after the patch number are ignored. Anything else is older.
+ */
+export function versionAtLeast(version: unknown, since: readonly number[]): boolean {
+  const parts = typeof version === 'string' ? /^v?(\d+)\.(\d+)\.(\d+)/.exec(version.trim()) : null;
+  if (!parts) return false;
+  for (let i = 0; i < since.length; i++) {
+    const n = Number(parts[i + 1]);
+    if (n !== since[i]) return n > since[i];
+  }
+  return true;
+}
+
+/**
+ * Hosts among `hosts` whose last NodeInfo read answered Harmony `since` or later. Each host is
+ * looked up first as instanceSoftware(host, true) does, so a Harmony instance's NodeInfo is at
+ * most HARMONY_NODEINFO_TTL_MS old: a rollback is seen within that. A last read left unanswered
+ * (software_checked_at after nodeinfo_read_at), other or unknown software, and a failed read of
+ * the rows count as older.
+ */
+export async function harmonyHostsSince(hosts: string[], since: readonly number[]): Promise<Set<string>> {
+  const keys = [...new Set(hosts.map((h) => h.toLowerCase()))];
+  if (keys.length === 0) return new Set();
+  await Promise.all(keys.map((h) => instanceSoftware(h, true).catch(() => null)));
+  const { data, error } = await getSupabaseClient()
+    .from('federated_instances')
+    .select('domain, software, version, metadata')
+    .in('domain', keys);
+  if (error) {
+    logger.warn(`Versions of ${keys.join(', ')} not read: ${error.message}`);
+    return new Set();
+  }
+  return new Set((data ?? [])
+    .filter((row: any) => {
+      const meta = row.metadata && typeof row.metadata === 'object' ? row.metadata : {};
+      const readAt = Date.parse(meta.nodeinfo_read_at ?? '') || 0;
+      const checkedAt = Date.parse(meta.software_checked_at ?? '') || 0;
+      return String(row.software ?? '').toLowerCase() === 'harmony' && readAt > 0 && readAt >= checkedAt
+        && versionAtLeast(row.version, since);
+    })
+    .map((row: any) => String(row.domain).toLowerCase()));
 }

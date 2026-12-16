@@ -11,6 +11,7 @@ import { fetchSocialPreview, socialPlatformOf, type EmbedMedia, type EmbedSocial
 import { resolveRemoteInvite, type RemoteInviteCard } from './remoteInvitePreview.js';
 import { actorImageUrl, asNoteObject, attachmentUrl, noteUrl } from '../activitypub/converters/fromActivityPub.js';
 import { authorActorUrl } from '../activitypub/audience.js';
+import { sameOrigin } from '../utils/apOrigin.js';
 
 export type EmbedProvider =
   | 'harmony-post' | 'harmony-profile' | 'harmony-remote-invite' | 'fediverse-post' | 'youtube' | 'spotify' | 'reddit' | 'generic'
@@ -746,7 +747,9 @@ class LinkPreviewService {
       const note = asNoteObject(fetched);
 
       // PeerTube attributes a Video to its account and its channel; the account is the author.
-      const actorUrl = authorActorUrl(note);
+      // An object speaks for accounts of its own host only: an author elsewhere is shown as none.
+      const namedAuthor = authorActorUrl(note);
+      const actorUrl = namedAuthor && sameOrigin(namedAuthor, note.id) ? namedAuthor : null;
 
       let authorName = 'Unknown';
       let authorHandle = '';
@@ -852,8 +855,14 @@ class LinkPreviewService {
     return stats;
   }
 
+  /**
+   * A document at `url`, signed as the instance actor. An AP object read (not `acceptJson`, which
+   * NodeInfo reads use) that fails skips the host name's AP reads for AP_DOMAIN_FAIL_TTL; one
+   * that succeeds lifts that. A NodeInfo read neither sets nor lifts it.
+   */
   private async fetchActivityPubObject(url: string, acceptJson = false, bypassCircuitBreaker = false): Promise<any> {
     const domain = new URL(url).hostname;
+    const objectRead = !acceptJson;
     if (!bypassCircuitBreaker) {
       const failedAt = this.apFailedDomains.get(domain);
       if (failedAt && Date.now() - failedAt < LinkPreviewService.AP_DOMAIN_FAIL_TTL) {
@@ -881,7 +890,6 @@ class LinkPreviewService {
       });
 
       if (!response.ok) {
-        this.apFailedDomains.set(domain, Date.now());
         throw new Error(`AP fetch failed (${response.status})`);
       }
 
@@ -890,11 +898,10 @@ class LinkPreviewService {
         throw new Error(`Not an AP response (${contentType})`);
       }
 
-      // Success clears the domain's failure record.
-      this.apFailedDomains.delete(domain);
+      if (objectRead) this.apFailedDomains.delete(domain);
       return await response.json();
     } catch (err) {
-      this.apFailedDomains.set(domain, Date.now());
+      if (objectRead) this.apFailedDomains.set(domain, Date.now());
       throw err;
     } finally {
       clearTimeout(timeout);

@@ -56,7 +56,9 @@ function rpcs(other: Rpc) {
   })
 }
 
-function seed({ bridgeBot = true } = {}) {
+// A bridge install as discord_bridge_provision_bot makes it: read, send and manage_channels
+// (MANAGE_CHANNELS and MANAGE_THREADS).
+function seed({ bridgeBot = true, manageChannels = true } = {}) {
   const tables: Record<string, Row[]> = {
     bots: [{ id: BOT_ID, username: 'discord-bridge', bot_type: bridgeBot ? 'bridge' : null }],
     servers: [{ id: SERVER_ID, owner: OWNER_ID }],
@@ -74,7 +76,7 @@ function seed({ bridgeBot = true } = {}) {
     ],
     bot_server_permissions: [{
       id: '00000000-0000-0000-0000-0000000000b9', bot_id: BOT_ID, server_id: SERVER_ID, installed_by: OWNER_ID,
-      is_active: true, read_messages: true, send_messages: true,
+      is_active: true, read_messages: true, send_messages: true, manage_channels: manageChannels,
     }],
     messages: [{
       id: NOTICE, channel_id: FORUM, user_id: null, bot_id: null, is_system: true, content: [],
@@ -345,5 +347,55 @@ describe('PATCH /threads/:id', () => {
     })
     const res = await supertest(app()).get(`/api/v1/threads/${POST}`)
     expect(res.body).toMatchObject({ archived: true, auto_archived: true })
+  })
+})
+
+describe('a bridge without Manage Channels or Manage Threads in the forum', () => {
+  // Bits 2 and 32.
+  const MANAGE_CHANNELS = 4
+  const MANAGE_THREADS = 4294967296
+  const writes = async () => {
+    const tag = await supertest(app()).post(`/api/v1/channels/${FORUM}/forum/tags`).send({ name: 'Docs' })
+    const untag = await supertest(app()).delete(`/api/v1/channels/${FORUM}/forum/tags/${TAG_SOLVED}`)
+    const settings = await supertest(app()).patch(`/api/v1/channels/${FORUM}/forum`).send({ require_tag: false })
+    const locked = await supertest(app()).patch(`/api/v1/threads/${POST}`).send({ locked: true })
+    const closed = await supertest(app()).patch(`/api/v1/threads/${POST}`).send({ archived: true })
+    const pinned = await supertest(app()).patch(`/api/v1/threads/${POST}`).send({ pinned: true })
+    const tagged = await supertest(app()).patch(`/api/v1/threads/${POST}`).send({ applied_tags: [TAG_SOLVED] })
+    return [tag, untag, settings, locked, closed, pinned, tagged].map((res) => [res.status, res.body.code ?? res.body.error])
+  }
+  const refused = [
+    [403, 'Missing permission in this channel: manage_channels'],
+    [403, 'Missing permission in this channel: manage_channels'],
+    [403, 'Missing permission in this channel: manage_channels'],
+    [403, 'MANAGE_THREADS_REQUIRED'],
+    [403, 'MANAGE_THREADS_REQUIRED'],
+    [403, 'MANAGE_THREADS_REQUIRED'],
+    [403, 'MANAGE_THREADS_REQUIRED'],
+  ]
+
+  it('refuses tag, settings, lock, close, pin and tag changes with a read and send install, before any rpc', async () => {
+    seed({ manageChannels: false })
+    expect(await writes()).toEqual(refused)
+    expect(calls).toEqual([])
+  })
+
+  it('refuses them where @everyone\'s override denies the bits to a provisioned bridge', async () => {
+    seed()
+    db.rows('channel_permission_overrides').push({
+      id: 'ov2', channel_id: FORUM, target_type: 'role', role_id: EVERYONE_ROLE, user_id: null,
+      allow_permissions: 0, deny_permissions: MANAGE_CHANNELS + MANAGE_THREADS,
+    })
+    expect(await writes()).toEqual(refused)
+    expect(calls).toEqual([])
+  })
+
+  it('renames, keeps the state it is sent unchanged and sets the archive duration without them', async () => {
+    seed({ manageChannels: false })
+    rpcs(async (_fn, args) => ({ data: args.p_thread_id, error: null }))
+    const res = await supertest(app()).patch(`/api/v1/threads/${POST}`)
+      .send({ name: 'Renamed', locked: false, archived: false, pinned: false, applied_tags: [TAG_BUG], auto_archive_duration: 60 })
+    expect(res.status).toBe(200)
+    expect(calls.map((c) => c.fn)).toEqual(['bot_update_thread'])
   })
 })

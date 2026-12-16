@@ -27,7 +27,8 @@
  *     CREATE_PUBLIC_THREADS. In a forum it opens an unsettled post (threadStubs.ts),
  *     whose creator is not known yet: it and any message to the post before it settles
  *     need SEND_MESSAGES or SEND_MESSAGES_IN_THREADS, and the post's settle removes a
- *     message its author's role there does not allow (postMessagesRefused);
+ *     message its author's role there does not allow (postMessagesRefused); a post no
+ *     ChatThread settles as it opens needs its opener's SEND_MESSAGES (mayOpenPost);
  *   - on a remote server's local copy, a signer on the server's host, or a relay
  *     by the server's Group (`relayedBy`, groupRelay.ts) for an actor elsewhere,
  *     and no block of the copy on this instance (instanceServerBlocks.ts).
@@ -266,6 +267,19 @@ async function channelPermissionsAnswer(
     if (!granted) return false;
   }
   return true;
+}
+
+/**
+ * `userId` may open a post in forum `channelId` with its first message: VIEW_CHANNEL and
+ * SEND_MESSAGES, as create_forum_post asks of a local member. Null when a read failed.
+ */
+export async function mayOpenPost(
+  supabase: Supabase,
+  userId: string,
+  serverId: string,
+  channelId: string,
+): Promise<boolean | null> {
+  return channelPermissionsAnswer(supabase, userId, serverId, channelId, [['VIEW_CHANNEL'], ['SEND_MESSAGES']]);
 }
 
 /** Every listed permission group holds; any error denies. */

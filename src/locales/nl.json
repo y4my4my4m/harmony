@@ -8838,7 +8838,8 @@
       "renameMessage": "Geef deze thread een nieuwe naam.",
       "deleteConfirm": "Weet je zeker dat je “{name}” wilt verwijderen? Dit kan niet ongedaan worden gemaakt.",
       "deleteRefused": "Alleen een moderator kan deze thread verwijderen: hij is vergrendeld, of iemand anders heeft erin gereageerd.",
-      "deleteFailed": "Kan de thread niet verwijderen"
+      "deleteFailed": "Kan de thread niet verwijderen",
+      "saveFailed": "Kan de thread niet opslaan"
     },
     "header": {
       "pinnedCount": "{count} vastgemaakt bericht | {count} vastgemaakte berichten",

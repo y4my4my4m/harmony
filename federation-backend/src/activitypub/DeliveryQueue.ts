@@ -38,6 +38,35 @@ function senderColumns(signer: DeliverySigner): Record<string, string> {
 const MAX_CONCURRENT_DOMAINS = 10;
 
 /**
+ * Priority of a paced delivery (DeliveryQueue.pace), the lowest: every other delivery and its
+ * retries are taken first.
+ */
+export const PACED_PRIORITY = 10;
+/**
+ * Paced deliveries due to one inbox per minute. Harmony before 1.9.10 answers 429 past 60
+ * inbox activities a minute from one signer host (rateLimit.ts instanceInboxLimit); half of
+ * that is left to live deliveries.
+ */
+const PACED_PER_MINUTE = 30;
+/** Rows of priority 1 to 9 one processQueue pass takes. */
+const LIVE_PASS_ROWS = 50;
+/** Paced rows one processQueue pass reads. */
+const PACED_PASS_ROWS = 250;
+/**
+ * Deliveries to one instance (inbox URL host) per processQueue pass that paced rows fill:
+ * PACED_PER_MINUTE at the worker's one pass per 30 s. Live rows of the pass count against it.
+ */
+const DOMAIN_PASS_BUDGET = PACED_PER_MINUTE / 2;
+/** Paced rows per insert. */
+const PACED_INSERT_ROWS = 500;
+/** Age past which a delivered or cancelled row is deleted (pruneFinished); nothing reads them. */
+const FINISHED_KEEP_MS = 3 * 24 * 3600_000;
+/** Ids per prune delete: 100 UUIDs keep its URL near 4 KB; Kong 3.9 answers 414 to 8.2 KB (210 ids). */
+const PRUNE_BATCH = 100;
+/** Deletes per pruneFinished run. */
+const PRUNE_BATCHES = 50;
+
+/**
  * Attempts per queued delivery: the immediate one and 16 retries, as Mastodon's
  * DeliveryWorker (retry: 16). With retryDelayMs they span about 4.9 days, inside the 7 days
  * after which update_endpoint_health marks a failing endpoint dead.
@@ -190,12 +219,115 @@ export class DeliveryQueue {
   }
 
   /**
-   * Process pending deliveries from the queue.
-   * Groups items by target domain and processes domains concurrently
-   * (up to MAX_CONCURRENT_DOMAINS) while delivering sequentially within
-   * each domain to avoid flooding a single remote server.
+   * Queues `activities` for `targetInbox` with no immediate attempt, at PACED_PRIORITY, one due
+   * every 60 s / PACED_PER_MINUTE: after the last paced delivery pending for the inbox, or from
+   * now. Nothing is queued to a blocked instance or a dead endpoint. Throws when a row is not
+   * stored.
+   */
+  static async pace(activities: any[], targetInbox: string, signer: DeliverySigner): Promise<void> {
+    if (activities.length === 0) return;
+    const targetDomain = parseInboxDomain(targetInbox);
+    if (!targetDomain) {
+      logger.warn(`Invalid inbox URL, nothing paced: ${targetInbox}`);
+      return;
+    }
+    if (BlockedInstancesCache.isBlocked(targetDomain) || await this.isEndpointDead(targetInbox)) {
+      logger.info(`Nothing paced to ${targetInbox}: blocked or dead`);
+      return;
+    }
+
+    const supabase = getSupabaseClient();
+    const { data: last } = await supabase
+      .from('federation_delivery_queue')
+      .select('next_attempt_at')
+      .eq('target_inbox_url', targetInbox)
+      .eq('status', 'pending')
+      .eq('priority', PACED_PRIORITY)
+      .order('next_attempt_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    const stepMs = 60_000 / PACED_PER_MINUTE;
+    const start = Math.max(Date.now(), (Date.parse(last?.next_attempt_at ?? '') || 0) + stepMs);
+
+    for (let from = 0; from < activities.length; from += PACED_INSERT_ROWS) {
+      const rows = activities.slice(from, from + PACED_INSERT_ROWS).map((activity, i) => ({
+        activity_data: activity,
+        target_inbox_url: targetInbox,
+        target_domain: targetDomain,
+        ...senderColumns(signer),
+        priority: PACED_PRIORITY,
+        status: 'pending',
+        attempts: 0,
+        max_attempts: DELIVERY_MAX_ATTEMPTS,
+        next_attempt_at: new Date(start + (from + i) * stepMs).toISOString(),
+      }));
+      const { error } = await supabase.from('federation_delivery_queue').insert(rows);
+      if (error) {
+        logger.error(`Paced deliveries to ${targetInbox} not queued:`, error);
+        throw error;
+      }
+    }
+    logger.info(`Paced ${activities.length} deliveries to ${targetInbox} over ${Math.ceil(activities.length / PACED_PER_MINUTE)} min`);
+  }
+
+  /**
+   * Deletes delivered and cancelled rows queued over FINISHED_KEEP_MS ago, PRUNE_BATCH at a
+   * time, at most PRUNE_BATCHES times a run. Returns the rows deleted.
+   */
+  static async pruneFinished(now: number = Date.now()): Promise<number> {
+    const supabase = getSupabaseClient();
+    const before = new Date(now - FINISHED_KEEP_MS).toISOString();
+    let deleted = 0;
+    for (let i = 0; i < PRUNE_BATCHES; i++) {
+      const { data, error } = await supabase
+        .from('federation_delivery_queue')
+        .select('id')
+        .in('status', ['delivered', 'cancelled'])
+        .lt('created_at', before)
+        .limit(PRUNE_BATCH);
+      if (error) {
+        logger.warn(`Finished deliveries not read: ${error.message}`);
+        break;
+      }
+      const ids = (data ?? []).map((row: { id: string }) => row.id);
+      if (ids.length === 0) break;
+      const { error: deleteError } = await supabase.from('federation_delivery_queue').delete().in('id', ids);
+      if (deleteError) {
+        logger.warn(`Finished deliveries not deleted: ${deleteError.message}`);
+        break;
+      }
+      deleted += ids.length;
+      if (ids.length < PRUNE_BATCH) break;
+    }
+    return deleted;
+  }
+
+  /** A processQueue pass is running in this process. */
+  private static draining = false;
+
+  /**
+   * Delivers due rows of the queue: up to LIVE_PASS_ROWS of priority 1 to 9 by priority and
+   * age, then paced rows (PACED_PRIORITY) by due time, each instance's up to DOMAIN_PASS_BUDGET
+   * less its live rows of the pass, stopping at its first failed one. Instances (inbox URL
+   * host) run concurrently (up to MAX_CONCURRENT_DOMAINS), each one's rows in sequence, live
+   * first. A call made while a pass runs returns at once: rows carry no claim, so two passes
+   * would deliver them twice.
    */
   static async processQueue(): Promise<{
+    processed: number;
+    succeeded: number;
+    failed: number;
+  }> {
+    if (this.draining) return { processed: 0, succeeded: 0, failed: 0 };
+    this.draining = true;
+    try {
+      return await this.drainQueue();
+    } finally {
+      this.draining = false;
+    }
+  }
+
+  private static async drainQueue(): Promise<{
     processed: number;
     succeeded: number;
     failed: number;
@@ -203,48 +335,72 @@ export class DeliveryQueue {
     const supabase = getSupabaseClient();
     const now = new Date().toISOString();
 
-    const { data: items, error } = await supabase
+    const { data: live, error } = await supabase
       .from('federation_delivery_queue')
       .select('*')
       .eq('status', 'pending')
       .lte('next_attempt_at', now)
+      .lt('priority', PACED_PRIORITY)
       .order('priority', { ascending: true })
       .order('created_at', { ascending: true })
-      .limit(50);
+      .limit(LIVE_PASS_ROWS);
+    const { data: paced, error: pacedError } = await supabase
+      .from('federation_delivery_queue')
+      .select('*')
+      .eq('status', 'pending')
+      .lte('next_attempt_at', now)
+      .eq('priority', PACED_PRIORITY)
+      .order('next_attempt_at', { ascending: true })
+      .limit(PACED_PASS_ROWS);
+    if (error) logger.warn(`Queued deliveries not read: ${error.message}`);
+    if (pacedError) logger.warn(`Paced deliveries not read: ${pacedError.message}`);
 
-    if (error || !items || items.length === 0) {
-      return { processed: 0, succeeded: 0, failed: 0 };
-    }
-
-    // Group items by domain for concurrent-by-domain processing
-    const byDomain = new Map<string, QueueItem[]>();
-    for (const item of items) {
+    const domainOf = (item: QueueItem) => {
       try {
-        const domain = new URL(item.target_inbox_url).hostname;
-        const list = byDomain.get(domain) || [];
-        list.push(item);
-        byDomain.set(domain, list);
+        return new URL(item.target_inbox_url).host.toLowerCase();
       } catch {
-        // Invalid URL -- process individually
-        const list = byDomain.get('__invalid__') || [];
-        list.push(item);
-        byDomain.set('__invalid__', list);
+        return '__invalid__';
       }
+    };
+    const byDomain = new Map<string, { live: QueueItem[]; paced: QueueItem[] }>();
+    const lanesOf = (domain: string) => {
+      let lanes = byDomain.get(domain);
+      if (!lanes) byDomain.set(domain, lanes = { live: [], paced: [] });
+      return lanes;
+    };
+    for (const item of (error ? [] : live ?? []) as QueueItem[]) lanesOf(domainOf(item)).live.push(item);
+    for (const item of (pacedError ? [] : paced ?? []) as QueueItem[]) {
+      const lanes = lanesOf(domainOf(item));
+      if (lanes.live.length + lanes.paced.length < DOMAIN_PASS_BUDGET) lanes.paced.push(item);
+    }
+    for (const [domain, lanes] of byDomain) {
+      if (lanes.live.length === 0 && lanes.paced.length === 0) byDomain.delete(domain);
+    }
+    if (byDomain.size === 0) {
+      return { processed: 0, succeeded: 0, failed: 0 };
     }
 
     let succeeded = 0;
     let failed = 0;
+    let processed = 0;
 
-    // Each task delivers all items for one domain sequentially
     const domainEntries = Array.from(byDomain.entries());
     const domainTasks = domainEntries.map(
-      ([_domain, domainItems]) => async () => {
+      ([_domain, lanes]) => async () => {
         let s = 0;
         let f = 0;
-        for (const item of domainItems) {
+        for (const item of lanes.live) {
           const success = await this.deliverActivity(item);
           if (success) s++;
           else f++;
+        }
+        for (const item of lanes.paced) {
+          const success = await this.deliverActivity(item);
+          if (success) s++;
+          else {
+            f++;
+            break;
+          }
         }
         return { s, f };
       }
@@ -254,22 +410,24 @@ export class DeliveryQueue {
 
     for (let i = 0; i < results.length; i++) {
       const r = results[i];
-      const itemCount = domainEntries[i][1].length;
       if (r.status === 'fulfilled') {
         succeeded += r.value.s;
         failed += r.value.f;
+        processed += r.value.s + r.value.f;
       } else {
+        const itemCount = domainEntries[i][1].live.length + domainEntries[i][1].paced.length;
         failed += itemCount;
+        processed += itemCount;
         logger.error(`Domain delivery batch failed (${domainEntries[i][0]}):`, r.reason);
       }
     }
 
     logger.info(
-      `Processed ${items.length} deliveries across ${byDomain.size} domains: ` +
+      `Processed ${processed} deliveries across ${byDomain.size} domains: ` +
       `${succeeded} succeeded, ${failed} failed`
     );
 
-    return { processed: items.length, succeeded, failed };
+    return { processed, succeeded, failed };
   }
 
   /**

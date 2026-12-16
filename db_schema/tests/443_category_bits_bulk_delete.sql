@@ -115,12 +115,12 @@ SELECT is(pg_temp.masks('d4430000-0000-0000-0000-0000000000e2', 'd4430000-0000-0
           'and removes it apart from MANAGE_CHANNELS');
 
 SELECT tests.authenticate_as('bbbbbbbb-0000-0000-0000-000000000002');
-SELECT throws_ok(
-    $q$SELECT public.set_category_permissions('d4430000-0000-0000-0000-0000000000e3',
-         '[{"target_type": "role", "role_id": "d4430000-0000-0000-0000-000000000110", "allow_permissions": "4", "deny_permissions": "0"}]'::jsonb)$q$,
-    '42501', 'Cannot grant MANAGE_THREADS without holding it',
-    'MANAGE_THREADS granted with MANAGE_CHANNELS needs the writer to hold it');
+SELECT public.set_category_permissions('d4430000-0000-0000-0000-0000000000e3',
+    '[{"target_type": "role", "role_id": "d4430000-0000-0000-0000-000000000110", "allow_permissions": "4", "deny_permissions": "0"}]'::jsonb)
+    IS NOT NULL;
 SELECT tests.clear_authentication();
+SELECT is(pg_temp.masks('d4430000-0000-0000-0000-0000000000e3', 'd4430000-0000-0000-0000-000000000110'), '4/0',
+          'MANAGE_THREADS follows MANAGE_CHANNELS only from a writer who holds it');
 
 -- ---------------------------------------------------------------------------
 -- profiles.message_count

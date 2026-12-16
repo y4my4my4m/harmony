@@ -47,8 +47,7 @@
 -- Sending (channel_send_permission): a top-level message needs SEND_MESSAGES, and a client sends
 -- none in a forum (refuse_forum_top_level_message); a thread reply
 -- SEND_MESSAGES_IN_THREADS; the starter of the caller's own new forum post SEND_MESSAGES; any
--- message in a locked thread MANAGE_THREADS. messages_insert_member and AutoMod's mirror of it
--- (automod_check_message) use it.
+-- message in a locked thread MANAGE_THREADS.
 --
 -- create_forum_post(channel, title, tags, message)
 --   SECURITY INVOKER. forum_post_open (definer) checks the forum, SEND_MESSAGES, timeout and the
@@ -80,6 +79,15 @@ BEGIN
     IF 'MANAGE_THREADS' = ANY (public.permission_bit_names()) THEN
         RETURN;
     END IF;
+    -- An override holding bit 32 alone, in allow or deny, holds nothing without it and goes:
+    -- channel_category_permission_overrides_bits_check refuses a template row emptied in place.
+    -- Channels lose theirs alike.
+    DELETE FROM public.channel_category_permission_overrides
+     WHERE ((allow_permissions | deny_permissions) & (1::bigint << 32)) <> 0
+       AND ((allow_permissions | deny_permissions) & ~(1::bigint << 32)) = 0;
+    DELETE FROM public.channel_permission_overrides
+     WHERE ((COALESCE(allow_permissions, 0) | COALESCE(deny_permissions, 0)) & (1::bigint << 32)) <> 0
+       AND ((COALESCE(allow_permissions, 0) | COALESCE(deny_permissions, 0)) & ~(1::bigint << 32)) = 0;
     UPDATE public.server_roles
        SET permissions = permissions & ~(1::bigint << 32)
      WHERE (permissions & ((1::bigint << 32) | 4)) = (1::bigint << 32);
@@ -127,6 +135,14 @@ BEGIN
 END;
 $$;
 
+-- The locks the DDL below takes on hot tables, taken together in the order a message insert takes
+-- them (messages, threads, channels, then the permission tables): an insert waits on messages
+-- holding none of the others. Each is the strongest the DDL needs: ACCESS EXCLUSIVE for ALTER
+-- TABLE and policies, SHARE ROW EXCLUSIVE for triggers and foreign keys. The backfill above takes
+-- row locks only.
+LOCK TABLE public.messages, public.threads IN ACCESS EXCLUSIVE MODE;
+LOCK TABLE public.channels, public.server_roles, public.channel_permission_overrides IN SHARE ROW EXCLUSIVE MODE;
+
 -- Bit order of server_roles.permissions and channel_permission_overrides allow/deny. Index 1
 -- is bit 0.
 CREATE OR REPLACE FUNCTION public.permission_bit_names()
@@ -154,7 +170,10 @@ $$;
 -- its write MANAGE_THREADS (bit 32) follows MANAGE_CHANNELS (bit 2) where the write changes
 -- MANAGE_CHANNELS, as the grant above: in a role's mask, and in an override's allow and deny each.
 -- In an override the mask whose MANAGE_CHANNELS changed decides MANAGE_THREADS: the other mask
--- drops a kept bit 32 that would stand in both.
+-- drops a kept bit 32 that would stand in both. A role's mask or an override's allow takes bit 32
+-- that way only from a writer who may grant MANAGE_THREADS there (the server's owner, or
+-- ADMINISTRATOR or MANAGE_THREADS as a_server_roles_hierarchy_guard and
+-- a_channel_overrides_grant_guard read them); from any other it keeps the stored bit 32.
 -- request.headers is read inline: the trigger runs as the writer.
 CREATE OR REPLACE FUNCTION public.keep_unnamed_permission_bits()
 RETURNS trigger
@@ -168,6 +187,9 @@ DECLARE
     v_old bigint[];
     v_new bigint[];
     v_followed boolean[] := ARRAY[false, false];
+    v_carry bigint;
+    v_server uuid;
+    v_channel uuid;
     v_i integer;
 BEGIN
     IF current_user NOT IN ('authenticated', 'anon') OR pg_trigger_depth() > 1 THEN
@@ -195,8 +217,22 @@ BEGIN
     v_named := COALESCE(v_preferred, (1::bigint << 32) - 1) & v_known;
     FOR v_i IN 1 .. cardinality(v_new) LOOP
         IF v_preferred IS NULL AND ((v_new[v_i] # v_old[v_i]) & 4) <> 0 THEN
-            v_new[v_i] := (v_new[v_i] & v_named) | (v_old[v_i] & ~v_named & ~(1::bigint << 32))
-                          | ((v_new[v_i] & 4) << 30);
+            v_carry := (v_new[v_i] & 4) << 30;
+            IF v_i = 1 AND v_carry <> 0 AND (v_old[v_i] & v_carry) = 0 THEN
+                IF TG_TABLE_NAME = 'server_roles' THEN
+                    v_server := NEW.server_id;
+                ELSE
+                    v_channel := NEW.channel_id;
+                    SELECT c.server_id INTO v_server FROM public.channels c WHERE c.id = v_channel;
+                END IF;
+                IF NOT public.caller_outranks_all(v_server)
+                   AND NOT (SELECT COALESCE((p ->> 'ADMINISTRATOR')::boolean, false)
+                                   OR COALESCE((p ->> 'MANAGE_THREADS')::boolean, false)
+                              FROM public.get_user_permissions(public.get_current_profile_id(), v_server, v_channel) p) THEN
+                    v_carry := 0;
+                END IF;
+            END IF;
+            v_new[v_i] := (v_new[v_i] & v_named) | (v_old[v_i] & ~v_named & ~(1::bigint << 32)) | v_carry;
             v_followed[v_i] := true;
         ELSE
             v_new[v_i] := (v_new[v_i] & v_named) | (v_old[v_i] & ~v_named);
@@ -220,13 +256,11 @@ REVOKE ALL ON FUNCTION public.keep_unnamed_permission_bits() FROM PUBLIC, anon, 
 
 -- Before a_server_roles_hierarchy_guard and a_channel_overrides_grant_guard, which read the
 -- masks as they will be stored.
-DROP TRIGGER IF EXISTS a_server_roles_bits_named ON public.server_roles;
-CREATE TRIGGER a_server_roles_bits_named
+CREATE OR REPLACE TRIGGER a_server_roles_bits_named
     BEFORE INSERT OR UPDATE OF permissions ON public.server_roles
     FOR EACH ROW EXECUTE FUNCTION public.keep_unnamed_permission_bits();
 
-DROP TRIGGER IF EXISTS a_channel_overrides_bits_named ON public.channel_permission_overrides;
-CREATE TRIGGER a_channel_overrides_bits_named
+CREATE OR REPLACE TRIGGER a_channel_overrides_bits_named
     BEFORE INSERT OR UPDATE OF allow_permissions, deny_permissions ON public.channel_permission_overrides
     FOR EACH ROW EXECUTE FUNCTION public.keep_unnamed_permission_bits();
 
@@ -272,8 +306,7 @@ CREATE TABLE IF NOT EXISTS public.forum_tags (
 CREATE INDEX IF NOT EXISTS idx_forum_tags_channel ON public.forum_tags(channel_id, position);
 CREATE INDEX IF NOT EXISTS idx_forum_tags_emoji ON public.forum_tags(emoji_id) WHERE emoji_id IS NOT NULL;
 
-DROP TRIGGER IF EXISTS sanitize_forum_tag_name_trigger ON public.forum_tags;
-CREATE TRIGGER sanitize_forum_tag_name_trigger
+CREATE OR REPLACE TRIGGER sanitize_forum_tag_name_trigger
     BEFORE INSERT OR UPDATE ON public.forum_tags
     FOR EACH ROW EXECUTE FUNCTION public.sanitize_entity_name('20', 'required');
 
@@ -334,8 +367,7 @@ BEGIN
 END;
 $$;
 
-DROP TRIGGER IF EXISTS a_channels_forum_type ON public.channels;
-CREATE TRIGGER a_channels_forum_type
+CREATE OR REPLACE TRIGGER a_channels_forum_type
     BEFORE UPDATE OF type ON public.channels
     FOR EACH ROW EXECUTE FUNCTION public.guard_forum_channel_type();
 
@@ -354,8 +386,7 @@ $$;
 
 REVOKE ALL ON FUNCTION public.seed_forum_settings() FROM PUBLIC, anon, authenticated;
 
-DROP TRIGGER IF EXISTS z_channels_forum_settings ON public.channels;
-CREATE TRIGGER z_channels_forum_settings
+CREATE OR REPLACE TRIGGER z_channels_forum_settings
     AFTER INSERT OR UPDATE OF type ON public.channels
     FOR EACH ROW WHEN (NEW.type = 15)
     EXECUTE FUNCTION public.seed_forum_settings();
@@ -406,8 +437,7 @@ $$;
 
 REVOKE ALL ON FUNCTION public.apply_forum_thread_rules() FROM PUBLIC, anon, authenticated;
 
-DROP TRIGGER IF EXISTS a_threads_forum_rules ON public.threads;
-CREATE TRIGGER a_threads_forum_rules
+CREATE OR REPLACE TRIGGER a_threads_forum_rules
     BEFORE INSERT OR UPDATE OF applied_tags, pinned, channel_id ON public.threads
     FOR EACH ROW EXECUTE FUNCTION public.apply_forum_thread_rules();
 
@@ -445,8 +475,7 @@ $$;
 
 REVOKE ALL ON FUNCTION public.forum_tag_deleted() FROM PUBLIC, anon, authenticated;
 
-DROP TRIGGER IF EXISTS z_forum_tags_deleted ON public.forum_tags;
-CREATE TRIGGER z_forum_tags_deleted
+CREATE OR REPLACE TRIGGER z_forum_tags_deleted
     AFTER DELETE ON public.forum_tags
     FOR EACH ROW EXECUTE FUNCTION public.forum_tag_deleted();
 
@@ -599,10 +628,56 @@ REVOKE ALL ON FUNCTION public.delete_thread_messages() FROM PUBLIC, anon, authen
 
 -- The name sorts before RI_ConstraintTrigger_*: the trigger fires before the action of
 -- messages_thread_id_fkey, while thread_id still names the thread.
-DROP TRIGGER IF EXISTS "A_threads_delete_messages" ON public.threads;
-CREATE TRIGGER "A_threads_delete_messages"
+CREATE OR REPLACE TRIGGER "A_threads_delete_messages"
     AFTER DELETE ON public.threads
     FOR EACH ROW EXECUTE FUNCTION public.delete_thread_messages();
+
+-- A forum post goes with its 'started a thread' notice (threads_parent_message_id_fkey), so a
+-- client deletes the notice of a post that exists under threads_delete_authorized's rule. The
+-- post's own delete removes the notice below a trigger.
+CREATE OR REPLACE FUNCTION public.guard_forum_notice_delete()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+    v_me uuid;
+    v_thread public.threads%ROWTYPE;
+    v_server public.servers%ROWTYPE;
+BEGIN
+    IF current_user NOT IN ('authenticated', 'anon') OR pg_trigger_depth() > 1 THEN
+        RETURN OLD;
+    END IF;
+    SELECT t.* INTO v_thread
+      FROM public.threads t
+      JOIN public.channels c ON c.id = t.channel_id AND c.type = 15
+     WHERE t.parent_message_id = OLD.id;
+    IF NOT FOUND THEN
+        RETURN OLD;
+    END IF;
+    v_me := public.get_current_profile_id();
+    SELECT s.* INTO v_server
+      FROM public.channels c JOIN public.servers s ON s.id = c.server_id
+     WHERE c.id = v_thread.channel_id;
+    IF (v_thread.created_by = v_me AND v_thread.locked IS NOT TRUE
+        AND harmony_private.thread_holds_only(v_thread.id, v_thread.created_by))
+       OR (v_server.is_local_server
+           AND (v_server.owner = v_me
+                OR public.has_permission(v_me, v_server.id, 'MANAGE_THREADS', v_thread.channel_id))) THEN
+        RETURN OLD;
+    END IF;
+    RAISE EXCEPTION 'a forum post''s notice goes with its post: deleting it needs MANAGE_THREADS'
+        USING ERRCODE = '42501';
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.guard_forum_notice_delete() FROM PUBLIC, anon, authenticated;
+
+CREATE OR REPLACE TRIGGER a_messages_forum_notice_delete
+    BEFORE DELETE ON public.messages
+    FOR EACH ROW
+    WHEN (OLD.is_system IS TRUE AND OLD.thread_id IS NULL AND (OLD.metadata ->> 'type') = 'thread_created')
+    EXECUTE FUNCTION public.guard_forum_notice_delete();
 
 -- ---------------------------------------------------------------------------
 -- Sending
@@ -627,18 +702,17 @@ $$;
 
 REVOKE ALL ON FUNCTION public.refuse_forum_top_level_message() FROM PUBLIC, anon, authenticated;
 
-DROP TRIGGER IF EXISTS a_messages_forum_top_level ON public.messages;
-CREATE TRIGGER a_messages_forum_top_level
+CREATE OR REPLACE TRIGGER a_messages_forum_top_level
     BEFORE INSERT ON public.messages
     FOR EACH ROW EXECUTE FUNCTION public.refuse_forum_top_level_message();
 
--- Permission a message of p_user_id in thread p_thread_id needs (none: a top-level message). The
--- creator's first message in its own forum post is the starter: SEND_MESSAGES, also after
--- another member's reply arrived first (a federated post settled from a stub). A caller with a
--- profile hears SEND_MESSAGES_IN_THREADS, as for an unknown thread, of a thread in a channel it
--- cannot view (can_view_channel). A reply in an unlocked thread by anyone but a forum post's
--- creator reads nothing more than the thread and its channel.
-CREATE OR REPLACE FUNCTION public.channel_send_permission(p_thread_id uuid, p_user_id uuid)
+-- Permission a message of p_user_id in thread p_thread_id needs, for a writer who views the
+-- thread's channel. A top-level message: SEND_MESSAGES. The creator's first message in its own
+-- forum post is the starter: SEND_MESSAGES, also after another member's reply arrived first (a
+-- federated post settled from a stub). Any message in a locked thread: MANAGE_THREADS. Any other,
+-- and a thread that does not exist: SEND_MESSAGES_IN_THREADS. A reply in an unlocked thread by
+-- anyone but a forum post's creator reads nothing more than the thread and its channel.
+CREATE OR REPLACE FUNCTION harmony_private.thread_send_permission(p_thread_id uuid, p_user_id uuid)
 RETURNS text
 LANGUAGE sql
 STABLE
@@ -653,9 +727,6 @@ AS $$
                        OR NOT EXISTS (SELECT 1 FROM public.messages m
                                        WHERE m.thread_id = t.id AND m.user_id = p_user_id))) IS NOT TRUE
             THEN 'SEND_MESSAGES_IN_THREADS'
-        WHEN public.get_current_profile_id() IS NOT NULL
-             AND NOT public.can_view_channel(public.get_current_profile_id(), t.channel_id)
-            THEN 'SEND_MESSAGES_IN_THREADS'
         WHEN t.locked IS TRUE THEN 'MANAGE_THREADS'
         ELSE 'SEND_MESSAGES'
     END
@@ -664,10 +735,36 @@ AS $$
       LEFT JOIN public.channels c ON c.id = t.channel_id
 $$;
 
+REVOKE ALL ON FUNCTION harmony_private.thread_send_permission(uuid, uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION harmony_private.thread_send_permission(uuid, uuid) TO authenticated, service_role;
+
+-- As harmony_private.thread_send_permission, for any caller: a caller with a profile hears
+-- SEND_MESSAGES_IN_THREADS, as for an unknown thread, of a thread in a channel it cannot view
+-- (can_view_channel).
+CREATE OR REPLACE FUNCTION public.channel_send_permission(p_thread_id uuid, p_user_id uuid)
+RETURNS text
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+    SELECT CASE
+        WHEN p_thread_id IS NULL OR v.permission = 'SEND_MESSAGES_IN_THREADS' THEN v.permission
+        WHEN public.get_current_profile_id() IS NOT NULL
+             AND NOT public.can_view_channel(public.get_current_profile_id(), t.channel_id)
+            THEN 'SEND_MESSAGES_IN_THREADS'
+        ELSE v.permission
+    END
+      FROM (SELECT harmony_private.thread_send_permission(p_thread_id, p_user_id) AS permission) v
+      LEFT JOIN public.threads t ON t.id = p_thread_id
+$$;
+
 REVOKE ALL ON FUNCTION public.channel_send_permission(uuid, uuid) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.channel_send_permission(uuid, uuid) TO authenticated, service_role;
 
--- As 20261111500001_dm_blocks.sql, with the permission from channel_send_permission.
+-- As 20261111500001_dm_blocks.sql: a top-level message needs SEND_MESSAGES, a thread's message
+-- what harmony_private.thread_send_permission names; the policy's own clauses hold the channel's
+-- view and the thread's channel. A top-level insert calls no function beyond 1.9.9's.
 DROP POLICY IF EXISTS "messages_insert_member" ON public.messages;
 CREATE POLICY "messages_insert_member" ON public.messages
     FOR INSERT
@@ -684,7 +781,8 @@ CREATE POLICY "messages_insert_member" ON public.messages
              AND public.has_permission(
                  (SELECT public.get_current_profile_id()),
                  (SELECT c.server_id FROM public.channels c WHERE c.id = messages.channel_id),
-                 public.channel_send_permission(thread_id, (SELECT public.get_current_profile_id())),
+                 CASE WHEN thread_id IS NULL THEN 'SEND_MESSAGES'
+                      ELSE harmony_private.thread_send_permission(thread_id, (SELECT public.get_current_profile_id())) END,
                  channel_id))
             OR (conversation_id IS NOT NULL
                 AND channel_id IS NULL
@@ -1560,16 +1658,20 @@ $$;
 REVOKE ALL ON FUNCTION public.forum_post_blocked(jsonb) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.forum_post_blocked(jsonb) TO authenticated, service_role;
 
--- AutoMod on a thread's name. A rename is judged as an edit of a text message by the renamer in
--- the thread's channel (automod_check_message), with a blocked edit's event, alert and timeout.
--- The renamer is the client, or, for a service_role write, the profile the x-harmony-actor
--- request header names: federation-backend names the remote actor of a thread write on a server
--- hosted here (ThreadActivityHandler), the title a remote post takes from its ChatThread
--- included. A service_role write naming no actor is not judged. A blocked name keeps the old one
--- and the row's other changes apply: the UPDATE returns its row under any Accept, so PostgREST
--- rolls no record back (harmony.automod_noted, 20261212100002_forum_post_automod.sql). Sorts
--- after the name's sanitizing and ahead of trigger_federate_thread, which then sees no rename. A
--- new forum post's title is judged with its starter (automod_message_guard).
+-- AutoMod on a thread's name, a new one and a rename, judged as an edit of a text message by its
+-- writer in the thread's channel (automod_check_message), with a blocked edit's event, alert and
+-- timeout. The writer is the client, for a new thread also through a definer function it calls,
+-- or, for a service_role write, the profile the x-harmony-actor request header names:
+-- federation-backend names the remote actor of a thread write on a server hosted here
+-- (ThreadActivityHandler), the title a remote post takes from its ChatThread included. A
+-- service_role write naming no actor is not judged. A blocked rename keeps
+-- the old name and the row's other changes apply: the UPDATE returns its row under any Accept, so
+-- PostgREST rolls no record back (harmony.automod_noted, 20261212100002_forum_post_automod.sql). A
+-- blocked new name refuses the thread with AUTOMOD_BLOCKED, as a blocked message read back as one
+-- object; its record goes with the refused write. Sorts after the name's sanitizing and ahead of
+-- trigger_federate_thread, which then sees no rename. A bot's new title is
+-- trg_moderate_bot_thread_title's; a new forum post's title is judged with its starter
+-- (automod_message_guard).
 CREATE OR REPLACE FUNCTION public.automod_thread_name_guard()
 RETURNS trigger
 LANGUAGE plpgsql
@@ -1578,18 +1680,25 @@ AS $$
 DECLARE
     v_judged public.messages;
     v_passed boolean;
-    v_renamer uuid;
+    v_writer uuid;
+    v_invoker text := current_user::text;
     v_header text;
+    v_outer text := current_setting('harmony.automod_noted', true);
+    v_noted jsonb;
+    v_rule jsonb;
 BEGIN
     -- Imported history is not moderated; read inline, as automod_message_guard reads it.
     IF current_setting('harmony.history_import', true) = 'true' THEN
         RETURN NEW;
     END IF;
-    IF NEW.name IS NOT DISTINCT FROM OLD.name THEN
+    IF TG_OP = 'UPDATE' AND NEW.name IS NOT DISTINCT FROM OLD.name THEN
+        RETURN NEW;
+    END IF;
+    IF TG_OP = 'INSERT' AND COALESCE(current_setting('harmony.automod_thread_bot', true), '') <> '' THEN
         RETURN NEW;
     END IF;
     IF current_user = 'authenticated' THEN
-        v_renamer := public.get_current_profile_id();
+        v_writer := public.get_current_profile_id();
     ELSIF current_user = 'service_role' THEN
         BEGIN
             v_header := NULLIF(current_setting('request.headers', true), '')::jsonb ->> 'x-harmony-actor';
@@ -1597,31 +1706,51 @@ BEGIN
             v_header := NULL;
         END;
         IF v_header ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN
-            v_renamer := v_header::uuid;
+            v_writer := v_header::uuid;
         END IF;
+    ELSIF TG_OP = 'INSERT' THEN
+        v_writer := public.get_current_profile_id();
+        v_invoker := 'authenticated';
     END IF;
-    IF v_renamer IS NULL THEN
+    IF v_writer IS NULL THEN
+        RETURN NEW;
+    END IF;
+    IF TG_OP = 'INSERT' AND EXISTS (SELECT 1 FROM public.channels c WHERE c.id = NEW.channel_id AND c.type = 15) THEN
         RETURN NEW;
     END IF;
     v_judged.channel_id := NEW.channel_id;
-    v_judged.user_id := v_renamer;
+    v_judged.user_id := v_writer;
     v_judged.content := jsonb_build_array(jsonb_build_object('type', 'text', 'text', NEW.name));
     v_judged.encrypted := false;
     PERFORM set_config('harmony.automod_noted', '[]', true);
-    v_passed := public.automod_check_message(v_judged, 'UPDATE', current_user::text);
-    PERFORM set_config('harmony.automod_noted', '', true);
-    IF NOT v_passed THEN
-        NEW.name := OLD.name;
+    v_passed := public.automod_check_message(v_judged, 'UPDATE', v_invoker);
+    v_noted := current_setting('harmony.automod_noted', true)::jsonb;
+    PERFORM set_config('harmony.automod_noted', COALESCE(v_outer, ''), true);
+    IF v_passed THEN
+        RETURN NEW;
     END IF;
-    RETURN NEW;
+    IF TG_OP = 'UPDATE' THEN
+        NEW.name := OLD.name;
+        RETURN NEW;
+    END IF;
+    SELECT x -> 'rule' INTO v_rule
+      FROM jsonb_array_elements(v_noted) x
+     WHERE (x ->> 'blocked')::boolean
+     LIMIT 1;
+    RAISE EXCEPTION 'AUTOMOD_BLOCKED:%', v_rule ->> 'type'
+        USING ERRCODE = 'P0001',
+              DETAIL = jsonb_build_object('rule_type', v_rule ->> 'type',
+                                          'rule_name', v_rule ->> 'name',
+                                          'message', v_rule -> 'a' ->> 'block_message')::text,
+              HINT = COALESCE(v_rule -> 'a' ->> 'block_message',
+                              'This thread name was blocked by the server''s AutoMod.');
 END;
 $$;
 
 REVOKE ALL ON FUNCTION public.automod_thread_name_guard() FROM PUBLIC, anon, authenticated;
 
-DROP TRIGGER IF EXISTS trg_moderate_thread_name ON public.threads;
-CREATE TRIGGER trg_moderate_thread_name
-    BEFORE UPDATE OF name ON public.threads
+CREATE OR REPLACE TRIGGER trg_moderate_thread_name
+    BEFORE INSERT OR UPDATE OF name ON public.threads
     FOR EACH ROW EXECUTE FUNCTION public.automod_thread_name_guard();
 
 -- The post's author while it is unlocked, or MANAGE_THREADS.
@@ -1713,6 +1842,8 @@ GRANT EXECUTE ON FUNCTION public.set_forum_post_pinned(uuid, boolean) TO authent
 -- first page; later pages continue from (p_before_at, p_before_id) of the last row's sort_at and
 -- id. 'activity' sorts by the latest message, 'creation' by the post's creation. Tags match any.
 -- p_query matches the title, and the starter's text when it is not encrypted.
+-- 20261203100002 returns two more columns; CREATE OR REPLACE cannot drop an output column.
+DROP FUNCTION IF EXISTS public.list_forum_posts(uuid, text, uuid[], text, boolean, integer, timestamptz, uuid);
 CREATE OR REPLACE FUNCTION public.list_forum_posts(
     p_channel_id uuid,
     p_sort text DEFAULT 'activity',

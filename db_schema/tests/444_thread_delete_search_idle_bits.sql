@@ -322,6 +322,8 @@ INSERT INTO public.bots (id, username, display_name, owner_id, is_public, bot_ty
   ('e4440000-0000-0000-0000-0000000000e2', 'bridge444', 'Bridge444', '11111111-0000-0000-0000-000000000001', false, 'bridge');
 INSERT INTO public.bot_server_permissions (bot_id, server_id, installed_by) VALUES
   ('e4440000-0000-0000-0000-0000000000e1', '55555555-0000-0000-0000-000000000005', '11111111-0000-0000-0000-000000000001');
+INSERT INTO public.bot_server_permissions (bot_id, server_id, installed_by, is_active, read_messages, send_messages, manage_channels)
+VALUES ('e4440000-0000-0000-0000-0000000000e2', '55555555-0000-0000-0000-000000000005', '11111111-0000-0000-0000-000000000001', true, true, true, true);
 SELECT pg_temp.keep('bot', public.bot_create_thread('e4440000-0000-0000-0000-0000000000e1',
                                                     'e4440000-0000-0000-0000-0000000000f3', 'Bot post'));
 INSERT INTO public.messages (channel_id, thread_id, bot_id, content) VALUES

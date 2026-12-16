@@ -118,10 +118,12 @@ function fakeSupabase() {
           const stored = { id: `row-${nextId++}`, ...row }
           ;(tables[table] ??= []).push(stored)
           const result = { data: stored, error: null }
-          return {
+          const inserted: any = {
+            setHeader() { return inserted },
             select: () => ({ single: () => Promise.resolve(result), maybeSingle: () => Promise.resolve(result) }),
             then: (resolve: any) => resolve(result),
           }
+          return inserted
         },
         upsert(row: Row, opts?: { onConflict?: string; ignoreDuplicates?: boolean }) {
           op = 'upsert'

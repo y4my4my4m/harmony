@@ -4,8 +4,8 @@
 //
 // Covered: the gateway lists message_parts; an image a member attaches in the composer comes back in
 // content_raw with a signed url and render_url that both download as images; thread_id reads one
-// thread and its own attachment; a soft-deleted message keeps no parts; a malformed thread_id is
-// refused.
+// thread and its own attachment; a soft-deleted message keeps no parts; a malformed thread_id names
+// no thread and reads no message.
 
 import { test, expect } from '@playwright/test'
 import fs from 'node:fs'
@@ -159,5 +159,6 @@ test('thread_id reads one thread; a soft-deleted image is not handed out', async
   expect(one.status).toBe(200)
   expect((await one.json()).content_raw).toEqual([])
 
-  expect((await api(`/channels/${server.generalChannelId}/messages?thread_id=nope`)).status).toBe(400)
+  const malformed = await api(`/channels/${server.generalChannelId}/messages?thread_id=nope`)
+  expect([malformed.status, await malformed.json()]).toEqual([200, []])
 })

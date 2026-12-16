@@ -44,6 +44,11 @@ type Env = {
   pubBody?: string
   localCode?: string
   localBody?: string
+  /** name of a cloudflared container without a host.docker.internal extra host */
+  unresolved?: string
+  /** doctor's own fetch over a stand-in curl: exit status of a public request verified with the
+   * system's roots, and the answer to one verified with Caddy's root (CA_ARGS when set) */
+  curl?: { systemRc: number; caRc?: number; caCode?: string; ca?: boolean }
 }
 
 /** One report per line: LEVEL|check|detail|fix; then `calls:` and the fetches made. */
@@ -62,9 +67,11 @@ resolve6() { awk -v n="$1" '$1 == n {print $2}' "$TMP/dns6"; }
 tunnel_dns_only() { [[ "$1" == "$TUNNEL_DNS_ONLY" ]]; }
 cloudflare_zone() { [[ -n "$CF_ZONE" && "$1" == *".$CF_ZONE" ]] && printf '%s' "$CF_ZONE"; return 0; }
 edge_cert_missing() { return 1; }
-cloudflared_host() { printf localhost; }
+cloudflared_host() { if [[ -n "$T_UNRESOLVED" ]]; then printf host.docker.internal; else printf localhost; fi; }
+cloudflared_unresolved() { [[ -n "$T_UNRESOLVED" ]] && printf '%s' "$T_UNRESOLVED"; }
 env_get() { printf anon; }
 instance_names() { printf '%s\\n' "$DOMAIN" "$DB_DOMAIN"; $VOICE && printf '%s\\n' "$LIVEKIT_DOMAIN"; return 0; }
+if [[ -z "$T_CURL" ]]; then
 fetch() {
   local where="$1" url="$2" out="$3"
   printf '%s %s\\n' "$where" "\${url%%\\?*}" >> "$TMP/calls"
@@ -74,9 +81,31 @@ fetch() {
     printf '%s' "$LOCAL_BODY" > "$out"; printf '%s' "$LOCAL_CODE"
   fi
 }
+else
+read -r T_SYSTEM_RC T_CA_RC T_CA_CODE <<<"$T_CURL"
+curl() {
+  local a out="" resolve=false ca=false
+  local -a args=("$@")
+  for ((a = 0; a < \${#args[@]}; a++)); do
+    case "\${args[a]}" in -o) out="\${args[a + 1]}" ;; --resolve) resolve=true ;; --cacert) ca=true ;; esac
+  done
+  if $resolve; then
+    echo "local \${args[\${#args[@]} - 1]%%\\?*}" >> "$TMP/calls"
+    printf '%s' "$LOCAL_BODY" > "$out"; printf '%s' "$LOCAL_CODE"; return 0
+  fi
+  echo "public$($ca && echo ' with Caddy root') \${args[\${#args[@]} - 1]%%\\?*}" >> "$TMP/calls"
+  if $ca; then
+    [[ "$T_CA_RC" == 0 ]] && printf '%s' "$PUB_BODY" > "$out"
+    printf '%s' "$T_CA_CODE"; return "$T_CA_RC"
+  fi
+  echo "curl: ($T_SYSTEM_RC) SSL certificate problem: unable to get local issuer certificate" >&2
+  printf 000; return "$T_SYSTEM_RC"
+}
+fi
 DOMAIN="$T_DOMAIN"; DB_DOMAIN="$T_DB_DOMAIN"; LIVEKIT_DOMAIN="$T_LK_DOMAIN"
 INTERNAL_TLS=$T_INTERNAL; OFFLINE=false; VOICE=$T_VOICE; SETUP="$T_SETUP"
 PUBLIC4="$T_PUBLIC4"; PUBLIC6=""; LOCAL_ADDR=127.0.0.1; LOCAL_PORT=443; CA_ARGS=()
+[[ -z "$T_CA" ]] || CA_ARGS=(--cacert "$TMP/root.crt")
 ${body}
 echo calls:; cat "$TMP/calls" 2>/dev/null`], {
     encoding: 'utf8',
@@ -98,6 +127,9 @@ echo calls:; cat "$TMP/calls" 2>/dev/null`], {
       PUB_BODY: env.pubBody ?? '',
       LOCAL_CODE: env.localCode ?? '200',
       LOCAL_BODY: env.localBody ?? '',
+      T_UNRESOLVED: env.unresolved ?? '',
+      T_CURL: env.curl ? `${env.curl.systemRc} ${env.curl.caRc ?? 0} ${env.curl.caCode ?? '200'}` : '',
+      T_CA: env.curl && env.curl.ca !== false ? '1' : '',
     },
   })
   expect(r.stderr).toBe('')
@@ -131,8 +163,14 @@ describe('explain_public', () => {
     expect(explain({}, '308', `HTTP/2 308\\r\\nlocation: ${q}\\r\\n${CF}`, q)).toMatch(/^HTTP 308 to the same URL/)
   })
 
-  it('leaves a redirect elsewhere unexplained', () => {
-    expect(explain({}, '301', `HTTP/2 301\\r\\nlocation: https://chat.example.com/login\\r\\n${CF}`, url)).toBe('|')
+  it('reads a redirect elsewhere as a login in front of the instance', () => {
+    expect(explain({}, '301', `HTTP/2 301\\r\\nlocation: https://chat.example.com/login\\r\\n${CF}`, url)).toBe(
+      'HTTP 301 (Server: cloudflare) from Cloudflare, a redirect to https://chat.example.com/login: usually a login in front of the instance|' +
+        'exempt chat.example.com from the login (Cloudflare Access, an SSO proxy): other servers and the apps call it without one',
+    )
+    expect(
+      explain({}, '302', 'HTTP/2 302\\r\\nlocation: https://team.cloudflareaccess.com/cdn-cgi/access/login/chat.example.com?kid=1\\r\\n', url),
+    ).toMatch(/^HTTP 302 from the proxy in front of this server, a redirect to https:\/\/team\.cloudflareaccess\.com\/cdn-cgi\/access\/login\/chat\.example\.com: /)
   })
 
   it('names another proxy without Cloudflare\'s settings', () => {
@@ -149,9 +187,35 @@ describe('explain_public', () => {
     expect(explain({}, '522', `HTTP/2 522\\r\\n${CF}`, url)).toMatch(/^Cloudflare cannot connect to this server \(HTTP 522\)\|port 443 open/)
   })
 
-  it('leaves the same codes from anything but Cloudflare unexplained', () => {
-    expect(explain({}, '502', 'HTTP/1.1 502\\r\\nserver: nginx\\r\\n', url)).toBe('|')
-    expect(explain({}, '530', 'HTTP/1.1 530\\r\\n', url)).toBe('|')
+  it('names the cloudflared container a 502 route to host.docker.internal needs the --add-host for', () => {
+    expect(explain({ unresolved: 'tunnel' }, '502', `HTTP/2 502\\r\\n${CF}`, url)).toBe(
+      'Cloudflare has no usable answer from this server (HTTP 502)|a Cloudflare Tunnel: public hostname chat.example.com to https://host.docker.internal:443, ' +
+        "Origin Server Name chat.example.com, No TLS Verify on; cloudflared's container tunnel cannot resolve host.docker.internal: " +
+        'recreate it with --add-host=host.docker.internal:host-gateway: docker rm -f tunnel, then docker run -d --name tunnel --restart unless-stopped ' +
+        '--add-host=host.docker.internal:host-gateway cloudflare/cloudflared tunnel run --token <tunnel token>; in docker compose, extra_hosts: ["host.docker.internal:host-gateway"]',
+    )
+  })
+
+  it('names another proxy\'s answer by its code and Server header, with the code\'s usual cause', () => {
+    expect(explain({}, '502', 'HTTP/1.1 502\\r\\nserver: nginx\\r\\n', url)).toBe(
+      'HTTP 502 (Server: nginx) from the proxy in front of this server, which has no usable answer from Caddy|' +
+        "the proxy's upstream for chat.example.com: https://<this server>:443, TLS server name chat.example.com, certificate check off or Caddy's root trusted",
+    )
+    expect(explain({ internal: false }, '504', 'HTTP/1.1 504\\r\\nServer: HAProxy\\r\\n', url)).toBe(
+      'HTTP 504 (Server: HAProxy) from the proxy in front of this server, which has no usable answer from Caddy|' +
+        "the proxy's upstream for chat.example.com: https://<this server>:443, TLS server name chat.example.com",
+    )
+    expect(explain({}, '403', 'HTTP/1.1 403\\r\\nServer: Traefik\\r\\n', url)).toBe(
+      'HTTP 403 (Server: Traefik) from the proxy in front of this server, which refuses the request: an address allowlist or an access rule|' +
+        'let every address reach chat.example.com without a login (an IP allowlist, a WAF rule, Bot Fight Mode, Cloudflare Access): other servers and the apps call it',
+    )
+    expect(explain({}, '403', `HTTP/2 403\\r\\n${CF}`, url)).toMatch(/^HTTP 403 \(Server: cloudflare\) from Cloudflare, which refuses the request/)
+    expect(explain({}, '530', 'HTTP/1.1 530\\r\\n', url)).toBe('HTTP 530 from the proxy in front of this server|')
+    expect(explain({}, '404', 'HTTP/1.1 404\\r\\nserver: nginx\\r\\n', url)).toBe('HTTP 404 (Server: nginx) from the proxy in front of this server|')
+  })
+
+  it('leaves no answer unexplained', () => {
+    expect(explain({}, '000', '', url)).toBe('|')
   })
 })
 
@@ -191,6 +255,50 @@ describe('probe with internal TLS', () => {
       'FAIL|nodeinfo|answers on this server but not at https://chat.example.com/.well-known/nodeinfo from here|DNS of chat.example.com, the firewall (80/443) or NAT',
     ])
   })
+
+  it('names the code another proxy answers with, not DNS or NAT', () => {
+    const url = 'https://chat.example.com/.well-known/nodeinfo'
+    const proxied = { dns4: { 'chat.example.com': '198.51.100.7' }, localBody: '{"links":[]}' }
+    expect(run({ ...proxied, pubCode: '503', pubHdr: 'HTTP/1.1 503\\r\\nServer: nginx\\r\\n' }, nodeinfo).lines).toEqual([
+      `FAIL|nodeinfo|answers on this server but not at ${url} from here: HTTP 503 (Server: nginx) from the proxy in front of this server, which has no usable answer from Caddy|` +
+        "the proxy's upstream for chat.example.com: https://<this server>:443, TLS server name chat.example.com, certificate check off or Caddy's root trusted",
+    ])
+    expect(run({ ...proxied, pubCode: '404', pubHdr: 'HTTP/1.1 404\\r\\n' }, nodeinfo).lines).toEqual([
+      `FAIL|nodeinfo|answers on this server but not at ${url} from here: HTTP 404 from the proxy in front of this server|` +
+        'the proxy in front must pass chat.example.com to this server: https://<this server>:443, TLS server name chat.example.com',
+    ])
+  })
+})
+
+describe('probe with internal TLS, answered by this server\'s own Caddy', () => {
+  const nodeinfo = `probe nodeinfo "/.well-known/nodeinfo" '"links"' "harmony logs federation-server"`
+  const url = 'https://chat.example.com/.well-known/nodeinfo'
+  const local = 'https://chat.example.com:443/.well-known/nodeinfo'
+  // /etc/hosts maps the domain here while public DNS names Cloudflare.
+  const own = { dns4: { 'chat.example.com': CLOUDFLARE }, pubBody: '{"links":[]}', localBody: '{"links":[]}' }
+
+  it('passes a public request whose certificate only Caddy\'s root verifies', () => {
+    const { lines, calls } = run({ ...own, curl: { systemRc: 60 } }, nodeinfo)
+    expect(lines).toEqual([`OK|nodeinfo|${url} (answered by this server's own Caddy)|`])
+    expect(calls).toEqual([`public ${url}`, `public with Caddy root ${url}`])
+  })
+
+  it('fails as before when Caddy\'s root does not verify it either: another server answered', () => {
+    const { lines, calls } = run({ ...own, curl: { systemRc: 60, caRc: 60, caCode: '000' } }, nodeinfo)
+    expect(lines).toEqual([`FAIL|nodeinfo|answers on this server but not at ${url} from here|DNS of chat.example.com, the firewall (80/443) or NAT`])
+    expect(calls).toEqual([`public ${url}`, `public with Caddy root ${url}`, `local ${local}`])
+  })
+
+  it('retries nothing without Caddy\'s root, for another curl error, or with Let\'s Encrypt', () => {
+    expect(run({ ...own, curl: { systemRc: 60, ca: false } }, nodeinfo).calls).toEqual([`public ${url}`, `local ${local}`])
+    expect(run({ ...own, curl: { systemRc: 7 } }, nodeinfo).calls).toEqual([`public ${url}`, `local ${local}`])
+    expect(run({ ...own, internal: false, curl: { systemRc: 60 } }, nodeinfo).calls).toEqual([`public ${url}`, `local ${local}`])
+  })
+
+  it('passes the realtime upgrade the same way', () => {
+    const { lines } = run({ dns4: { 'db.chat.example.com': CLOUDFLARE }, localCode: '101', curl: { systemRc: 60, caCode: '101' } }, 'check_realtime_socket')
+    expect(lines).toEqual(["OK|realtime|wss://db.chat.example.com/realtime/v1/websocket upgrades (answered by this server's own Caddy)|"])
+  })
 })
 
 describe('check_realtime_socket with internal TLS', () => {
@@ -203,6 +311,17 @@ describe('check_realtime_socket with internal TLS', () => {
     expect(lines).toEqual([
       'FAIL|realtime|upgrades on this server but not at wss://db-chat.example.com/realtime/v1/websocket from here: HTTP 308 to the same URL, a redirect loop (browsers: too many redirects): the proxy in front connects to Caddy over HTTP, which Caddy redirects to HTTPS|' +
         `${LOOP_TUNNEL('db-chat.example.com')}; a proxied record: Cloudflare, SSL/TLS, encryption mode Full, not Flexible`,
+    ])
+  })
+
+  it('names the code another proxy answers an upgrade with', () => {
+    const dns4 = { 'db.chat.example.com': '198.51.100.7' }
+    expect(run({ dns4, localCode: '101', pubCode: '502', pubHdr: 'HTTP/1.1 502\\r\\nServer: nginx\\r\\n' }, 'check_realtime_socket').lines[0]).toMatch(
+      /^FAIL\|realtime\|upgrades on this server but not at wss:\/\/db\.chat\.example\.com\/realtime\/v1\/websocket from here: HTTP 502 \(Server: nginx\) from the proxy in front of this server, which has no usable answer from Caddy\|the proxy's upstream for db\.chat\.example\.com: /,
+    )
+    expect(run({ dns4, localCode: '101', pubCode: '200', pubHdr: 'HTTP/1.1 200\\r\\nServer: nginx\\r\\n' }, 'check_realtime_socket').lines).toEqual([
+      'FAIL|realtime|upgrades on this server but not at wss://db.chat.example.com/realtime/v1/websocket from here: HTTP 200 (Server: nginx) from the proxy in front of this server|' +
+        'a proxy in front of Caddy must pass WebSocket upgrades (Cloudflare: Network, WebSockets on)',
     ])
   })
 
@@ -298,6 +417,20 @@ describe('check_dns reads the setup kind', () => {
       `WARN|${app}|points to 198.51.100.7, not Cloudflare: not through the Cloudflare Tunnel this instance is set up for|delete the A and AAAA records of ${app}, then ${route(app)}`,
     )
     expect(lines[2]).toMatch(/^WARN\|live\.har\.example\.com\|points to 192\.168\.1\.5, not Cloudflare/)
+  })
+
+  it('warns when cloudflared\'s container cannot resolve host.docker.internal, and routes there', () => {
+    const { lines } = run({ setup: 'tunnel', unresolved: 'tunnel', domain: app, dbDomain: 'db-har.example.com', dns4: { [app]: CLOUDFLARE, 'db-har.example.com': CLOUDFLARE } }, 'check_dns')
+    expect(lines).toEqual([
+      'WARN|cloudflared|container tunnel cannot resolve host.docker.internal: routes to https://host.docker.internal:443 answer 502|' +
+        'recreate it with --add-host=host.docker.internal:host-gateway: docker rm -f tunnel, then docker run -d --name tunnel --restart unless-stopped ' +
+        '--add-host=host.docker.internal:host-gateway cloudflare/cloudflared tunnel run --token <tunnel token>; in docker compose, extra_hosts: ["host.docker.internal:host-gateway"]',
+      `OK|${app}|${CLOUDFLARE}: Cloudflare, Proxied|`,
+      `OK|db-har.example.com|${CLOUDFLARE}: Cloudflare, Proxied|`,
+    ])
+    expect(run({ setup: 'tunnel', unresolved: 'tunnel', domain: app, dbDomain: 'db-har.example.com' }, 'check_dns').lines[1]).toBe(
+      `FAIL|${app}|no DNS record|add ${app} to the Cloudflare Tunnel as a public hostname (https://host.docker.internal:443, Origin Server Name ${app}, No TLS Verify on), which creates its Proxied record`,
+    )
   })
 
   it('fails a tunnel install without records, and names the public hostname to add', () => {

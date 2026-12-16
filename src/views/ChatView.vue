@@ -207,6 +207,14 @@ const loadMessages = async () => {
         serverChannelStore.setCurrentChannel(channelId, serverId)
       }
 
+      // ForumView lists the posts: the channel's message list and its topic go unused.
+      if (forumChannelId.value === channelId) {
+        chatStore.unsubscribeFromMessages()
+        chatStore.trimCachedChannel()
+        isLoading.value = false
+        return
+      }
+
       if (chatStore.isMessageCached(channelId)) {
         chatStore.loadCachedMessages(channelId)
         chatStore.subscribeToMessages(channelId)
@@ -252,9 +260,10 @@ const handleShowAllThreads = () => {
   emit('showAllThreads')
 }
 
-// Watch for route changes
+// Watch for route changes. A channel known as a forum only once the channel list loads drops the
+// message load it started.
 watch(
-  () => [route.params.channelId, route.params.conversationId, route.params.serverId],
+  () => [route.params.channelId, route.params.conversationId, route.params.serverId, forumChannelId.value],
   loadMessages,
   { immediate: true }
 )

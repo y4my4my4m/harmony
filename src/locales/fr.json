@@ -8838,7 +8838,8 @@
       "renameMessage": "Renommez ce fil.",
       "deleteConfirm": "Voulez-vous vraiment supprimer « {name} » ? Cette action est irréversible.",
       "deleteRefused": "Seul un modérateur peut supprimer ce fil : il est verrouillé, ou quelqu'un d'autre y a répondu.",
-      "deleteFailed": "Impossible de supprimer le fil"
+      "deleteFailed": "Impossible de supprimer le fil",
+      "saveFailed": "Impossible d'enregistrer le fil"
     },
     "header": {
       "pinnedCount": "{count} message épinglé | {count} messages épinglés",

@@ -30,7 +30,7 @@ import { getChannelRecipientGroups } from '../../utils/federationUtils.js';
 import { urlHost } from '../../utils/apOrigin.js';
 import { HARMONY_CONTEXT } from '../../activitypub/harmonyContext.js';
 import { messageObjectId } from '../../activitypub/channelMessageActivity.js';
-import { instanceSoftware } from '../../activitypub/instanceSoftware.js';
+import { harmonyHostsSince } from '../../activitypub/instanceSoftware.js';
 
 type Supabase = ReturnType<typeof getSupabaseClient>;
 
@@ -44,34 +44,6 @@ function urlHostname(value: string): string | null {
 
 /** First Harmony version whose copies take a thread's messages with its Delete (harmony:withMessages). */
 const WITH_MESSAGES_SINCE = [1, 9, 10];
-
-/** `version` is WITH_MESSAGES_SINCE or later. */
-function takesWithMessages(version: unknown): boolean {
-  const parts = typeof version === 'string' ? /^v?(\d+)\.(\d+)\.(\d+)/.exec(version.trim()) : null;
-  if (!parts) return false;
-  for (let i = 0; i < WITH_MESSAGES_SINCE.length; i++) {
-    const n = Number(parts[i + 1]);
-    if (n !== WITH_MESSAGES_SINCE[i]) return n > WITH_MESSAGES_SINCE[i];
-  }
-  return true;
-}
-
-/**
- * Instances among `hosts` whose NodeInfo names Harmony WITH_MESSAGES_SINCE or later
- * (federated_instances, recorded by instanceSoftware's NodeInfo read). An unknown one is older.
- */
-async function hostsTakingWithMessages(supabase: Supabase, hosts: string[]): Promise<Set<string>> {
-  const keys = [...new Set(hosts.map((h) => h.toLowerCase()))];
-  await Promise.all(keys.map((h) => instanceSoftware(h).catch(() => null)));
-  const { data, error } = await supabase.from('federated_instances').select('domain, software, version').in('domain', keys);
-  if (error) {
-    logger.warn(`Versions of ${keys.join(', ')} not read: ${error.message}`);
-    return new Set();
-  }
-  return new Set((data ?? [])
-    .filter((row: any) => String(row.software ?? '').toLowerCase() === 'harmony' && takesWithMessages(row.version))
-    .map((row: any) => String(row.domain).toLowerCase()));
-}
 
 /** Note ids of the messages thread `threadId` took with it (federation_deleted_thread_messages, 20261214200002). */
 async function deletedMessagesOf(supabase: Supabase, threadId: string): Promise<string[]> {
@@ -101,12 +73,15 @@ async function forgetDeletedMessages(supabase: Supabase, threadId: string): Prom
  * for a thread whose messages stayed in the channel (harmony:withMessages false), false for one
  * whose messages went. A job queued before 1.9.10 names none: its messages stayed. The server's
  * Group signs, as for a message Delete, and delivers to the instances of members who view the
- * channel. An instance before 1.9.10 keeps a deleted thread's messages in the channel: it also
- * receives the Group's Delete of each message the thread took (deletedMessagesOf).
+ * channel. An instance before 1.9.10 keeps a deleted thread's messages in the channel: it
+ * receives the Group's Delete of each message the thread took (deletedMessagesOf), then the
+ * ChatThread's, all paced in federation_delivery_queue (DeliveryQueue.pace), so the messages go
+ * while the thread stands. Any other instance receives the ChatThread's Delete at once. The
+ * version is the instance's NodeInfo, at most an hour old (instanceSoftware.ts harmonyHostsSince).
  */
 export async function handleThreadDeleteJob(data: FederationJobData): Promise<void> {
   const supabase = getSupabaseClient();
-  // A retried job sends the message Deletes again: the row stays until one run delivers.
+  // A retried job queues the message Deletes again: the row stays until one run queues them.
   await deliverThreadDelete(supabase, data);
   await forgetDeletedMessages(supabase, data.thread_id);
 }
@@ -151,25 +126,28 @@ async function deliverThreadDelete(supabase: Supabase, data: FederationJobData):
   );
   const deletedMessages = withMessages ? await deletedMessagesOf(supabase, thread_id) : [];
   const current = deletedMessages.length > 0
-    ? await hostsTakingWithMessages(supabase, groups.map((g) => g.instance))
+    ? await harmonyHostsSince(groups.map((g) => g.instance), WITH_MESSAGES_SINCE)
     : new Set<string>();
 
   for (const group of groups) {
     const inbox = group.shared_inbox || `https://${group.instance}/inbox`;
-    if (deletedMessages.length > 0 && !current.has(group.instance.toLowerCase())) {
-      for (const object of deletedMessages) {
-        await DeliveryQueue.enqueue({
-          '@context': ['https://www.w3.org/ns/activitystreams', HARMONY_CONTEXT],
-          id: `https://${hostDomain}/activities/${crypto.randomUUID()}`,
-          type: 'Delete',
-          actor: serverUrl,
-          object,
-          published: new Date().toISOString(),
-          to: group.member_ap_ids,
-        }, inbox, { serverId: server.id }, 5);
-      }
+    const threadDelete = { ...activity, to: group.member_ap_ids };
+    if (deletedMessages.length === 0 || current.has(group.instance.toLowerCase())) {
+      await DeliveryQueue.enqueue(threadDelete, inbox, { serverId: server.id }, 5);
+      continue;
     }
-    await DeliveryQueue.enqueue({ ...activity, to: group.member_ap_ids }, inbox, { serverId: server.id }, 5);
+    await DeliveryQueue.pace([
+      ...deletedMessages.map((object) => ({
+        '@context': ['https://www.w3.org/ns/activitystreams', HARMONY_CONTEXT],
+        id: `https://${hostDomain}/activities/${crypto.randomUUID()}`,
+        type: 'Delete',
+        actor: serverUrl,
+        object,
+        published: new Date().toISOString(),
+        to: group.member_ap_ids,
+      })),
+      threadDelete,
+    ], inbox, { serverId: server.id });
   }
   logger.info(`Thread ${thread_id} delete federated to ${groups.length} instances`);
 }

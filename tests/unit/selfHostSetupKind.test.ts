@@ -36,8 +36,10 @@ type Stage = {
   tunnelDnsOnly?: string[]
   /** names Cloudflare proxies without an edge certificate */
   edgeMissing?: string[]
-  /** network mode of a running cloudflared container; none without */
+  /** network mode of a running cloudflared container, then its extra hosts; none without */
   cloudflared?: string
+  /** a process named cloudflared runs on the host */
+  cloudflaredProcess?: boolean
   /** self-host/.env */
   env?: string
   /** answers typed at the prompts, one per line; none: not interactive */
@@ -68,10 +70,11 @@ edge_cert_missing() {
 public_ip4() { echo public_ip4 >> "$T_DIR/calls"; printf '%s' "$T_PUBLIC4"; }
 docker() {
 	case "$1" in
-		ps) [[ -z "$T_CLOUDFLARED" ]] || printf 'c0ffee cloudflare/cloudflared:2026.11.1\\n' ;;
+		ps) [[ -z "$T_CLOUDFLARED" ]] || printf 'tunnel cloudflare/cloudflared:2026.11.1\\n' ;;
 		inspect) printf '%s\\n' "$T_CLOUDFLARED" ;;
 	esac
 }
+cloudflared_process() { [[ -n "$T_CLOUDFLARED_PROCESS" ]]; }
 sleep() { :; }
 interactive() { [[ -f "$T_DIR/answers" ]]; }
 [[ ! -f "$T_DIR/answers" ]] || exec 9<"$T_DIR/answers"
@@ -95,6 +98,7 @@ ${body}`], {
       T_ZONE: s.zone ?? '',
       T_PUBLIC4: PUBLIC4,
       T_CLOUDFLARED: s.cloudflared ?? '',
+      T_CLOUDFLARED_PROCESS: s.cloudflaredProcess ? '1' : '',
       ...s.vars,
     },
   })
@@ -139,26 +143,51 @@ describe('lib.sh setup kind', () => {
     expect(kind({}, 'for a in 1 2 3 public " Tunnel " LAN 4 "" vps; do printf "%s," "$(setup_kind "$a")"; done')).toBe('public,tunnel,lan,public,tunnel,lan,,,,')
   })
 
-  it('infers a tunnel from a tunnel record or Cloudflare\'s edge, a LAN from private addresses only', () => {
+  it('infers a tunnel from a tunnel record, or a connector on this host, a LAN from private addresses only', () => {
     const infer = (s: Stage) => kind(s, 'setup_infer chat.example.com doh')
-    expect(infer({ dns4: { 'chat.example.com': CLOUDFLARE } })).toBe('tunnel')
-    expect(infer({ dns6: { 'chat.example.com': '2606:4700::6810:1' } })).toBe('tunnel')
     expect(infer({ tunnelDnsOnly: ['chat.example.com'], dns6: { 'chat.example.com': 'fd10:aec2:5dae::' } })).toBe('tunnel')
+    expect(infer({ dns4: { 'chat.example.com': CLOUDFLARE }, cloudflared: 'bridge' })).toBe('tunnel')
+    expect(infer({ dns6: { 'chat.example.com': '2606:4700::6810:1' }, cloudflaredProcess: true })).toBe('tunnel')
+    expect(infer({ cloudflared: 'host' })).toBe('tunnel')
     expect(infer({ dns4: { 'chat.example.com': '192.168.1.5' } })).toBe('lan')
+    expect(infer({ dns4: { 'chat.example.com': '192.168.1.5' }, cloudflaredProcess: true })).toBe('lan')
     expect(infer({ dns4: { 'chat.example.com': '100.101.102.103' } })).toBe('lan')
     expect(infer({ dns4: { 'chat.example.com': PUBLIC4 } })).toBe('public')
+    expect(infer({ dns4: { 'chat.example.com': PUBLIC4 }, cloudflaredProcess: true })).toBe('public')
     expect(infer({})).toBe('public')
   })
 
-  it('reads an install configured before SETUP existed from CADDY_TLS, an internal CA from DNS', () => {
+  it('reads Cloudflare\'s addresses without a connector here as a proxied record, not a tunnel', () => {
+    const infer = (s: Stage) => kind(s, 'setup_infer chat.example.com doh')
+    expect(infer({ dns4: { 'chat.example.com': CLOUDFLARE } })).toBe('public')
+    expect(infer({ dns6: { 'chat.example.com': '2606:4700::6810:1' } })).toBe('public')
+  })
+
+  it('reads an install configured before SETUP existed from CADDY_TLS, an internal CA from DNS and this host', () => {
     const installed = (env: string, s: Stage = {}) => kind({ ...s, env }, 'setup_installed chat.example.com doh')
     expect(installed('SETUP=lan\nCADDY_TLS=internal\n', { dns4: { 'chat.example.com': CLOUDFLARE } })).toBe('lan')
     expect(installed('CADDY_TLS=admin@example.com\n', { dns4: { 'chat.example.com': CLOUDFLARE } })).toBe('public')
-    expect(installed('CADDY_TLS=internal\n', { dns4: { 'chat.example.com': CLOUDFLARE } })).toBe('tunnel')
+    expect(installed('CADDY_TLS=internal\n', { dns4: { 'chat.example.com': CLOUDFLARE }, cloudflared: 'bridge' })).toBe('tunnel')
+    expect(installed('CADDY_TLS=internal\n', { dns4: { 'chat.example.com': CLOUDFLARE } })).toBe('lan')
     expect(installed('CADDY_TLS=internal\n', { dns4: { 'chat.example.com': PUBLIC4 } })).toBe('lan')
     expect(installed('CADDY_TLS=internal\n')).toBe('lan')
     expect(installed('SETUP=vps\n')).toBe('')
     expect(installed('')).toBe('')
+  })
+
+  it('reads SETUP=public beside a CADDY_TLS=internal edited by hand as that internal CA', () => {
+    const installed = (env: string, s: Stage = {}) => kind({ ...s, env }, 'setup_installed chat.example.com doh')
+    expect(installed('SETUP=public\nCADDY_TLS=internal\n')).toBe('lan')
+    expect(installed('SETUP=public\nCADDY_TLS=internal\n', { dns4: { 'chat.example.com': CLOUDFLARE }, cloudflaredProcess: true })).toBe('tunnel')
+    expect(installed('SETUP=public\nCADDY_TLS=admin@example.com\n')).toBe('public')
+  })
+
+  it('reads SETUP=tunnel or lan beside Let\'s Encrypt edited by hand as public', () => {
+    const installed = (env: string, s: Stage = {}) => kind({ ...s, env }, 'setup_installed chat.example.com doh')
+    expect(installed('SETUP=tunnel\nCADDY_TLS=admin@example.com\n', { cloudflared: 'bridge' })).toBe('public')
+    expect(installed('SETUP=lan\nCADDY_TLS="admin@example.com"\n')).toBe('public')
+    expect(installed('SETUP=tunnel\nCADDY_TLS=internal\n')).toBe('tunnel')
+    expect(installed('SETUP=lan\n')).toBe('lan')
   })
 
   describe('setup_offer', () => {
@@ -169,20 +198,35 @@ describe('lib.sh setup kind', () => {
       expect(offer({ dns4: cf, env: 'SETUP=public\n', vars: { HARMONY_SETUP: 'lan', HARMONY_TLS: 'acme' } })).toBe('lan')
     })
 
-    it('reads HARMONY_TLS: acme as public, internal as the stored tunnel or LAN, else as DNS shows', () => {
+    it('reads HARMONY_TLS: acme as public, internal as the stored tunnel or LAN, else as DNS and this host show', () => {
       expect(offer({ dns4: cf, env: 'SETUP=tunnel\n', vars: { HARMONY_TLS: 'acme' } })).toBe('public')
       expect(offer({ env: 'SETUP=tunnel\n', vars: { HARMONY_TLS: 'internal' } })).toBe('tunnel')
       expect(offer({ dns4: cf, env: 'SETUP=lan\n', vars: { HARMONY_TLS: 'internal' } })).toBe('lan')
-      expect(offer({ dns4: cf, env: 'SETUP=public\n', vars: { HARMONY_TLS: 'internal' } })).toBe('tunnel')
+      expect(offer({ dns4: cf, cloudflared: 'bridge', env: 'SETUP=public\n', vars: { HARMONY_TLS: 'internal' } })).toBe('tunnel')
+      expect(offer({ dns4: cf, env: 'SETUP=public\n', vars: { HARMONY_TLS: 'internal' } })).toBe('lan')
       expect(offer({ dns4: { 'chat.example.com': PUBLIC4 }, vars: { HARMONY_TLS: 'internal' } })).toBe('lan')
     })
 
-    it('offers the stored answer on a re-run, else what DNS suggests', () => {
+    it('offers the stored answer on a re-run, else what DNS and this host suggest', () => {
       expect(offer({ dns4: cf, env: 'SETUP=public\nCADDY_TLS=admin@example.com\n' })).toBe('public')
       expect(offer({ dns4: cf, env: 'CADDY_TLS=admin@example.com\n' })).toBe('public')
-      expect(offer({ dns4: cf })).toBe('tunnel')
+      expect(offer({ dns4: cf, cloudflared: 'bridge' })).toBe('tunnel')
       expect(offer({ dns4: { 'chat.example.com': '10.0.0.4' } })).toBe('lan')
       expect(offer({})).toBe('public')
+    })
+
+    it('offers public for a Cloudflare-proxied A record without a connector here', () => {
+      expect(offer({ dns4: cf })).toBe('public')
+    })
+
+    it('keeps a CADDY_TLS=internal edited by hand beside SETUP=public', () => {
+      expect(offer({ dns4: { 'chat.example.com': PUBLIC4 }, env: 'SETUP=public\nCADDY_TLS=internal\n' })).toBe('lan')
+      expect(offer({ dns4: cf, cloudflared: 'bridge', env: 'SETUP=public\nCADDY_TLS=internal\n' })).toBe('tunnel')
+    })
+
+    it('keeps Let\'s Encrypt edited by hand beside SETUP=tunnel', () => {
+      expect(offer({ dns4: cf, cloudflared: 'bridge', env: 'SETUP=tunnel\nCADDY_TLS=admin@example.com\n' })).toBe('public')
+      expect(offer({ env: 'SETUP=tunnel\nCADDY_TLS=admin@example.com\n', vars: { HARMONY_TLS: 'internal' } })).toBe('tunnel')
     })
 
     it('refuses an unknown answer', () => {
@@ -199,6 +243,17 @@ describe('lib.sh setup kind', () => {
     expect(kind({}, 'cloudflared_host')).toBe('localhost')
     expect(kind({ cloudflared: 'host' }, 'cloudflared_host')).toBe('localhost')
     expect(kind({ cloudflared: 'bridge' }, 'cloudflared_host')).toBe('host.docker.internal')
+    expect(kind({ cloudflared: 'bridge host.docker.internal:host-gateway' }, 'cloudflared_host')).toBe('host.docker.internal')
+  })
+
+  it('names a cloudflared container on its own network without a host.docker.internal extra host', () => {
+    const unresolved = (s: Stage) => kind(s, 'cloudflared_unresolved || printf "status %s" "$?"')
+    expect(unresolved({ cloudflared: 'bridge' })).toBe('tunnel')
+    expect(unresolved({ cloudflared: 'harmony_default example.org:10.0.0.1' })).toBe('tunnel')
+    expect(unresolved({ cloudflared: 'bridge host.docker.internal:host-gateway' })).toBe('status 1')
+    expect(unresolved({ cloudflared: 'bridge example.org:10.0.0.1 host.docker.internal:172.17.0.1' })).toBe('status 1')
+    expect(unresolved({ cloudflared: 'host' })).toBe('status 1')
+    expect(unresolved({})).toBe('status 1')
   })
 })
 
@@ -221,8 +276,8 @@ printf '%s %s\\n' "$SETUP" "$TLS"`)
     expect(install.indexOf('\task_setup\n')).toBeLessThan(install.indexOf('DB_DOMAIN="${HARMONY_DB_DOMAIN:-}"'))
   })
 
-  it('offers what DNS suggests and sets the TLS mode from the answer', () => {
-    const r = ask({ dns4: { 'chat.example.com': CLOUDFLARE }, answers: [''], vars: vars() })
+  it('offers what DNS and this host suggest and sets the TLS mode from the answer', () => {
+    const r = ask({ dns4: { 'chat.example.com': CLOUDFLARE }, cloudflared: 'bridge', answers: [''], vars: vars() })
     expect(r.stderr).toBe('')
     expect(r.stdout).toContain(
       'How will people reach this server?\n' +
@@ -233,6 +288,13 @@ printf '%s %s\\n' "$SETUP" "$TLS"`)
     expect(r.stdout.trim().split('\n').pop()).toBe('tunnel internal')
   })
 
+  it('offers 1 for a Cloudflare-proxied A record without a connector here, as the scripted default', () => {
+    const r = ask({ dns4: { 'chat.example.com': CLOUDFLARE }, answers: [''], vars: vars() })
+    expect(r.stdout).toContain('How will people reach this server?')
+    expect(r.stdout.trim().split('\n').pop()).toBe('public acme')
+    expect(ask({ dns4: { 'chat.example.com': CLOUDFLARE }, vars: vars() }).stdout.trim()).toBe('public acme')
+  })
+
   it('takes a typed answer, asking again after a wrong one', () => {
     const r = ask({ dns4: { 'chat.example.com': CLOUDFLARE }, answers: ['5', '1'], vars: vars() })
     expect(r.stderr).toContain('1, 2 or 3')
@@ -241,7 +303,8 @@ printf '%s %s\\n' "$SETUP" "$TLS"`)
 
   it('answers from the environment without a terminal', () => {
     expect(ask({ vars: vars('chat.example.com', { HARMONY_SETUP: 'lan' }) }).stdout.trim()).toBe('lan internal')
-    expect(ask({ dns4: { 'chat.example.com': CLOUDFLARE }, vars: vars('chat.example.com', { HARMONY_TLS: 'internal' }) }).stdout.trim()).toBe('tunnel internal')
+    expect(ask({ dns4: { 'chat.example.com': CLOUDFLARE }, cloudflaredProcess: true, vars: vars('chat.example.com', { HARMONY_TLS: 'internal' }) }).stdout.trim()).toBe('tunnel internal')
+    expect(ask({ dns4: { 'chat.example.com': CLOUDFLARE }, vars: vars('chat.example.com', { HARMONY_TLS: 'internal' }) }).stdout.trim()).toBe('lan internal')
     expect(ask({ dns4: { 'chat.example.com': PUBLIC4 }, vars: vars('chat.example.com', { HARMONY_TLS: 'internal' }) }).stdout.trim()).toBe('lan internal')
     expect(ask({ env: 'SETUP=tunnel\nCADDY_TLS=internal\n', vars: vars() }).stdout.trim()).toBe('tunnel internal')
     expect(ask({ vars: vars() }).stdout.trim()).toBe('public acme')
@@ -315,8 +378,20 @@ printf '=> %s %s %s %s\\n' "$SETUP" "$TLS" "$DB_DOMAIN" "$LIVEKIT_DOMAIN"`)
     })
 
     it('routes to host.docker.internal for a cloudflared container, and to HARMONY_HTTPS_PORT', () => {
-      const r = tunnel({ cloudflared: 'bridge', vars: { T_HTTPS_PORT: '0.0.0.0:8443' } })
+      const r = tunnel({ cloudflared: 'bridge host.docker.internal:host-gateway', vars: { T_HTTPS_PORT: '0.0.0.0:8443' } })
       expect(r.stdout).toContain(route(app, 'host.docker.internal', '8443'))
+      expect(r.stdout).not.toContain('cloudflared in a container reaches')
+      expect(r.stderr).toBe('')
+    })
+
+    it('names the --add-host a cloudflared container needs to resolve host.docker.internal', () => {
+      const r = tunnel({ cloudflared: 'bridge' })
+      expect(r.stdout).toContain(route(app, 'host.docker.internal'))
+      expect(r.stderr).toContain(
+        "cloudflared's container tunnel cannot resolve host.docker.internal, and these routes answer 502 until it does: " +
+          'recreate it with --add-host=host.docker.internal:host-gateway: docker rm -f tunnel, then docker run -d --name tunnel --restart unless-stopped ' +
+          '--add-host=host.docker.internal:host-gateway cloudflare/cloudflared tunnel run --token <tunnel token>; in docker compose, extra_hosts: ["host.docker.internal:host-gateway"]',
+      )
       expect(r.stdout).not.toContain('cloudflared in a container reaches')
     })
 
@@ -405,6 +480,15 @@ final_summary`)
     expect(r.stdout).toContain('   Firewall         nothing to open for the tunnel; calls: 7881/tcp, 7882/udp forwarded here, or TURN\n')
     expect(r.stdout).toContain('Origin Server Name live.chat.example.com, No TLS Verify on')
     expect(r.stdout).not.toContain('install-on-a-lan')
+  })
+
+  it('repeats the --add-host a cloudflared container needs', () => {
+    const r = run({ cloudflared: 'bridge', vars: vars('chat.example.com', { T_SETUP: 'tunnel' }) }, `${names}
+SELF_HOST_DIR=/opt/harmony/self-host; CLI=harmony; REGISTRATION=open; ADMIN_RESULT_USER=""; HARMONY_SKIP_DOCTOR=1
+ADMIN_PASSWORD_SHOWN=""
+final_summary`)
+    expect(r.stdout).toContain('https://host.docker.internal:443, Origin Server Name chat.example.com, No TLS Verify on')
+    expect(r.stderr).toContain("cloudflared's container tunnel cannot resolve host.docker.internal")
   })
 
   it('tells a LAN install where Caddy\'s root certificate is', () => {
@@ -499,6 +583,32 @@ describe('configure.sh setup kind', () => {
     expect(state()).toBe('undefined internal')
     expect(configure({}, 'SETUP=lan\nCADDY_TLS=internal\n').status).toBe(0)
     expect(state()).toBe('lan internal')
+  })
+
+  it('keeps a CADDY_TLS=internal edited by hand beside SETUP=public, and drops SETUP', () => {
+    expect(configure({}, 'SETUP=public\nCADDY_TLS=internal\n').status).toBe(0)
+    expect(state()).toBe('undefined internal')
+    expect(configure({}).status).toBe(0)
+    expect(state()).toBe('undefined internal')
+    expect(configure({ HARMONY_SETUP: 'public' }, 'SETUP=public\nCADDY_TLS=internal\n').status).toBe(0)
+    expect(state()).toBe('public admin@chat.example.org')
+    expect(configure({ HARMONY_TLS: 'acme' }, 'SETUP=public\nCADDY_TLS=internal\n').status).toBe(0)
+    expect(state()).toBe('public admin@chat.example.org')
+  })
+
+  it('keeps Let\'s Encrypt edited by hand beside SETUP=tunnel or lan, and writes SETUP=public', () => {
+    for (const kind of ['tunnel', 'lan']) {
+      expect(configure({}, `SETUP=${kind}\nCADDY_TLS=admin@chat.example.org\n`).status).toBe(0)
+      expect(state()).toBe('public admin@chat.example.org')
+      expect(configure({}).status).toBe(0)
+      expect(state()).toBe('public admin@chat.example.org')
+    }
+    expect(configure({ HARMONY_TLS: 'internal' }, 'SETUP=tunnel\nCADDY_TLS=admin@chat.example.org\n').status).toBe(0)
+    expect(state()).toBe('tunnel internal')
+    expect(configure({ HARMONY_SETUP: 'lan' }, 'SETUP=tunnel\nCADDY_TLS=admin@chat.example.org\n').status).toBe(0)
+    expect(state()).toBe('lan internal')
+    expect(configure({}, 'SETUP=tunnel\n').status).toBe(0)
+    expect(state()).toBe('tunnel internal')
   })
 
   it('refuses an unknown kind', () => {

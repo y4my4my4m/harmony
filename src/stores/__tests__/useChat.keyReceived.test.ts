@@ -25,6 +25,16 @@ function heldPass() {
   return () => release()
 }
 
+/** A held pass over the rows as they are when it starts, as processMessageDecryption reads them. */
+function heldPassFromStart() {
+  let release: () => void = () => {}
+  decrypt.mockImplementationOnce((messages: any[]) => {
+    const out = messages.map(m => (m.encrypted ? { ...m, decrypted: true } : m))
+    return new Promise((resolve) => { release = () => resolve(out) })
+  })
+  return () => release()
+}
+
 describe('useChat re-decrypt on megolm-key-received', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
@@ -86,5 +96,26 @@ describe('useChat re-decrypt on megolm-key-received', () => {
 
     expect(store.messages.map((m: any) => [m.id, m.decrypted ?? null])).toEqual([['m1', true], ['m2', true], ['m3', null]])
     expect(store.messages[1].content[0].text).toBe('edited')
+  })
+
+  it('an edit applied in place during the pass stays, in the list and in the cache', async () => {
+    const release = heldPassFromStart()
+    const releaseCached = heldPassFromStart()
+    const store = useChatStore()
+    store.currentChannelId = 'channel-1'
+    store.messages = [encrypted('m1'), encrypted('m2')]
+    store.messageCache.set('channel-1', { messages: [...store.messages] } as any)
+
+    const pass = store.reprocessEncryptedMessages('channel-1')
+    const edited = { ...encrypted('m2'), decrypted: true, content: [{ type: 'text', text: 'edited' }] }
+    store.updateMessageInCache('m2', edited)
+    release()
+    await new Promise((r) => setTimeout(r, 0))
+    store.updateMessageInCache('m1', { ...encrypted('m1'), decrypted: true, content: [{ type: 'text', text: 'edited-1' }] })
+    releaseCached()
+    await pass
+
+    expect(store.messages.map((m: any) => m.content[0]?.text)).toEqual(['edited-1', 'edited'])
+    expect(store.messageCache.get('channel-1')!.messages.map((m: any) => m.content[0]?.text)).toEqual(['edited-1', 'edited'])
   })
 })

@@ -2,7 +2,7 @@
 -- and the list of 20261203100002_forum_bot_posts.sql.
 --
 -- Fixture server_1: alice owns it, bob is a member, mallory is not. Added: a forum, and bridge432
--- running a Discord bridge that pairs it.
+-- running a Discord bridge that pairs it, installed with manage_channels.
 
 BEGIN;
 SET LOCAL search_path = tests, public;
@@ -15,6 +15,8 @@ INSERT INTO public.forum_tags (id, channel_id, name, position) VALUES
 
 INSERT INTO public.bots (id, username, display_name, owner_id, is_public) VALUES
   ('f432b000-0000-0000-0000-000000000001', 'bridge432', 'Bridge', '11111111-0000-0000-0000-000000000001', false);
+INSERT INTO public.bot_server_permissions (bot_id, server_id, installed_by, is_active, read_messages, send_messages, manage_channels)
+VALUES ('f432b000-0000-0000-0000-000000000001', '55555555-0000-0000-0000-000000000005', '11111111-0000-0000-0000-000000000001', true, true, true, true);
 INSERT INTO public.discord_bridges (id, server_id, mode, bot_id, discord_guild_id, created_by)
 VALUES ('f432d000-0000-0000-0000-000000000001', '55555555-0000-0000-0000-000000000005', 'self',
         'f432b000-0000-0000-0000-000000000001', '900000000000000432', '11111111-0000-0000-0000-000000000001');

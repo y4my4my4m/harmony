@@ -331,7 +331,7 @@ describe('StampFeed', () => {
 
 describe('StampFeed saved position', () => {
   // RESUME_GRACE_MS
-  const GRACE = 30_000
+  const GRACE = 75_000
   // Date.now() in ms.
   let wall: number
 
@@ -379,6 +379,24 @@ describe('StampFeed saved position', () => {
     wall += GRACE
     expect(await poll(after)).toEqual([id(3), id(1)])
     expect(await poll(after)).toEqual([])
+  })
+
+  it('holds its first pass past the longest reconnect delay of a Discord bridge', async () => {
+    items.push({ id: id(1), at: stamp(SECOND) })
+    clock = 2 * SECOND
+    const before = gatewayFeed()
+    await before.resume(stamp(0))
+    expect(await poll(before)).toEqual([id(1)])
+    await before.close()
+    items.push({ id: id(2), at: stamp(3 * SECOND) })
+    clock = 4 * SECOND
+    const after = gatewayFeed()
+    await after.resume(stamp(4 * SECOND))
+    // Bridge HarmonyClient reconnectBackoff: 60 s at most, +20% jitter.
+    wall += 72_000
+    expect(await poll(after)).toEqual([])
+    wall += GRACE - 72_000
+    expect(await poll(after)).toEqual([id(2)])
   })
 
   it('starts afresh under another gateway name', async () => {

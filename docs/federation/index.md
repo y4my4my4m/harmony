@@ -123,7 +123,7 @@ A Harmony user holds at most one favourite on a post, and an emoji reaction impl
 | Misskey and its forks (Sharkey, Firefish, Iceshrimp, CherryPick and others) | `Like` | `Like` with `_misskey_reaction`, the newest reaction only |
 | Pleroma, Akkoma, Harmony, anything else | `Like` | `EmojiReact` ([FEP-c0e0](/federation/reference#feps)) |
 
-Harmony works out the software from the instance's NodeInfo, read again weekly. Without a NodeInfo answer it uses the actor and object documents it has fetched from that instance. A software name read by an admin's **Refresh instance info** in the admin panel is kept as set. Inbound, a `Like` with no emoji or with a heart is a favourite, and any other emoji is a reaction.
+Harmony works out the software from the instance's NodeInfo, read again once its last answer is a day old and its last attempt six hours old; for a Harmony instance, once both are an hour old. Without a NodeInfo answer it uses the actor and object documents it has fetched from that instance. A software name read by an admin's **Refresh instance info** in the admin panel is kept as set. Inbound, a `Like` with no emoji or with a heart is a favourite, and any other emoji is a reaction.
 
 ### Known limitations
 

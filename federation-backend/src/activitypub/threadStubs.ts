@@ -27,11 +27,13 @@
  * refused only for that ChatThread's tags: before its message is relayed, it goes with it
  * (dropRefusedPost). Settled, it keeps the messages their authors could send there as its
  * creator or as repliers (channelWriteAuthz.ts postMessagesRefused); an opening message it does
- * not keep goes unrelayed. A post whose ChatThread is not had stays a stub with no creator,
- * named by the message's text, its messages relayed: its ChatThread's Create settles it or
- * removes it with the Group's Delete (dropUnsettledPost); sweepUnsettledPosts settles it the
- * same way, and removes it after UNSETTLED_POST_TTL_MS. A failed read or write refuses nothing:
- * the post waits.
+ * not keep goes unrelayed. A post whose ChatThread is not had opens as its opener's would: the
+ * opener needs SEND_MESSAGES there (mayOpenPost), else the message goes unrelayed with it. It
+ * stays a stub with no creator, named by the message's text, its messages relayed: its
+ * ChatThread's Create settles it or removes it with the Group's Delete (dropUnsettledPost);
+ * sweepUnsettledPosts settles it the same way, and removes it after UNSETTLED_POST_TTL_MS. A
+ * failed read or write refuses nothing: the post waits. A ChatThread settles or claims a stub
+ * only when it names the stub's channel under the server's Group (ThreadActivityHandler).
  */
 
 import { randomUUID } from 'crypto';
@@ -40,6 +42,7 @@ import { logger } from '../utils/logger.js';
 import { sameOrigin, sameUrl } from '../utils/apOrigin.js';
 import { SignatureService } from './SignatureService.js';
 import {
+  mayOpenPost,
   resolveMessageInChannel,
   resolveThreadInChannel,
   THREAD_STUB_STATUS,
@@ -514,6 +517,11 @@ export async function settleStub(
       const outcome = await settleUnderChatThread(supabase, ctx.serverId, ctx.threadApId, ctx.messageId);
       if (outcome === 'applied') return true;
       if (outcome === 'refused' || outcome === 'applied-without-opening') return false;
+      if (outcome === 'unread' && stub.authorId
+          && await mayOpenPost(supabase, stub.authorId, ctx.serverId, ctx.channelId) === false) {
+        logger.info(`Post ${ctx.threadApId} refused: no ChatThread had, and its opener lacks SEND_MESSAGES`);
+        return false;
+      }
     } catch (err) {
       logger.warn(`Post ${ctx.threadApId} not settled: ${(err as Error)?.message ?? err}`);
     }

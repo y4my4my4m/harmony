@@ -8838,7 +8838,8 @@
       "renameMessage": "重命名此子区。",
       "deleteConfirm": "确定要删除“{name}”吗？此操作无法撤销。",
       "deleteRefused": "只有版主可以删除此子区：它已被锁定，或有其他人在其中回复过。",
-      "deleteFailed": "无法删除子区"
+      "deleteFailed": "无法删除子区",
+      "saveFailed": "无法保存子区"
     },
     "header": {
       "pinnedCount": "{count} 条置顶消息",

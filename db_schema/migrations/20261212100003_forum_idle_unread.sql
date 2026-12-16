@@ -94,14 +94,12 @@ $$;
 
 REVOKE ALL ON FUNCTION public.track_thread_idle_close() FROM PUBLIC, anon, authenticated;
 
-DROP TRIGGER IF EXISTS b_threads_idle_close_insert ON public.threads;
-CREATE TRIGGER b_threads_idle_close_insert
+CREATE OR REPLACE TRIGGER b_threads_idle_close_insert
     BEFORE INSERT ON public.threads
     FOR EACH ROW EXECUTE FUNCTION public.track_thread_idle_close();
 
 -- A reply writes neither column of the WHEN list unless it reopens the thread.
-DROP TRIGGER IF EXISTS b_threads_idle_close_update ON public.threads;
-CREATE TRIGGER b_threads_idle_close_update
+CREATE OR REPLACE TRIGGER b_threads_idle_close_update
     BEFORE UPDATE ON public.threads
     FOR EACH ROW
     WHEN (OLD.archived IS DISTINCT FROM NEW.archived
@@ -304,13 +302,11 @@ $$;
 
 REVOKE ALL ON FUNCTION public.handle_new_forum_post_unread() FROM PUBLIC, anon, authenticated;
 
-DROP TRIGGER IF EXISTS trigger_new_forum_post_unread ON public.threads;
-CREATE TRIGGER trigger_new_forum_post_unread
+CREATE OR REPLACE TRIGGER trigger_new_forum_post_unread
     AFTER INSERT ON public.threads
     FOR EACH ROW EXECUTE FUNCTION public.handle_new_forum_post_unread();
 
-DROP TRIGGER IF EXISTS trigger_settled_forum_post_unread ON public.threads;
-CREATE TRIGGER trigger_settled_forum_post_unread
+CREATE OR REPLACE TRIGGER trigger_settled_forum_post_unread
     AFTER UPDATE OF federation_status ON public.threads
     FOR EACH ROW
     WHEN (OLD.federation_status = 'stub' AND NEW.federation_status IS DISTINCT FROM 'stub'

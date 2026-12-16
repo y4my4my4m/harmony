@@ -10,7 +10,10 @@
             :placeholder="t('forum.search.placeholder')"
             :aria-label="t('forum.search.label')"
             data-testid="forum-search"
-            @keydown.enter.prevent="startPost(query)"
+            @keydown.enter="onSearchEnter"
+            @compositionstart="searchIme.compositionStart()"
+            @compositionend="searchIme.compositionEnd($event)"
+            @blur="searchIme.reset()"
           />
         </div>
         <div class="forum-toolbar-controls">
@@ -181,7 +184,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Icon from '@/components/common/Icon.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
@@ -192,7 +195,8 @@ import ForumPostCard from '@/components/forum/ForumPostCard.vue'
 import ForumTagChip from '@/components/forum/ForumTagChip.vue'
 import { forumService, type ForumLayout, type ForumPost, type ForumSort } from '@/services/ForumService'
 import { useForumStore } from '@/stores/useForum'
-import { useThreadsStore } from '@/stores/useThreads'
+import { useProfileStore } from '@/stores/useProfile'
+import { isOptimisticThreadId, useThreadsStore, type StoredThread } from '@/stores/useThreads'
 import { useReactionsStore } from '@/stores/useReactions'
 import { useServerChannelStore } from '@/stores/useServerChannel'
 import { useNotificationStore } from '@/stores/useNotification'
@@ -205,7 +209,9 @@ import { userEventChannel } from '@/services/UserEventChannel'
 import {
   freshPostFields,
   goneFromFirstPage,
+  isPostClosed,
   isPostUnread,
+  laterOf,
   livePostState,
   mergeFirstPage,
   pageCursor,
@@ -214,13 +220,15 @@ import {
   type LivePostState,
 } from '@/utils/forumPosts'
 import { userStorage } from '@/utils/userScopedStorage'
+import { createImeKeyFilter } from '@/utils/editorShortcuts'
 import { debug } from '@/utils/debug'
-import type { Emoji } from '@/types'
+import type { Emoji, Message } from '@/types'
 
 const props = defineProps<{ channelId: string; serverId?: string | null }>()
 
 const { t } = useI18n()
 const forumStore = useForumStore()
+const profileStore = useProfileStore()
 const threadsStore = useThreadsStore()
 const reactionsStore = useReactionsStore()
 const serverChannelStore = useServerChannelStore()
@@ -402,6 +410,7 @@ const load = async () => {
     if (current === seq) loading.value = false
     readDone()
   }
+  placeHeldArrivals()
   if (showClosed.value) void loadClosed(false)
 }
 
@@ -429,6 +438,7 @@ const loadMore = async () => {
   } finally {
     if (current === seq) loading.value = false
   }
+  placeHeldArrivals()
 }
 
 const loadClosed = async (more: boolean) => {
@@ -570,6 +580,15 @@ const toggleFilter = (id: string) => {
     : [...filterTags.value, id]
 }
 
+// Enter that commits an input method's conversion stays in the search (ImeKeyFilter: Chromium's
+// isComposing, WebKit's keyCode 229 just after compositionend).
+const searchIme = createImeKeyFilter()
+const onSearchEnter = (event: KeyboardEvent) => {
+  if (searchIme.isImeKey(event)) return
+  event.preventDefault()
+  startPost(query.value)
+}
+
 // An open form keeps its title, tags, text and picks.
 const startPost = (title = '') => {
   if (!canPost.value || !forumReady.value) return
@@ -616,17 +635,134 @@ const onGuidelinesToggle = (event: Event) => {
   guidelinesOpen.value = (event.target as HTMLDetailsElement).open
 }
 
-// New posts of this forum arrive as thread:insert broadcasts.
+// New posts of this forum arrive as thread:insert broadcasts, before their first message: such a
+// row is drawn as it is (no reaction, nothing read), and its first message, the card's preview, is
+// read once a thread:update counts it. A list read places the rest: a post with messages this
+// client never listed (a missed broadcast, a reopened or bumped post) for its reactions and read
+// marker, and any post under a search or tag filter, which the server matches. A post sorting
+// below the loaded page comes with Load more.
+type Arrival = 'draw' | 'read' | 'readClosed' | 'none'
+
+const arrivalSortAt = (row: StoredThread): string => {
+  const created = row.created_at
+  return (rowsSort ?? sort.value) === 'creation' ? created : (laterOf(row.last_message_at, created) ?? created)
+}
+
+const arrivalOf = (row: StoredThread | undefined): Arrival => {
+  if (!row || row.channel_id !== props.channelId || !row.created_at) return 'read'
+  if (isPostClosed(row) && !row.pinned) return showClosed.value ? 'readClosed' : 'none'
+  const cursor = hasMore.value ? pageCursor(posts.value) : null
+  if (cursor && !row.pinned) {
+    const sortAt = new Date(arrivalSortAt(row)).getTime()
+    const cursorAt = new Date(cursor.sort_at).getTime()
+    if (sortAt < cursorAt || (sortAt === cursorAt && row.id < cursor.id)) return 'none'
+  }
+  if (query.value.trim() || filterTags.value.length) return 'read'
+  return (row.message_count ?? 0) === 0 ? 'draw' : 'read'
+}
+
+// A marker just before the post opened: its first message reads as unread, as list_forum_posts'
+// marker (the viewer's join) does, unless the viewer wrote it.
+const arrivalPost = (row: StoredThread): ForumPost => {
+  const mine = !!row.created_by && row.created_by === profileStore.profileId
+  return {
+    id: row.id,
+    channel_id: row.channel_id,
+    name: row.name ?? '',
+    created_by: row.created_by || null,
+    created_at: row.created_at,
+    archived: !!row.archived,
+    auto_archived: !!row.auto_archived,
+    locked: !!row.locked,
+    pinned: !!row.pinned,
+    applied_tags: row.applied_tags ?? [],
+    message_count: row.message_count ?? 0,
+    member_count: row.member_count ?? 0,
+    last_message_at: row.last_message_at ?? null,
+    sort_at: arrivalSortAt(row),
+    is_member: mine,
+    starter: null,
+    reaction_count: 0,
+    reacted: false,
+    last_read_at: mine ? row.created_at : new Date(new Date(row.created_at).getTime() - 1).toISOString(),
+  }
+}
+
+// Arrivals while a list read runs wait for it: its page may hold them.
+const heldArrivals = new Set<string>()
+const placeArrivals = (ids: string[]) => {
+  if (loading.value) {
+    for (const id of ids) heldArrivals.add(id)
+    return
+  }
+  const drawn: ForumPost[] = []
+  let read: Arrival = 'none'
+  for (const id of ids) {
+    const arrival = arrivalOf(threadsStore.byId[id])
+    if (arrival === 'draw') drawn.push(arrivalPost(threadsStore.byId[id]))
+    else if (arrival === 'readClosed' || (arrival === 'read' && read === 'none')) read = arrival
+  }
+  if (drawn.length) {
+    posts.value = [...drawn, ...posts.value]
+    forumStore.primeReads(drawn)
+    for (const post of drawn) starterWanted.add(post.id)
+  }
+  if (read !== 'none') scheduleReload(read === 'readClosed')
+}
+
+const placeHeldArrivals = () => {
+  if (loading.value || !heldArrivals.size) return
+  const known = new Set([...posts.value, ...closedPosts.value].map((p) => p.id))
+  const ids = [...heldArrivals].filter((id) => !known.has(id) && threadsStore.byId[id]?.channel_id === props.channelId)
+  heldArrivals.clear()
+  if (ids.length) placeArrivals(ids)
+}
+
+// Posts drawn from their rows whose first message is not read yet.
+const starterWanted = reactive(new Set<string>())
+const startersDue = computed(() =>
+  [...starterWanted].filter((id) => (threadsStore.byId[id]?.message_count ?? 0) > 0))
+let starterTimer: ReturnType<typeof setTimeout> | null = null
+watch(startersDue, (due) => {
+  if (!due.length || starterTimer) return
+  starterTimer = setTimeout(() => {
+    starterTimer = null
+    void readStarters()
+  }, 400)
+})
+
+const readStarters = async () => {
+  const due = startersDue.value
+  if (!due.length) return
+  for (const id of due) starterWanted.delete(id)
+  const forumId = props.channelId
+  const counted = due.reduce((sum, id) => sum + (threadsStore.byId[id]?.message_count ?? 0), 0)
+  let starters: Map<string, Message>
+  try {
+    starters = await threadService.firstMessages(due, counted)
+  } catch (error) {
+    debug.warn('Failed to read the first messages of new posts:', error)
+    return
+  }
+  if (props.channelId !== forumId || !starters.size) return
+  const withStarter = (list: ForumPost[]) =>
+    list.map((p) => (starters.has(p.id) && !p.starter ? { ...p, starter: starters.get(p.id)! } : p))
+  posts.value = withStarter(posts.value)
+  closedPosts.value = withStarter(closedPosts.value)
+}
+
 const channelThreadIds = computed(() =>
   threadsStore.channelThreads(props.channelId, { includeArchived: true }).map((thread) => thread.id))
 watch(channelThreadIds, (ids, previous) => {
   const known = new Set([...posts.value, ...closedPosts.value].map((p) => p.id))
   const before = new Set(previous ?? [])
-  if (ids.some((id) => !known.has(id) && !before.has(id))) scheduleReload()
+  const arrived = ids.filter((id) => !known.has(id) && !before.has(id) && !isOptimisticThreadId(id))
+  if (arrived.length) placeArrivals(arrived)
   const gone = [...known].filter((id) => !ids.includes(id) && before.has(id))
   if (gone.length) {
     posts.value = posts.value.filter((p) => !gone.includes(p.id))
     closedPosts.value = closedPosts.value.filter((p) => !gone.includes(p.id))
+    for (const id of gone) starterWanted.delete(id)
     if (openPostId.value && gone.includes(openPostId.value)) openPostId.value = null
   }
 })
@@ -669,6 +805,8 @@ watch(() => props.channelId, () => {
   closedPosts.value = []
   closedHasMore.value = false
   showClosed.value = false
+  heldArrivals.clear()
+  starterWanted.clear()
   // The list is read beside the settings, under the viewer's pick or the forum's default sort.
   readView()
   void readSettings(false)
@@ -730,6 +868,7 @@ onBeforeUnmount(() => {
   observer?.disconnect()
   if (reloadTimer) clearTimeout(reloadTimer)
   if (queryTimer) clearTimeout(queryTimer)
+  if (starterTimer) clearTimeout(starterTimer)
 })
 
 defineExpose({ startPost, reload: load })

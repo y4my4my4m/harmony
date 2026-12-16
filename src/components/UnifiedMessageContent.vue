@@ -900,7 +900,7 @@ import AttachmentRemoveButton from '@/components/common/AttachmentRemoveButton.v
 import MediaUploadProgress from '@/components/common/MediaUploadProgress.vue';
 import Icon from '@/components/common/Icon.vue';
 import RoleMentionCard from '@/components/messages/RoleMentionCard.vue';
-import { roleMentionColor } from '@/utils/roleMentions';
+import { rolePillStyle } from '@/utils/roleMentions';
 import VideoControls from '@/components/common/VideoControls.vue';
 import InlineMarks from '@/components/common/InlineMarks';
 import { activateStoppedLink } from '@/services/outsideLinks';
@@ -2105,10 +2105,7 @@ export default defineComponent({
     const roleMentionName = (part: any): string => String(part?.roleName || t('message.unknownRole')).replace(/^@/, '');
 
     /** Role colour on every role pill, the default grey included: a person's pill is never coloured. */
-    const roleMentionStyle = (part: any) => {
-      const color = roleMentionColor(part?.roleColor);
-      return { color, backgroundColor: color + '1a' };
-    };
+    const roleMentionStyle = (part: any) => rolePillStyle(part?.roleColor);
 
     const openRoleCard = ref<{ part: any; anchor: { left: number; top: number; bottom: number }; pill: HTMLElement } | null>(null);
     const closeRoleCard = () => {

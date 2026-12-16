@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { activityTracker, AWAY_AFTER_MS } from '@/services/ActivityTracker'
+import { activityTracker, AWAY_AFTER_MS, HIDDEN_AWAY_AFTER_MS } from '@/services/ActivityTracker'
 
 // One device's idle flag: five minutes without input, or a phone's app in the background.
 // Nothing but idle-change is ever emitted; idle never becomes offline.
@@ -54,9 +54,10 @@ describe('ActivityTracker', () => {
     expect(changes).toEqual([true])
   })
 
-  it('a phone in the background is idle at once and active when opened', () => {
+  it('a phone in the background is idle after 120 s and active when opened', async () => {
     activityTracker.startTracking({ hiddenIsIdle: true })
     setVisibility('hidden')
+    await vi.advanceTimersByTimeAsync(HIDDEN_AWAY_AFTER_MS)
     expect(changes).toEqual([true])
     document.dispatchEvent(new Event('touchstart'))
     expect(changes).toEqual([true])
@@ -64,9 +65,10 @@ describe('ActivityTracker', () => {
     expect(changes).toEqual([true, false])
   })
 
-  it('a phone that starts in the background starts idle', () => {
+  it('a phone that starts in the background is idle after 120 s', async () => {
     visibility = 'hidden'
     activityTracker.startTracking({ hiddenIsIdle: true })
+    await vi.advanceTimersByTimeAsync(HIDDEN_AWAY_AFTER_MS)
     expect(changes).toEqual([true])
   })
 })

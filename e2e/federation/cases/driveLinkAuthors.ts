@@ -5,7 +5,8 @@
 //   - fx_bob posts in the peer's server, held here as a copy, a link to a public Drive file: the
 //     Note the peer's Group receives carries the link alone while the Group does not say it takes
 //     a Drive link's file as a link (harmony:driveLinks), as a host before 1.9.10 would refuse it
-//     from an author without Attach Files there, and the file once the copy read that it does;
+//     from an author without Attach Files there, and the file once the copy read that it does and
+//     the peer's NodeInfo names Harmony 1.9.10 or later;
 //   - fx_alice links one file shared with #general under four spellings: the Note the peer
 //     receives carries it once, its driveUrl the https link on this instance;
 //   - fx_alice links a file shared with the public server as its whole message: an unsigned
@@ -67,6 +68,9 @@ export async function caseDriveLinkAuthors(ctx: DriveLinkAuthorsContext): Promis
   const { handleChannelMessageFederation } = await backend('listeners/ChannelMessageHandler.ts')
   const { ServerDiscoveryService } = await backend('services/ServerDiscoveryService.ts')
   const groupFieldsWere = peer.extraGroupFields
+  const { forgetInstanceSoftware } = await backend('activitypub/instanceSoftware.ts')
+  const peerInstance = new URL(peer.base).host
+  const { data: peerRowWas } = await db.from('federated_instances').select('*').eq('domain', peerInstance).maybeSingle()
 
   const owner = crypto.randomUUID()
   const files = {
@@ -127,6 +131,13 @@ export async function caseDriveLinkAuthors(ctx: DriveLinkAuthorsContext): Promis
     eq(fileParts(plain).length, 0, 'fx_bob\'s link to a public file carries nothing to that host')
     eq(same(urlParts(plain).map((p) => p.url), [link(files.open.token)]), true, 'and leaves as a link')
     eq(await syncGroup({ 'harmony:driveLinks': true }), true, 'the copy reads harmony:driveLinks on the Group')
+    const at = new Date().toISOString()
+    const runs = await db.from('federated_instances').upsert({
+      domain: peerInstance, software: 'harmony', version: '1.9.10',
+      metadata: { software_source: 'nodeinfo', nodeinfo_read_at: at, software_checked_at: at },
+    }, { onConflict: 'domain' })
+    assert(!runs.error, 'and the peer\'s NodeInfo names Harmony 1.9.10', runs.error?.message)
+    forgetInstanceSoftware(peerInstance)
     const carried = await bobSends([{ type: 'url', url: link(files.open.token) }])
     eq(fileParts(carried).length, 1, 'then the link leaves as its file')
     eq(fileParts(carried)[0]?.driveUrl, link(files.open.token), 'naming its link')
@@ -199,6 +210,9 @@ export async function caseDriveLinkAuthors(ctx: DriveLinkAuthorsContext): Promis
       'only the https link on the sender\'s own host stays')
   } finally {
     peer.extraGroupFields = groupFieldsWere
+    if (peerRowWas) await db.from('federated_instances').upsert(peerRowWas, { onConflict: 'domain' })
+    else await db.from('federated_instances').delete().eq('domain', peerInstance)
+    forgetInstanceSoftware(peerInstance)
     await ServerDiscoveryService.syncRemoteServer(ids.remoteRef, { asUserId: ids.bob }).catch(() => undefined)
     if (made.messages.length) await db.from('messages').delete().in('id', made.messages)
     if (made.files.length) await db.from('drive_files').delete().in('id', made.files)

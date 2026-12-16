@@ -1,9 +1,9 @@
 /**
  * Whether this device's user is away from it, for presence (20261205200001_presence_platforms).
  * Input in the page within AWAY_AFTER_MS keeps the device active; the page coming into view
- * counts as input. With hiddenIsIdle (phones), a hidden page is idle at once, as Discord's
- * mobile app marks a backgrounded session away. Idle never ends presence: the device stays
- * listed until it stops checking in.
+ * counts as input. With hiddenIsIdle (phones), a page hidden for HIDDEN_AWAY_AFTER_MS is idle:
+ * a switch to another app and back within it changes nothing. Idle never ends presence: the
+ * device stays listed until it stops checking in.
  *
  * Input is what a person does: pointer, key, wheel, touch. `scroll` is not listened for: a list
  * pinned to its newest row scrolls itself, and a person's scroll arrives as wheel, touch, key
@@ -11,6 +11,8 @@
  */
 
 export const AWAY_AFTER_MS = 5 * 60 * 1000
+// Below presence_state's 150 s live window.
+export const HIDDEN_AWAY_AFTER_MS = 120 * 1000
 const CHECK_INTERVAL_MS = 30 * 1000
 const INPUT_EVENTS = ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchstart'] as const
 
@@ -24,6 +26,8 @@ class ActivityTracker extends EventTarget {
   private hiddenIsIdle = false
   private tracking = false
   private timer: ReturnType<typeof setInterval> | null = null
+  private hiddenSince: number | null = null
+  private hiddenTimer: ReturnType<typeof setTimeout> | null = null
   private pointerX: number | null = null
   private pointerY: number | null = null
   private readonly onInput = (event: Event) => {
@@ -38,8 +42,13 @@ class ActivityTracker extends EventTarget {
     this.markActive()
   }
   private readonly onVisibility = () => {
-    if (document.visibilityState === 'visible') this.markActive()
-    else this.check()
+    if (document.visibilityState === 'visible') {
+      this.clearHidden()
+      this.markActive()
+    } else {
+      this.markHidden()
+      this.check()
+    }
   }
 
   startTracking(options: { hiddenIsIdle?: boolean } = {}): void {
@@ -48,6 +57,7 @@ class ActivityTracker extends EventTarget {
     this.tracking = true
     this.lastActivity = Date.now()
     this.idle = false
+    if (document.visibilityState === 'hidden') this.markHidden()
     for (const name of INPUT_EVENTS) {
       document.addEventListener(name, this.onInput, { passive: true, capture: true })
     }
@@ -65,6 +75,7 @@ class ActivityTracker extends EventTarget {
     document.removeEventListener('visibilitychange', this.onVisibility)
     if (this.timer) clearInterval(this.timer)
     this.timer = null
+    this.clearHidden()
     this.idle = false
   }
 
@@ -87,9 +98,24 @@ class ActivityTracker extends EventTarget {
     this.check()
   }
 
+  private markHidden(): void {
+    if (this.hiddenSince !== null) return
+    this.hiddenSince = Date.now()
+    if (this.hiddenIsIdle) this.hiddenTimer = setTimeout(() => this.check(), HIDDEN_AWAY_AFTER_MS)
+  }
+
+  private clearHidden(): void {
+    this.hiddenSince = null
+    if (this.hiddenTimer) clearTimeout(this.hiddenTimer)
+    this.hiddenTimer = null
+  }
+
   private check(): void {
-    const away = Date.now() - this.lastActivity >= AWAY_AFTER_MS
-    this.setIdle(away || (this.hiddenIsIdle && document.visibilityState === 'hidden'))
+    const now = Date.now()
+    const away = now - this.lastActivity >= AWAY_AFTER_MS
+    const backgrounded = this.hiddenIsIdle && this.hiddenSince !== null
+      && now - this.hiddenSince >= HIDDEN_AWAY_AFTER_MS
+    this.setIdle(away || backgrounded)
   }
 
   private setIdle(idle: boolean): void {
