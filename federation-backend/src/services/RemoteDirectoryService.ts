@@ -53,6 +53,8 @@ const PEER_REFRESH_BATCH = 5;
 const PEER_RECHECK_MS = 24 * 3600_000;
 /** Peers seen within this window are refreshed. */
 const PEER_ACTIVE_MS = 30 * 24 * 3600_000;
+/** A peer whose NodeInfo went unanswered is read again this long after. */
+const PEER_RETRY_MS = 3600_000;
 
 export interface RemoteDirectoryEntry {
   /** Group actor id; joined through POST /servers/join. */
@@ -344,14 +346,19 @@ export async function readDirectoryPage(
 }
 
 let refreshing: Promise<void> | null = null;
+/** Peers whose NodeInfo went unanswered, by the time of that read; lookupDirectory records answers only. */
+const unanswered = new Map<string, number>();
 
 /**
  * Reads the NodeInfo of up to PEER_REFRESH_BATCH peers that run Harmony or published a
  * directory before, seen within PEER_ACTIVE_MS, whose directory was last read PEER_RECHECK_MS
- * ago or never.
+ * ago or never, leaving out those whose NodeInfo went unanswered within PEER_RETRY_MS.
  */
 export function refreshPeerDirectories(now = Date.now()): Promise<void> {
   refreshing ??= (async () => {
+    for (const [domain, at] of unanswered) {
+      if (now - at >= PEER_RETRY_MS) unanswered.delete(domain);
+    }
     const { data, error } = await getSupabaseClient()
       .from('federated_instances')
       .select('domain, metadata')
@@ -371,12 +378,14 @@ export function refreshPeerDirectories(now = Date.now()): Promise<void> {
       })
       .map((row: any) => normalizeDirectoryDomain(row.domain))
       .filter((d): d is string => !!d && !isOwnDomain(d) && !BlockedInstancesCache.isBlocked(hostnameOf(d)))
+      .filter((d) => !unanswered.has(d))
       .slice(0, PEER_REFRESH_BATCH);
     await Promise.all(due.map(async (domain) => {
       try {
         validateExternalHostname(hostnameOf(domain));
-        await lookupDirectory(domain, { fresh: true });
+        if ((await lookupDirectory(domain, { fresh: true })).status === 'unreachable') unanswered.set(domain, now);
       } catch (err) {
+        unanswered.set(domain, now);
         logger.debug(`Directory of ${domain} not refreshed: ${(err as Error)?.message ?? err}`);
       }
     }));

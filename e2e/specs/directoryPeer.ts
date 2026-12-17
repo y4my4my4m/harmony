@@ -40,6 +40,8 @@ export interface DirectoryPeer {
   groupUrl(id: string): string
   channelId(id: string): string
   requests: PeerRequest[]
+  /** Answers the GETs held so far and every one after. */
+  release(): void
   stop(): Promise<void>
 }
 
@@ -55,8 +57,8 @@ function hostHolds(ip: string): Promise<boolean> {
   })
 }
 
-/** `name` is NodeInfo metadata.nodeName. */
-export async function startDirectoryPeer(groups: PeerGroup[], opts: { name?: string } = {}): Promise<DirectoryPeer> {
+/** `name` is NodeInfo metadata.nodeName. `held` holds every GET until release(). */
+export async function startDirectoryPeer(groups: PeerGroup[], opts: { name?: string; held?: boolean } = {}): Promise<DirectoryPeer> {
   const subnet = process.env.E2E_PEER_SUBNET ?? '198.51.100.0/24'
   const ip = `${subnet.split('/')[0].split('.').slice(0, 3).join('.')}.1`
   const network = `${process.env.E2E_PROJECT ?? 'hme2e'}-directory-peer`
@@ -78,6 +80,8 @@ export async function startDirectoryPeer(groups: PeerGroup[], opts: { name?: str
   ], { stdio: 'ignore' })
 
   const requests: PeerRequest[] = []
+  let held = opts.held === true
+  const waiting: Array<() => void> = []
   const channelIds = new Map(groups.map((g) => [g.id, crypto.randomUUID()]))
   const groupKey = crypto.generateKeyPairSync('rsa', {
     modulusLength: 2048,
@@ -151,12 +155,17 @@ export async function startDirectoryPeer(groups: PeerGroup[], opts: { name?: str
         res.writeHead(202, { 'Content-Type': 'application/json' }).end('{}')
         return
       }
-      const route = routes(req.url ?? '')
-      if (!route) {
-        res.writeHead(404).end()
-        return
+      const answer = () => {
+        if (res.destroyed) return
+        const route = routes(req.url ?? '')
+        if (!route) {
+          res.writeHead(404).end()
+          return
+        }
+        res.writeHead(200, { 'Content-Type': route.type }).end(JSON.stringify(route.body))
       }
-      res.writeHead(200, { 'Content-Type': route.type }).end(JSON.stringify(route.body))
+      if (held) waiting.push(answer)
+      else answer()
     })
   })
   await new Promise<void>((resolve) => server.listen(0, ip, resolve))
@@ -167,7 +176,14 @@ export async function startDirectoryPeer(groups: PeerGroup[], opts: { name?: str
     groupUrl,
     channelId: (id: string) => channelIds.get(id) ?? '',
     requests,
+    release() {
+      held = false
+      for (const answer of waiting.splice(0)) answer()
+    },
     async stop() {
+      held = false
+      waiting.length = 0
+      server.closeAllConnections()
       await new Promise<void>((resolve) => server.close(() => resolve()))
       fs.rmSync(dir, { recursive: true, force: true })
       if (created) {

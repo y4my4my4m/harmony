@@ -16,6 +16,11 @@
 // - With GET /directory/servers stubbed: an instance that answers after Load more still shows its
 //   servers above the rows already shown (the rows on screen are read again from the top), and
 //   a failed read for a new filter shows the error, not the previous filter's servers.
+// - An instance that does not answer (a second directoryPeer holding every request) delays no
+//   answer: the servers already read show at once and the instance is named as not answering,
+//   and once its NodeInfo went unanswered the next open does not read it again.
+// - With GET /directory/servers stubbed: an instance still read after 9 s joins the list when it
+//   answers.
 
 import { test, expect, type Locator, type Page, type Route } from '@playwright/test'
 import crypto from 'node:crypto'
@@ -267,4 +272,103 @@ test('an instance that answers late shows above the rows already loaded; a faile
     await expect(cards.first()).toContainText('Zed Lounge')
     await expect(error).toHaveCount(0)
   })
+})
+
+test('an instance that does not answer holds no answer: the servers read show at once, now and on the next NodeInfo check', async ({ page }) => {
+  test.setTimeout(150_000)
+  const quiet = await startDirectoryPeer([{ id: crypto.randomUUID(), name: 'Quiet Cove', memberCount: 40 }], { name: 'Quiet Shore', held: true })
+  const row = (checked: boolean) => ({
+    server_directory: `https://${quiet.domain}/servers/directory`,
+    ...(checked ? { directory_checked_at: new Date().toISOString() } : {}),
+  })
+  const directories = '/api/federation/directory/servers'
+  /** Opens Other instances; ms from the first merged-list request to its answer. */
+  async function timedOpen(): Promise<{ dialog: Locator; ms: number }> {
+    const sent = page.waitForRequest((r) => r.url().includes(directories), { timeout: 30000 }).then(() => Date.now())
+    const answered = page.waitForResponse((r) => r.url().includes(directories), { timeout: 30000 }).then(() => Date.now())
+    const dialog = await openOtherInstances(page)
+    return { dialog, ms: (await answered) - (await sent) }
+  }
+  async function close(dialog: Locator) {
+    await page.keyboard.press('Escape')
+    await expect(dialog).toBeHidden()
+  }
+  try {
+    await backend.route(page)
+    await signIn(page, user)
+    await page.goto(`/chat/${home.id}/${home.generalChannelId}`)
+
+    await test.step('the known instance is read', async () => {
+      const dialog = await openOtherInstances(page)
+      await expect(dialog.getByTestId('remote-directory-server')).toHaveCount(2, { timeout: 30000 })
+      await close(dialog)
+    })
+
+    await admin.from('federated_instances').delete().eq('domain', quiet.domain)
+    const { error } = await admin.from('federated_instances').insert({
+      domain: quiet.domain, software: 'harmony', last_seen_at: new Date().toISOString(), metadata: row(true),
+    })
+    if (error) throw new Error(`quiet instance: ${error.message}`)
+
+    await test.step('a new instance that does not answer: the servers read show at once, then it is named', async () => {
+      const { dialog, ms } = await timedOpen()
+      // The backend waits up to 5 s for an instance it holds nothing of; with servers in hand, not at all.
+      expect(ms).toBeLessThan(3_000)
+      await expect(dialog.getByTestId('remote-directory-server')).toHaveCount(2)
+      await expect(dialog.getByRole('status').filter({ hasText: 'Still reading 1 instance' })).toBeVisible()
+      await expect(dialog.getByTestId('remote-directory-partial'))
+        .toHaveText("1 instance didn't answer, so its servers aren't shown.", { timeout: 30000 })
+      await expect(dialog.getByTestId('remote-directory-server')).toHaveCount(2)
+      await close(dialog)
+    })
+
+    await test.step('its NodeInfo due again and unanswered once, the next open waits for nothing', async () => {
+      const { error: due } = await admin.from('federated_instances').update({ metadata: row(false) }).eq('domain', quiet.domain)
+      if (due) throw new Error(`quiet instance due: ${due.message}`)
+      const first = await timedOpen()
+      await expect(first.dialog.getByTestId('remote-directory-server')).toHaveCount(2)
+      await close(first.dialog)
+      // NodeInfo reads end after 5 s; the listing above waited 4 s of it.
+      await page.waitForTimeout(3_000)
+      const next = await timedOpen()
+      expect(next.ms).toBeLessThan(3_000)
+      await expect(next.dialog.getByTestId('remote-directory-server')).toHaveCount(2)
+      await expect(next.dialog.getByTestId('remote-directory-partial')).toBeVisible()
+      await close(next.dialog)
+    })
+  } finally {
+    quiet.release()
+    await admin.from('federated_instances').delete().eq('domain', quiet.domain)
+    await quiet.stop()
+  }
+})
+
+test('servers of an instance read for longer than 9 seconds join the list when it answers', async ({ page }) => {
+  test.setTimeout(120_000)
+  const domain = `slow-${crypto.randomUUID().slice(0, 8)}.e2e.test`
+  const entry = (name: string, members: number) => ({
+    id: `https://${domain}/servers/${crypto.randomUUID()}`, name, summary: '', icon: null, memberCount: members,
+    handle: null, category: null, instance: { domain, name: null, icon: null },
+  })
+  const first = entry('First Light', 10)
+  const late = entry('Late Tide', 90)
+  let reads = 0
+  await backend.route(page)
+  await page.route('**/api/federation/directory/servers**', (route: Route) => {
+    // The fifth read is the fourth reread, 12 s after the first read.
+    const answered = ++reads >= 5
+    const items = answered ? [late, first] : [first]
+    return route.fulfill({ json: {
+      items, total: items.length, nextOffset: null, instances: answered ? 2 : 1, pending: answered ? 0 : 1, failed: [], federationOff: false,
+    } })
+  })
+  await signIn(page, user)
+  await page.goto(`/chat/${home.id}/${home.generalChannelId}`)
+  const dialog = await openOtherInstances(page)
+  const cards = dialog.getByTestId('remote-directory-server')
+  await expect(cards).toHaveCount(1, { timeout: 30000 })
+  await expect(dialog.getByRole('status').filter({ hasText: 'Still reading 1 instance' })).toBeVisible()
+  await expect(cards.first()).toContainText(late.name, { timeout: 30000 })
+  await expect(cards).toHaveCount(2)
+  await expect(dialog.getByRole('status').filter({ hasText: 'Still reading' })).toHaveCount(0)
 })

@@ -162,6 +162,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- **Other instances opens at once.** Discover communities waited up to 5 seconds for any known
+  instance whose servers it did not hold yet, and up to 4 more for one whose NodeInfo did not
+  answer, on every open while such an instance stayed down. The servers already read now show at
+  once, and an instance that does not answer is read again after an hour, not each time. The app
+  reads the list again for up to a minute, not 9 seconds, while instances are still being read, so
+  a slow instance's servers join it when it answers.
 - **Message someone from another instance from their profile.** The profile card and the member
   menu offered **Send message** to accounts of this instance only, though direct messages reach
   other instances. Both offer it to remote accounts now, while the instance federates outbound; an
