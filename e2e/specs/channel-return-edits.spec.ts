@@ -33,6 +33,7 @@ import {
 } from './harness'
 import { FakeRealtime } from './fakeRealtime'
 
+const BASE_URL = process.env.BASE_URL || 'http://localhost:5173'
 const admin = adminClient()
 let owner: SpecUser
 let member: SpecUser
@@ -326,7 +327,7 @@ for (const [where, index] of [['not loaded', 5], ['already loaded', 62]] as cons
   const old = await bulk('old', 70, 600)
   const { error: linkError } = await admin.from('messages').insert({
     channel_id: beta, user_id: owner.id,
-    content: [{ type: 'text', text: 'look at ' }, { type: 'url', url: `${process.env.BASE_URL}/chat/${server.id}/${long}?messageId=${old[index]}` }],
+    content: [{ type: 'text', text: 'look at ' }, { type: 'url', url: `${BASE_URL}/chat/${server.id}/${long}?messageId=${old[index]}` }],
   })
   if (linkError) throw new Error(`link: ${linkError.message}`)
 
