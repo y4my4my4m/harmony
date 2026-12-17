@@ -5,7 +5,7 @@
  *   1. Finds all live (not deleted) non-local posts with an ap_id
  *   2. Re-fetches each from its ap_id; the document must be that post, served from that id,
  *      by the stored author (backfillPostContent.ts)
- *   3. Re-converts content with noteToContent()
+ *   3. Re-converts content with noteToContent() and media with extractMediaAttachments()
  *   4. Runs link preview enrichment on live posts with URLs
  *
  * Usage:

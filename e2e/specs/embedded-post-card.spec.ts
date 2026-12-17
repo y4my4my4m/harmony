@@ -319,6 +319,10 @@ test('a PeerTube link is a card that plays the video and takes a reply, a favour
     await editor.click()
     await page.keyboard.press('End')
     await page.keyboard.type(`nice one ${marker}`)
+    // The card is narrower than the toolbar: its buttons wrap inside it.
+    const submit = await video.getByTestId('compose-submit').boundingBox()
+    const within = await video.boundingBox()
+    expect(submit!.x + submit!.width).toBeLessThanOrEqual(within!.x + within!.width - 8)
     await video.getByTestId('compose-submit').click()
 
     await expect.poll(async () => (await viewerPosts((q) => q.eq('in_reply_to', videoPostId))).length, { timeout: 30000 }).toBe(1)

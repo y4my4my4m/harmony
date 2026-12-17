@@ -261,7 +261,7 @@ On the host, a post a message opens settles with that message, which may be anot
 | `GET /users/<username>` | `Person` actor |
 | `GET /users/<username>/outbox` | `OrderedCollection` of the account's public and unlisted posts: `Create` for posts, `Announce` for boosts, under the ids their deliveries carry |
 | `GET /users/<username>/activities/<uuid>` | The `Create` of a public or unlisted post, its id `https://<domain>/users/<username>/activities/<post uuid>` |
-| `GET /activities/<uuid>` | The `Announce` of a public or unlisted boost, its id `https://<domain>/activities/<boost uuid>` |
+| `GET /activities/<uuid>` | The `Announce` of a public or unlisted boost, its id `https://<domain>/activities/<boost uuid>`. Apps before 1.9.10 named a boost and a quote `https://<domain>/activities/<uuid>` with a uuid of their own: that address answers too, with the boost's `Announce`, or with the quote's `Note` as `/posts/<uuid>` serves it (410 once deleted, 404 to a reader the post is not for). |
 | `GET /users/<username>/followers`, `/following` | `OrderedCollection` of actor ids, accepted follows only |
 | `GET /users/<username>/featured` | `OrderedCollection` of up to 10 pinned public or unlisted posts, as embedded `Note`s |
 | `GET /users/<username>/inbox` | The account's received activities, to its owner or an instance admin signed in to Harmony; an empty collection to anyone else |
@@ -581,7 +581,9 @@ A `Video` is recognised by its type, whatever host serves it. It is stored as a 
 | `url` of `text/html` | `posts.url`, the watch page. It is not repeated in the content. |
 | `isLiveBroadcast: true`, or no file as above | No player: the widest `icon` as an image, and the watch page as a link after the body |
 
-The post plays in Harmony's player from those files, in a `<video>` element whose `<source>` list is `sources`. PeerTube's embed page (`embedUrl`) is not framed: a `Video` can name any host, and a frame would run that host's script inside the apps. A browser without HLS plays the MP4 file. Firefox reads a fragmented file without a duration; the player takes the stored `duration`.
+The post plays in Harmony's player from those files, in a `<video>` element whose `<source>` list is `sources`. PeerTube's embed page (`embedUrl`) is not framed: a `Video` can name any host, and a frame would run that host's script inside the apps. A browser without HLS plays the MP4 file. Firefox reads a fragmented file without a duration; the player takes the stored `duration`. Where every file is a playlist, in a browser without HLS, the post shows the poster with a link to the watch page.
+
+A `Video` stored before 1.9.10 holds its thumbnail and its page link. It is rewritten with its attachment the next time its counts are read from its origin, which happens when the post is shown: the document must have the stored `id`, be served from it and name the stored author. The page link's preview goes with the link, and `updated_at` is kept. `npm run backfill-posts` in `federation-backend` re-reads every stored remote post at once, content and media.
 
 Timelines, threads, profiles and chat messages draw the stored post with one component, so the video plays the same in each. A link to a video in a chat message is previewed as a fediverse post (`provider: "fediverse-post"`, `fediverse.platform` the NodeInfo software name of the link's origin), and the message shows the stored post with its actions. A link preview reads any post object through the same conversion as the inbox. Its card names the author only when the object was served from its own id, read there once when the link serves it from another URL, and that account is on the object's host.
 

@@ -2909,7 +2909,7 @@ async function main() {
     await caseRemoteReactionCounts(db, peer, localUrl)
     await caseDocumentCache(db, localUrl)
     await runOutboundFederationCases({
-      db, peer, localUrl, env, backendRoot: BACKEND_ROOT, instanceDomain: INSTANCE_DOMAIN,
+      db, peer, localUrl, get, env, backendRoot: BACKEND_ROOT, instanceDomain: INSTANCE_DOMAIN,
       alice: { id: ALICE, auth: ALICE_AUTH }, remote: REMOTE, userToken,
       verifySignature: backend.verifySignature, assert, eq, fail,
     })

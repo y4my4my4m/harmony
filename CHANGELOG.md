@@ -86,8 +86,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   yourself. A reply arrives under the video as a comment and a favourite as a like. A boost shows the
   video to your followers; PeerTube counts shares from channels only. PeerTube has no emoji
   reactions, so a reaction there counts as the like. Videos of PeerTube accounts you follow play on
-  the timeline the same way. A live stream, and a video your browser cannot play, shows its
-  thumbnail and a link. See
+  the timeline the same way. One stored by an earlier version shows its thumbnail once more, then
+  its player. A live stream, and a video your browser cannot play, shows its thumbnail and a link. See
   [Fediverse posts and PeerTube videos](https://docs.mony.lol/use/messages#fediverse-posts-and-peertube-videos).
 - **Drive links reach members on other instances.** A link to a Drive file posted in a channel shows
   members on other Harmony instances the file itself, as it shows members here, while the file is
@@ -184,6 +184,18 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   its channel as authors, and a video read that way was refused; only videos pushed by an account
   you follow arrived. A video is stored under its account, and PeerTube accounts and channels show
   their avatar.
+- **Boosts and quotes answer at their address.** The app named each boost and each quote
+  `/activities/<id>` with an id of its own, and that address answered 404: a server that fetches
+  what it is sent, to check a quote or to show a boost someone forwarded, found nothing. The server
+  names them now, a boost `/activities/<post id>` and a quote `/posts/<post id>`, and the addresses
+  of the boosts and quotes already sent answer too.
+- **The post composer keeps its buttons inside the window.** Typing shows the character counter,
+  which pushed **Post** against the window's edge and **Quote** past it. The window is 40 px wider,
+  and where the row still does not fit (longer button labels, the reply box under a post in a chat
+  message) the counter and the buttons take a second row.
+- **ALT no longer covers a video's play button.** On a video with a description, played in its
+  post, the **ALT** badge lay on the play button. It stands at the top of the video, and the
+  description opens there, clear of the controls.
 - **Messages from a third instance reach every member instance.** A message posted in a server by
   someone whose instance does not host it named its channel under that instance's own address, and
   the other member instances refused the host's relay of it. A channel message now names its server

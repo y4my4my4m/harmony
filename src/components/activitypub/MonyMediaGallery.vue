@@ -36,7 +36,7 @@
       v-for="(media, index) in mediaAttachments"
       :key="media.id"
       class="media-item"
-      :class="{ 'media-item-clickable': shouldOpenLightbox(media) }"
+      :class="{ 'media-item-clickable': shouldOpenLightbox(media), 'media-item--player': playsInPlace(media) }"
       :inert="concealed || undefined"
       :aria-hidden="concealed ? 'true' : undefined"
     >
@@ -358,6 +358,11 @@ function shouldOpenLightbox(media: MediaAttachment): boolean {
   return true;
 }
 
+/** A single video, drawn with its controls; an unplayable one is a poster without any. */
+function playsInPlace(media: MediaAttachment): boolean {
+  return isVideoMedia(media) && !unplayable(media) && !shouldOpenLightbox(media);
+}
+
 function toLightboxMedia(media: MediaAttachment): LightboxMedia {
   const alt = mediaName(media);
   if (!isVideoMedia(media)) return { url: media.url, type: 'image', alt, name: media.filename || undefined };
@@ -649,6 +654,18 @@ const openMedia = (index: number, origin?: HTMLVideoElement) => {
   cursor: pointer;
 }
 
+/* A video played in place has its controls along the bottom, native or Harmony's: the badge
+   and the description it opens stand at the top. */
+.media-item--player .alt-badge {
+  top: 8px;
+  bottom: auto;
+}
+
+/* Beside the hide button of a sensitive gallery: 8px inset, 32px button, 8px gap. */
+.media-gallery:has(.sensitive-hide-btn) .media-item--player .alt-badge {
+  left: 48px;
+}
+
 .sensitive-overlay:focus-visible,
 .sensitive-hide-btn:focus-visible,
 .alt-badge:focus-visible {
@@ -668,5 +685,13 @@ const openMedia = (index: number, origin?: HTMLVideoElement) => {
   font-size: 0.875rem;
   max-height: 100%;
   overflow-y: auto;
+}
+
+/* Under the badge at the top; the lower half stays the player's. */
+.media-item--player .media-description {
+  top: 0;
+  bottom: auto;
+  padding: 2.25rem 0.75rem 0.75rem;
+  max-height: 50%;
 }
 </style>

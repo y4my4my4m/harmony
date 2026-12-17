@@ -4,6 +4,8 @@
 //   - /w/<shortUUID> and /videos/watch/<uuid> lead to the same post;
 //   - a Video the account pushes (a follower's timeline) and one the channel announces are
 //     stored the same way, the announced one with the channel's boost;
+//   - a Video row as 1.9.9 stored it (thumbnail and page link) gets its player from the
+//     counts read made when the post is shown;
 //   - a local account's reply, favourite and boost of that post reach the instance, and
 //     pass the checks PeerTube's inbox applies (federation-backend/src/__tests__/helpers/
 //     peertubeRules.ts): the reply is the comment PeerTube fetches from its id, the
@@ -298,7 +300,7 @@ export async function casePeerTube(ctx: PeerTubeContext): Promise<void> {
         await new Promise((r) => setTimeout(r, 5000))
       }
     }
-    const playable = 'id, ap_type, media_attachments, author:profiles!posts_author_id_fkey(federated_id)'
+    const playable = 'id, ap_type, content, metadata, created_at, updated_at, media_attachments, author:profiles!posts_author_id_fkey(federated_id)'
     const stored = async (apId: string) => {
       for (let i = 0; i < 40; i++) {
         const { data } = await db.from('posts').select(playable).eq('ap_id', apId).maybeSingle()
@@ -337,6 +339,30 @@ export async function casePeerTube(ctx: PeerTubeContext): Promise<void> {
     assert(boostRow, 'the channel\'s boost of it is stored')
     if (boostRow) postIds.unshift(boostRow.id)
     eq(boostRow?.author?.federated_id, f.channelUrl, 'as the channel\'s')
+
+    // A row of 1.9.9: the thumbnail as an image, the watch page as a link with its preview.
+    const oldAt = fixtures.peertubeFixture(tube.base, crypto.randomUUID(), 'storedBeforeShortId')
+    tube.addVideo(oldAt, { name: 'Stored before the player' })
+    const old = await db.from('posts').insert({
+      author_id: author.id, ap_id: oldAt.videoUrl, ap_type: 'Video', url: oldAt.watchUrl, visibility: 'public', is_local: false,
+      content: [{ type: 'text', text: 'Stored before the player' }, { type: 'url', url: oldAt.watchUrl }],
+      media_attachments: [{ type: 'Image', mediaType: 'image/jpeg', url: oldAt.thumbnailUrl, description: 'Stored before the player' }],
+      metadata: { embeds: { [oldAt.watchUrl]: { url: oldAt.watchUrl, title: 'Stored before the player' } } },
+      created_at: new Date(Date.now() - 86_400_000).toISOString(),
+    }).select('id').single()
+    if (old.error || !old.data) return void ctx.fail('seed a Video row as 1.9.9 stored it', old.error?.message)
+    postIds.push(old.data.id)
+    const counts = await ctx.post(`${ctx.localUrl}/fetch-reactions`, { 'Content-Type': 'application/json' },
+      JSON.stringify({ post_ap_id: oldAt.videoUrl, post_id: old.data.id }))
+    eq(counts.status, 200, 'the counts of the old row are read, as when it is shown')
+    const upgraded = await stored(oldAt.videoUrl)
+    eq(upgraded?.media_attachments?.length, 1, 'the old row keeps one attachment')
+    eq(upgraded?.media_attachments?.[0]?.type, 'Video', 'now the video')
+    eq(upgraded?.media_attachments?.[0]?.url, oldAt.fragmentUrl(720), 'playable')
+    eq(upgraded?.media_attachments?.[0]?.preview_url, oldAt.thumbnailUrl, 'with the thumbnail as its poster')
+    eq((upgraded?.content as any[] | undefined)?.some((part) => part.type === 'url'), false, 'and without the page link')
+    eq(Object.keys(upgraded?.metadata?.embeds ?? { missing: 1 }).length, 0, 'or its preview')
+    eq(upgraded?.updated_at, upgraded?.created_at, 'and does not read as edited')
 
     // Reply -> comment.
     const reply = await alice.from('posts').insert({
@@ -381,7 +407,6 @@ export async function casePeerTube(ctx: PeerTubeContext): Promise<void> {
     // Boost -> Announce.
     const boost = await alice.from('posts').insert({
       author_id: ctx.ids.alice, visibility: 'public', is_local: true, is_federated: true,
-      ap_id: `https://${ctx.instanceDomain}/activities/${crypto.randomUUID()}`,
       content: [{ type: 'text', text: '' }],
       metadata: { reblog_of: video.id },
     }).select('id').single()

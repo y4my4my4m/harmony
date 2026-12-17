@@ -983,9 +983,8 @@ export class ActivityPubService {
       }
     }
 
-    // reblogs_count is recomputed by counting posts rows, and ap_id is a fresh
-    // uuid per call, so a second insert raises no unique violation and just
-    // raises the count. Reuse the boost already held.
+    // reblogs_count is recomputed by counting posts rows; a second insert would
+    // raise the count. Reuse the boost already held.
     const [existingBoostId] = await this.findOwnBoostPostIds(actualOriginalId, profileId);
     if (existingBoostId) {
       const { data: existingBoost } = await supabase
@@ -998,17 +997,16 @@ export class ActivityPubService {
       return existingBoost;
     }
 
-    const ap_id = `${this.instanceUrl}/activities/${crypto.randomUUID()}`;
-
     // The database copies content, visibility, the reblog snapshot, the author and
-    // the conversation fields from the original (guard_post_client_write).
+    // the conversation fields from the original (guard_post_client_write). The server
+    // names the Announce /activities/<row id> when it federates it: an id made here
+    // would not be the row's and would not resolve.
     const reblogPost = {
       author_id: profileId,
       content: originalPost.content,
       visibility: originalPost.visibility,
       is_local: true,
       is_federated: true,
-      ap_id: ap_id,
       metadata: { reblog_of: actualOriginalId }
     };
 
@@ -1058,17 +1056,15 @@ export class ActivityPubService {
 
     const parsedContent = await this.formatPostContent(userContent);
 
-    const ap_id = `${this.instanceUrl}/activities/${crypto.randomUUID()}`;
-    
     // The quote text is the post's content; the database adds the original's
-    // snapshot, author and conversation fields (guard_post_client_write).
+    // snapshot, author and conversation fields (guard_post_client_write). The server
+    // names the Note /posts/<row id>, as any post.
     const quotePost = {
       author_id: profileId,
       content: parsedContent,
       visibility: visibility,
       is_local: true,
       is_federated: true,
-      ap_id: ap_id,
       content_warning: contentWarning,
       is_sensitive: isSensitive,
       metadata: { 

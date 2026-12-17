@@ -1117,10 +1117,12 @@ watch(() => props.replyToPost, (replyPost) => {
   padding: 1rem;
 }
 
+/* 640px: the toolbar with the character counter, Cancel and the widest submit label
+   (Quote) is 512px, and the body pads the dialog by 118px. */
 .composer-modal {
   background-color: var(--background-primary);
   border-radius: 1rem;
-  max-width: 600px;
+  max-width: 640px;
   width: 100%;
   max-height: calc(90 * var(--app-vh));
   overflow-y: auto;
@@ -1409,10 +1411,13 @@ watch(() => props.replyToPost, (replyPost) => {
   stroke: var(--error);
 }
 
+/* One row where it fits. The counter, the draft note and longer labels widen the action
+   group: it then takes a second row, at the right, and never leaves its container. */
 .compose-options {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   gap: 0.5rem;
   margin-top: 0.5rem;
 }
@@ -1426,7 +1431,8 @@ watch(() => props.replyToPost, (replyPost) => {
 .option-group {
   display: flex;
   align-items: center;
-  gap: 0.5rem;
+  gap: 0.25rem;
+  margin-right: auto;
 }
 
 .action-group {
@@ -1719,6 +1725,7 @@ watch(() => props.replyToPost, (replyPost) => {
   .compose-options {
     flex-wrap: wrap;
     align-items: center;
+    justify-content: flex-start;
     column-gap: 0.25rem;
     row-gap: 0.5rem;
   }

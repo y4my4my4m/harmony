@@ -69,7 +69,6 @@ async function localQuote(text: string): Promise<string> {
     visibility: 'public',
     is_local: true,
     is_federated: true,
-    ap_id: `https://${domain}/activities/${crypto.randomUUID()}`,
     metadata: { reblog_of: quotedId, is_quote: true },
   }).select('id').single()
   if (error || !data) throw new Error(`local quote: ${error?.message}`)
@@ -125,6 +124,9 @@ test('a quote of your post notifies you and opens the quote', async ({ page }) =
   await quoteNotification(localId)
   await quoteNotification(remoteId)
 
+  // deliver finds a module by its resource entry; the buffer holds 250 by default and the dev
+  // server serves more than that unbundled.
+  await page.addInitScript(() => performance.setResourceTimingBufferSize(5000))
   await signIn(page, reader)
   await openChannel(page, server.id, server.generalChannelId)
 

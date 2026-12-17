@@ -51,6 +51,8 @@ describe('MonyMediaGallery with an HLS-only video', () => {
     expect(link.attributes('aria-label')).toBe('embeds.playOnSite:{"site":"tube.test"}')
     expect(link.get('img').attributes('src')).toBe(POSTER)
     expect(w.find('.media-download-overlay').exists()).toBe(false)
+    // No controls: the ALT badge keeps its place at the bottom.
+    expect(w.get('.media-item').classes()).not.toContain('media-item--player')
   })
 
   it('shows the poster without a link when the post names no page', () => {

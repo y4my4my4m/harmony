@@ -6,10 +6,18 @@
 // Both images render blurred, behind the gallery's sensitive overlay and nowhere else,
 // until revealed. The long post renders to its last character.
 //
+// Two more posts hold a video with a description, one of them sensitive. A single video
+// plays in place with its controls along the bottom: its ALT badge and the description it
+// opens stand at the top, clear of the play key, and beside the hide button of a sensitive
+// one.
+//
 // Rows are seeded through the service role; the 3000-character insert itself passes only
 // because max_post_length applies to local rows.
 
 import crypto from 'node:crypto'
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { test, expect, type Locator } from '@playwright/test'
 import { adminClient, createUser, deleteUser, signIn, type SpecUser } from './harness'
 
@@ -29,6 +37,14 @@ const longEnd = `long end ${marker}`
 const longText = `${longStart} ${'x'.repeat(3000 - longStart.length - longEnd.length - 2)} ${longEnd}`
 
 const imagePart = { type: 'file', url: imageUrl, fileType: 'image', mimeType: 'image/webp', altText: 'avatar' }
+
+// The 6 s VP9/Opus WebM clip, routed at the URL the video rows name.
+const CLIP = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '../fixtures/clip-6s.webm'))
+const clipUrl = `https://${domain}/media/clip-${marker}.webm`
+const videoText = `clip with a description ${marker}`
+const sensitiveVideoText = `sensitive clip ${marker}`
+const videoAlt = 'Colour bars with a running clock'
+const videoRow = { type: 'Document', mediaType: 'video/webm', url: clipUrl, description: videoAlt, width: 320, height: 240 }
 
 test.beforeAll(async () => {
   reader = await createUser(admin, 'rpost')
@@ -70,6 +86,10 @@ test.beforeAll(async () => {
       is_sensitive: true,
     }),
     remotePost('long', 10, { content: [{ type: 'text', text: longText }] }),
+    remotePost('video', 50, { content: [{ type: 'text', text: videoText }], media_attachments: [videoRow] }),
+    remotePost('sensitive-video', 40, {
+      content: [{ type: 'text', text: sensitiveVideoText }], media_attachments: [videoRow], is_sensitive: true,
+    }),
   ])
   if (postError) throw new Error(`remote posts: ${postError.message}`)
 })
@@ -122,5 +142,68 @@ test('remote sensitive media is blurred until revealed and a long remote post re
   await test.step('content file parts only: blurred until revealed', async () => {
     await expect(postWith(legacyText)).toBeVisible()
     await blurredUntilRevealed(postWith(legacyText))
+  })
+})
+
+test('a described video keeps its play key and controls clear of the ALT badge', async ({ page }) => {
+  test.setTimeout(180_000)
+  await page.route(clipUrl, (route) =>
+    route.fulfill({ status: 200, contentType: 'video/webm', body: CLIP, headers: { 'Accept-Ranges': 'bytes' } }))
+
+  const postWith = (text: string) => page.locator('[data-testid="post-item"]').filter({ hasText: text })
+  const box = async (locator: Locator) => {
+    const b = await locator.boundingBox()
+    if (!b) throw new Error('no box')
+    return b
+  }
+  const overlap = (a: { x: number; y: number; width: number; height: number }, b: typeof a) =>
+    a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height
+
+  await signIn(page, reader)
+  await page.goto('/social/home')
+  await expect(page.locator('[data-testid="timeline-feed"]')).toBeVisible({ timeout: 90000 })
+
+  await test.step('the badge stands clear of the dock, and the play key plays', async () => {
+    const post = postWith(videoText).first()
+    await expect(post).toBeVisible({ timeout: 30000 })
+    const player = post.locator('video.media-video')
+    const badge = post.locator('.alt-badge')
+    await expect(badge).toBeVisible()
+    await post.locator('.media-item').hover()
+    const dock = post.locator('.hv-dock')
+    await expect(dock).toBeVisible()
+    expect(overlap(await box(badge), await box(dock))).toBe(false)
+
+    await post.getByTestId('video-play').click()
+    await expect.poll(() => player.evaluate((el: HTMLVideoElement) => el.currentTime), { timeout: 20000 }).toBeGreaterThan(0.3)
+    await player.evaluate((el: HTMLVideoElement) => el.pause())
+  })
+
+  await test.step('the description opens at the top, the controls stay in reach', async () => {
+    const post = postWith(videoText).first()
+    await post.locator('.alt-badge').click()
+    const description = post.locator('.media-description')
+    await expect(description).toHaveText(videoAlt)
+    await post.locator('.media-item').hover()
+    expect(overlap(await box(description), await box(post.locator('.hv-dock')))).toBe(false)
+    // The badge that opened it closes it: it is not under the description.
+    await post.locator('.alt-badge').click()
+    await expect(description).toHaveCount(0)
+  })
+
+  await test.step('on a sensitive video the badge stands beside the hide button', async () => {
+    const post = postWith(sensitiveVideoText).first()
+    await expect(post).toBeVisible()
+    await post.locator('.sensitive-overlay').click()
+    const hide = post.locator('.sensitive-hide-btn')
+    const badge = post.locator('.alt-badge')
+    await expect(hide).toBeVisible()
+    await expect(badge).toBeVisible()
+    expect(overlap(await box(badge), await box(hide))).toBe(false)
+    await post.locator('.media-item').hover()
+    expect(overlap(await box(badge), await box(post.locator('.hv-dock')))).toBe(false)
+    await post.getByTestId('video-play').click()
+    await expect.poll(() => post.locator('video.media-video').evaluate((el: HTMLVideoElement) => el.currentTime), { timeout: 20000 })
+      .toBeGreaterThan(0.3)
   })
 })
