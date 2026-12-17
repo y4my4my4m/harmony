@@ -165,6 +165,55 @@ describe('updateFaviconBadge', () => {
     expect(revoked).toEqual(['blob:badge-1'])
   })
 
+  it('redraws the badge over a new base', async () => {
+    const mod = await loadModule()
+    const first = await render(mod, 4)
+    first.blob(new Blob(['old-base']))
+    await first.done
+
+    mod.setBaseFavicon('/new-base.png')
+    expect(favicon().href).toBe(new URL('/new-base.png', location.href).href)
+    await flush()
+    expect(pendingImages.map(image => image.src)).toEqual(['/new-base.png'])
+    pendingImages.shift()!.onload!()
+    await flush()
+    pendingBlobs[pendingBlobs.length - 1](new Blob(['new-base']))
+    await flush()
+
+    expect(favicon().href).toBe('blob:badge-2')
+    expect(revoked).toEqual(['blob:badge-1'])
+  })
+
+  it('keeps the badge when the same base is set again', async () => {
+    const mod = await loadModule()
+    mod.setBaseFavicon('/brand.png')
+    const { done, blob } = await render(mod, 4)
+    blob(new Blob(['x']))
+    await done
+
+    mod.setBaseFavicon('/brand.png')
+
+    expect(favicon().href).toBe('blob:badge-1')
+    expect(revoked).toEqual([])
+    expect(toBlob).toHaveBeenCalledTimes(1)
+  })
+
+  it('draws nothing for a new base without unread notifications', async () => {
+    const mod = await loadModule()
+    await mod.updateFaviconBadge(0)
+    mod.setBaseFavicon('/brand.png')
+    await flush()
+
+    expect(favicon().href).toBe(new URL('/brand.png', location.href).href)
+    expect(pendingImages).toEqual([])
+  })
+
+  it('draws on a canvas in CPU memory', async () => {
+    const mod = await loadModule()
+    await render(mod, 1)
+    expect(HTMLCanvasElement.prototype.getContext).toHaveBeenCalledWith('2d', { willReadFrequently: true })
+  })
+
   it('revokes the replaced badge URL', async () => {
     const mod = await loadModule()
     const first = await render(mod, 1)

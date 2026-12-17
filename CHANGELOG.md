@@ -336,6 +336,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   itself is no longer lost while the post's instance is briefly unreachable.
 - **Remote profiles whose server does not answer.** Scrolling to the end shows the error with Retry
   after one round of tries instead of two.
+- **The unread badge on the tab icon.** Drawing it no longer holds up the page while the graphics
+  card is busy, which froze an Android emulator for over 20 seconds. On an instance with its own
+  icon the badge stays when the instance's settings are read again, and a badge still being drawn
+  when the last notification is read no longer comes back. (#236, ZaneH)
 
 ## [1.9.9] - 2026-12-02
 
