@@ -27,12 +27,14 @@ function postTombstone(post: any): Record<string, unknown> {
   };
 }
 
+const UUID = /^[0-9a-f-]{36}$/i;
+
 /**
  * The public or unlisted local post behind an activity id this instance assigned, with its
  * author; null for anything else. A boost when `boost`, else an original.
  */
 async function activityPost(postId: string, boost: boolean): Promise<{ post: any; author: any } | null> {
-  if (!/^[0-9a-f-]{36}$/i.test(postId)) return null;
+  if (!UUID.test(postId)) return null;
   const { data: post } = await getSupabaseClient()
     .from('posts')
     .select('*, author:profiles!posts_author_id_fkey (*)')
@@ -43,6 +45,22 @@ async function activityPost(postId: string, boost: boolean): Promise<{ post: any
     .maybeSingle();
   if (!post?.author || post.author.deleted_at || isBoostPost(post) !== boost) return null;
   return { post, author: post.author };
+}
+
+/**
+ * The local post whose `ap_id` is `https://<domain>/activities/<uuid>`, with its author.
+ * Apps before 1.9.10 named a boost and a quote by a uuid of their own (the database accepts
+ * that form from a client), so the uuid is not the row's id.
+ */
+async function postNamedByActivity(uuid: string): Promise<any | null> {
+  if (!UUID.test(uuid)) return null;
+  const { data: post } = await getSupabaseClient()
+    .from('posts')
+    .select('*, author:profiles!posts_author_id_fkey (*)')
+    .eq('ap_id', `https://${config.INSTANCE_DOMAIN}/activities/${uuid.toLowerCase()}`)
+    .eq('is_local', true)
+    .maybeSingle();
+  return post?.author ? post : null;
 }
 
 /**
@@ -64,13 +82,25 @@ router.get(
 );
 
 /**
- * GET /activities/:postId - the Announce of a public or unlisted boost, at the id its
- * deliveries and the outbox carry. Anything else answers 404.
+ * GET /activities/:postId - what was sent under this id. The Announce of a public or
+ * unlisted boost: the boost row of that id, or the one whose `ap_id` is this address. A post
+ * whose `ap_id` is this address (a quote of an app before 1.9.10) is its Note, served as
+ * /posts/:postId serves it. Anything else answers 404.
  */
 router.get(
   '/activities/:postId',
   asyncHandler(async (req: Request, res: Response) => {
-    const found = await activityPost(req.params.postId, true);
+    let found = await activityPost(req.params.postId, true);
+    if (!found) {
+      const named = await postNamedByActivity(req.params.postId);
+      if (named && !isBoostPost(named)) {
+        await servePostObject(req, res, named.id, null);
+        return;
+      }
+      const served = named && !named.is_deleted && !named.author.deleted_at
+        && (PUBLIC_VISIBILITIES as readonly string[]).includes(named.visibility);
+      if (served) found = { post: named, author: named.author };
+    }
     const target = found ? await loadReblogTarget(found.post) : null;
     if (!found || !target) {
       res.status(404).json({ error: 'Activity not found' });

@@ -283,7 +283,8 @@ docker compose up -d
 | `HARMONY_DOMAIN` | Public domain |
 | `HARMONY_INSTANCE_NAME` | Name the app and other servers show; default the domain |
 | `HARMONY_ADMIN_EMAIL` | Let's Encrypt contact and Web Push (VAPID) contact |
-| `HARMONY_TLS` | `acme` (Let's Encrypt) or `internal` (Caddy's local CA) |
+| `HARMONY_SETUP` | `public` (its own public IP, Let's Encrypt), `tunnel` (a Cloudflare Tunnel) or `lan` (this network only); sets `CADDY_TLS`, except a certificate and key pair there. Unanswered, `CADDY_TLS` stays as written, except the previous `ADMIN_EMAIL`, which follows a new one, and on an install with Caddy's local CA `SETUP` stays unwritten: the installer and `harmony doctor` read the kind from DNS |
+| `HARMONY_TLS` | `acme` (Let's Encrypt) or `internal` (Caddy's local CA); `acme` answers `public`, `internal` keeps a configured `tunnel` or `lan`. Given without `HARMONY_SETUP`, it also replaces a certificate and key pair |
 | `HARMONY_DB_DOMAIN` | API name; default the configured one, else `db.DOMAIN` |
 | `HARMONY_LIVEKIT_DOMAIN` | LiveKit name; default the configured one, else `live.DOMAIN` |
 | `HARMONY_VOICE` | `y` or `n`: LiveKit voice and video |
@@ -323,12 +324,16 @@ keeps every key it finds, adds missing ones, and never regenerates a secret.
 The answers in `.env` (`DOMAIN`, `INSTANCE_NAME`, `ADMIN_EMAIL`,
 `ENABLE_VOICE`, `ENABLE_BOTS`, `ENABLE_DISCORD_BRIDGE`, `ENABLE_MATRIX_BRIDGE`, `ENABLE_ANALYTICS`, `REGISTRATION`,
 `HARMONY_HTTP_PORT`, `HARMONY_HTTPS_PORT`) default to their current values,
-so a hand edit of them stays and takes effect on the next run. The keys below
-are recomputed on every run, and a hand edit of them is lost:
+so a hand edit of them stays and takes effect on the next run. `CADDY_TLS`
+follows the setup answer of `harmony config` and the installer: `ADMIN_EMAIL`
+with `SETUP=public`, else `internal`, a certificate and key pair excepted. A
+run without that answer, such as `harmony update`, keeps it as written and
+absent when absent; only the previous `ADMIN_EMAIL` in it follows a new one.
+The keys below are recomputed on every run, and a hand
+edit of them is lost:
 
 | File | Key | Recomputed from |
 |---|---|---|
-| `.env` | `CADDY_TLS` | `ADMIN_EMAIL`, or `internal` |
 | `.env` | `COMPOSE_PROFILES` | The `ENABLE_*` answers |
 | `.env` | `HARMONY_VERSION` | The checkout's tag, else `edge`; `HARMONY_VERSION` in the command's environment overrides it |
 | `.env` | `SUPABASE_ANON_KEY` | `ANON_KEY` in `supabase/.env` |
@@ -430,8 +435,9 @@ by hand; see [OAuth sign-in](/self-host/oauth).
 | `LIVEKIT_DOMAIN` | `live.DOMAIN` | Host of LiveKit signalling; Caddy defines it only with `ENABLE_VOICE=true` |
 | `INSTANCE_NAME` | `DOMAIN` | Name passed to the web container. `configure.sh` copies it to `federation.env` and uses it as the email sender name |
 | `INSTANCE_NAME_CHOSEN` | unset | `true` when `INSTANCE_NAME` is Harmony by choice; `configure.sh` writes it with that answer and removes it otherwise. Without it, `harmony update` and `harmony config` replace Harmony with the domain |
-| `ADMIN_EMAIL` | none | `configure.sh` writes it to `VAPID_SUBJECT`, and to `CADDY_TLS` with public TLS. The `harmony admin` commands offer it as the default address |
-| `CADDY_TLS` | `internal` | An email address: Let's Encrypt certificates with that contact. `internal`: Caddy's local CA, for LAN installs |
+| `ADMIN_EMAIL` | none | `configure.sh` writes it to `VAPID_SUBJECT`, and to `CADDY_TLS` with public TLS; `harmony update` leaves another address there, and a certificate and key pair. The `harmony admin` commands offer it as the default address |
+| `SETUP` | none | How people reach the server: `public`, `tunnel` or `lan`, the answer to [How will people reach this server?](/self-host/install#the-questions). `configure.sh` sets `CADDY_TLS` from it. On an install that predates it, `configure.sh` writes `public` with Let's Encrypt and leaves it out with Caddy's local CA, which the installer, `harmony config` and `harmony doctor` read as `tunnel` when a Cloudflare Tunnel connector (`cloudflared` run with its `tunnel` command) runs on the server or the domain is a tunnel record set to DNS only, else `lan`. A `CADDY_TLS` edited by hand that contradicts it stays: `public` beside `internal` keeps the local CA and `configure.sh` removes `SETUP`; `tunnel` or `lan` beside an email keeps Let's Encrypt and `configure.sh` writes `public` |
+| `CADDY_TLS` | `internal` | An email address: Let's Encrypt certificates with that contact. `internal`: Caddy's local CA, behind a Cloudflare Tunnel or on a LAN. A certificate and key file pair, as Caddy's `tls` directive takes them: that certificate, which `configure.sh` keeps. Read as Docker Compose reads `.env`: the last `CADDY_TLS=` line counts, and an unquoted ` #` comment, trailing blanks and a CR end the value. `harmony doctor` checks a pair as your own certificate, which Caddy does not renew |
 | `CADDY_TRUSTED_PROXIES` | empty | A proxy with a public address in front of Caddy, space-separated CIDRs. Proxies on private addresses and Cloudflare's edges are built in. See [the client address](/self-host/signup-limits#client-address) |
 | `ENABLE_VOICE` | `false` | `true` defines the LiveKit site in Caddy. `configure.sh` adds the `voice` profile and the LiveKit URLs |
 | `ENABLE_BOTS` | `true` on a new install | `configure.sh` adds the `bots` profile and writes `bot-gateway.env`; `harmony doctor` checks the gateway |
@@ -737,6 +743,7 @@ The gateway stops at start without `SUPABASE_URL` and
 | `WS_MAX_CONNECTIONS_PER_BOT` | `5` | Gateway connections one bot may hold; the identify past it closes with `4029` |
 | `WS_IDENTIFY_TIMEOUT_MS` | `30000` | Time a new gateway connection has to identify, clamped to 1000-60000 ms; past it the connection closes with `4003` |
 | `WS_REVALIDATE_INTERVAL_MS` | `30000` | Interval at which open connections are checked against their bot and token, clamped to 1000-60000 ms |
+| `BOT_GATEWAY_ID` | `default` | Name under which the gateway saves where its thread and forum feeds stopped. Gateways that share a database each need their own |
 | `BRIDGE_HOST_SECRET` | unset | Shared secret of the Discord bridge host; under 32 characters, hosting stays off. Must equal the one in `discord-bridge.env` |
 | `MATRIX_BRIDGE_HOST_SECRET` | unset | Shared secret of the Matrix bridge host; under 32 characters, hosting stays off. Must equal `BRIDGE_HOST_SECRET` in `matrix-bridge.env` |
 | `BRIDGE_CONFIG_POLL_MS` | `5000` | Interval of the bridge configuration poll, clamped to 1000-60000 ms |

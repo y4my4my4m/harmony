@@ -160,7 +160,7 @@ For a subcommand, `data.name` is the command's name and `data.options` holds one
 
 The flag of the callback decides for the answer, including the answer posted after a defer. Each follow-up carries its own flag. Callback answers `204`; the other two answer `200` with the [message object](/build/rest#message-object), or `{ "id", "ephemeral": true, "content", "content_raw" }` for a reply only the member sees.
 
-Public replies are checked like any message the bot posts: the bot needs [`send_messages` and channel access](/build/permissions-rate-limits#channel-access), the instance's length limit applies, and the server's AutoMod judges the reply as the member's own message, so a command cannot post words or links the member could not. A refused reply ends the interaction and the member sees why.
+Public replies are checked like any message the bot posts: the bot needs [`send_messages` and channel access](/build/permissions-rate-limits#channel-access) (in a thread, Send Messages in the channel is enough: the member needed Send Messages in Threads to run the command), the instance's length limit applies, and the server's AutoMod judges the reply as the member's own message, so a command cannot post words or links the member could not. A refused reply ends the interaction and the member sees why.
 
 Without a callback within 5 seconds the member sees "Weatherbot did not respond." and a late callback answers `400 Interaction expired`. A bot that needs longer defers first.
 
@@ -174,6 +174,7 @@ Without a callback within 5 seconds the member sees "Weatherbot did not respond.
 | `403` | Channel access errors | See [Errors](/build/rest#errors). |
 | `404` | `Unknown interaction` | Another bot's interaction, or one deleted a day after it expired. |
 | `409` | `Response in progress` | A `PATCH` while the deferred answer is being posted. |
+| `503` | `Channel access unavailable` | The channel, the installation or its permissions could not be read; nothing is posted. The callback counts as sent, and a second one answers `400` `Interaction already acknowledged`: post the answer with `PATCH …/response`. Send a `PATCH` or a follow-up again. |
 
 ## Example
 

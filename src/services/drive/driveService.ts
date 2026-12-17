@@ -63,6 +63,8 @@ export interface DriveOwnerEmoji {
 /** drive_owner_json: an owner as a file card or the public page shows it. */
 export interface DriveCardOwner extends DriveOwner {
   emojis: DriveOwnerEmoji[]
+  /** Absent from instances before 1.9.10. */
+  is_local?: boolean
 }
 
 /** drive_link_state: a file's address and its general access. */

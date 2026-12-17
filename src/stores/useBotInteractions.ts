@@ -1,15 +1,15 @@
-// Slash command invocations of this user, as the invoker's lines at the end of a channel or
-// thread. Memory only: rows vanish on reload. Status arrives through the user channel push
+// Slash command invocations of this user, as the invoker's lines among a channel's or thread's
+// messages at their time (interactionTime). Memory only: rows vanish on reload. Status arrives through the user channel push
 // ('bot_interaction:update', 20261110400001_bot_slash_commands.sql), through a public reply
 // carrying metadata.interaction, and through get_my_bot_interactions on reconnect, on channel open
 // and at each deadline, so a missed push never reads as silence.
 
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
-import { supabase } from '@/supabase'
 import { userEventChannel } from '@/services/UserEventChannel'
 import { useChatStore } from '@/stores/useChat'
-import { fetchBotProfile } from '@/services/botProfileService'
+import { userDataService } from '@/services/userDataService'
+import { serverClockOffset } from '@/services/activities/activityService'
 import {
   getMyBotInteractions,
   type BotCommandBot,
@@ -30,8 +30,8 @@ const ANSWERED_IDS_KEPT = 200
 
 export interface BotInteractionEntry {
   id: string
+  /** Name and avatar read from the user cache (userDataService, isBot). */
   botId: string
-  bot: BotCommandBot | null
   channelId: string
   threadId: string | null
   /** Full command path, "bridge clone-server". */
@@ -45,6 +45,30 @@ export interface BotInteractionEntry {
   timedOut: boolean
   /** Order of creation in this client. */
   seq: number
+  /** Invocation time, ms since the epoch on this client's clock. */
+  at: number
+}
+
+// Database clock minus this client's clock, ms (serverClockOffset); 0 until read. Read once, when
+// the first row is added; a read that throws is tried again with the next row.
+const clockOffset = ref(0)
+let clockRead: Promise<void> | null = null
+
+function readClock(): void {
+  clockRead ??= serverClockOffset().then(
+    (offset) => { clockOffset.value = offset },
+    () => { clockRead = null },
+  )
+}
+
+/**
+ * Where a row sits among a channel's messages, ms since the epoch on the database clock, the
+ * clock of messages' created_at: its first reply's time, as Discord places an ephemeral reply,
+ * else the invocation's.
+ */
+export function interactionTime(row: BotInteractionEntry): number {
+  const first = row.replies[0] ? Date.parse(row.replies[0].created_at) : NaN
+  return Number.isFinite(first) ? first : row.at + clockOffset.value
 }
 
 /** What the line says. */
@@ -104,8 +128,6 @@ interface BotInteractionPush {
 
 export const useBotInteractionsStore = defineStore('botInteractions', () => {
   const rows = ref<Record<string, BotInteractionEntry>>({})
-  const bots = new Map<string, BotCommandBot>()
-  const botLookups = new Map<string, Promise<void>>()
   const deadlines = new Map<string, { respondAt: number; expireAt: number }>()
   const timers = new Map<string, ReturnType<typeof setTimeout>>()
   // A public reply seen before its row: an invoke answer racing the message broadcast.
@@ -193,34 +215,6 @@ export const useBotInteractionsStore = defineStore('botInteractions', () => {
     if (interactionPhase(row) === 'done' || answeredIds.has(id)) remove(id)
   }
 
-  function lookupBot(botId: string) {
-    const known = bots.get(botId)
-    if (known) {
-      for (const row of Object.values(rows.value)) if (row.botId === botId && !row.bot) row.bot = known
-      return
-    }
-    if (botLookups.has(botId)) return
-    botLookups.set(botId, (async () => {
-      try {
-        const { data } = await supabase.from('bots').select('id, username, display_name, avatar_url').eq('id', botId).maybeSingle()
-        // bots rows read only for public bots and their owners; get_bot_profile also serves members.
-        const profile = data ? null : await fetchBotProfile(botId)
-        const found: BotCommandBot | null = data
-          ? data as BotCommandBot
-          : profile
-            ? { id: profile.id, username: profile.username, display_name: profile.displayName, avatar_url: profile.avatarUrl || null }
-            : null
-        if (found) {
-          bots.set(botId, found)
-          for (const row of Object.values(rows.value)) if (row.botId === botId && !row.bot) row.bot = found
-        }
-      } catch (error) {
-        debug.warn('Bot lookup failed:', error)
-      } finally {
-        botLookups.delete(botId)
-      }
-    })())
-  }
 
   function mergeReply(row: BotInteractionEntry, reply: BotInteractionReply) {
     const index = row.replies.findIndex((r) => r.id === reply.id)
@@ -243,7 +237,6 @@ export const useBotInteractionsStore = defineStore('botInteractions', () => {
       row = {
         id,
         botId: payload.bot_id,
-        bot: bots.get(payload.bot_id) ?? null,
         channelId: payload.channel_id,
         threadId: payload.thread_id ?? null,
         commandName: payload.command_name ?? '',
@@ -254,10 +247,14 @@ export const useBotInteractionsStore = defineStore('botInteractions', () => {
         replies: [],
         timedOut: false,
         seq: ++seq,
+        at: typeof payload.expires_in_ms === 'number'
+          ? Date.now() - (EXPIRES_WINDOW_MS - payload.expires_in_ms)
+          : Date.now(),
       }
       rows.value = { ...rows.value, [id]: row }
       row = rows.value[id]
-      if (!row.bot) lookupBot(row.botId)
+      void userDataService.ensureBotsLoaded([row.botId])
+      readClock()
     }
     applyStatus(row, payload.status)
     if (payload.error !== undefined) row.error = payload.error
@@ -295,20 +292,30 @@ export const useBotInteractionsStore = defineStore('botInteractions', () => {
     ]
   }
 
-  /** Adds the row of an accepted invoke. */
+  /**
+   * An invoke answered under a later session (userDataService.currentSession()) than the one it
+   * was sent under is the signed-out account's.
+   */
+  function answeredAfterSignOut(session: number | undefined): boolean {
+    return session !== undefined && session !== userDataService.currentSession()
+  }
+
+  /** Adds the row of an accepted invoke. `session`: currentSession() when the invoke was sent. */
   function addInvoked(params: {
     result: BotInvokeResult
     bot: BotCommandBot
     channelId: string
     threadId: string | null
     commandName: string
+    session?: number
   }) {
+    if (answeredAfterSignOut(params.session)) return
     listen()
+    readClock()
     const { result, bot } = params
-    bots.set(bot.id, bot)
+    userDataService.primeBots([bot])
     const existing = rows.value[result.id]
     if (existing) {
-      existing.bot = bot
       if (!existing.commandName) existing.commandName = params.commandName
     } else {
       rows.value = {
@@ -316,7 +323,6 @@ export const useBotInteractionsStore = defineStore('botInteractions', () => {
         [result.id]: {
           id: result.id,
           botId: bot.id,
-          bot,
           channelId: params.channelId,
           threadId: params.threadId,
           commandName: params.commandName,
@@ -327,6 +333,7 @@ export const useBotInteractionsStore = defineStore('botInteractions', () => {
           replies: [],
           timedOut: false,
           seq: ++seq,
+          at: Date.now(),
         },
       }
     }
@@ -342,15 +349,17 @@ export const useBotInteractionsStore = defineStore('botInteractions', () => {
     threadId: string | null
     commandName: string
     error: string
+    session?: number
   }) {
+    if (answeredAfterSignOut(params.session)) return
     const id = `local:${++seq}`
-    bots.set(params.bot.id, params.bot)
+    readClock()
+    userDataService.primeBots([params.bot])
     rows.value = {
       ...rows.value,
       [id]: {
         id,
         botId: params.bot.id,
-        bot: params.bot,
         channelId: params.channelId,
         threadId: params.threadId,
         commandName: params.commandName,
@@ -361,6 +370,7 @@ export const useBotInteractionsStore = defineStore('botInteractions', () => {
         replies: [],
         timedOut: false,
         seq,
+        at: Date.now(),
       },
     }
   }
@@ -404,7 +414,7 @@ export const useBotInteractionsStore = defineStore('botInteractions', () => {
     const thread = threadId ?? null
     return Object.values(rows.value)
       .filter((row) => row.channelId === channelId && row.threadId === thread)
-      .sort((a, b) => a.seq - b.seq)
+      .sort((a, b) => interactionTime(a) - interactionTime(b) || a.seq - b.seq)
   }
 
   function dismiss(id: string) {
@@ -418,7 +428,6 @@ export const useBotInteractionsStore = defineStore('botInteractions', () => {
     for (const id of timers.keys()) clearTimer(id)
     deadlines.clear()
     answeredIds.clear()
-    bots.clear()
     rows.value = {}
   }
 

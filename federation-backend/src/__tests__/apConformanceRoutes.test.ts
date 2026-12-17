@@ -66,7 +66,8 @@ function query(table: string) {
 vi.mock('../config/supabase.js', () => ({
   getSupabaseClient: () => ({
     from: (t: string) => query(t),
-    rpc: async () => ({ data: true, error: null }),
+    // get_post_emoji_reactions answers rows; the other functions a boolean.
+    rpc: async (fn: string) => ({ data: fn === 'get_post_emoji_reactions' ? [] : true, error: null }),
     storage: { from: () => ({ getPublicUrl: (p: string) => ({ data: { publicUrl: p } }) }) },
   }),
   getSupabaseClientWithAuth: vi.fn(),
@@ -94,6 +95,13 @@ const ORIGINAL = 'f0170000-0000-0000-0000-0000000000a1'
 const BOOST = 'f0170000-0000-0000-0000-0000000000a2'
 const FOLLOWERS_ONLY = 'f0170000-0000-0000-0000-0000000000a3'
 const DELETED = 'f0170000-0000-0000-0000-0000000000a4'
+// Rows of an app before 1.9.10, which named a boost and a quote /activities/<random uuid>:
+// the uuid in ap_id is not the row's id.
+const OLD_BOOST = { row: 'f0170000-0000-0000-0000-0000000000a5', minted: '0b005700-1111-4222-8333-444444444444' }
+const OLD_QUOTE = { row: 'f0170000-0000-0000-0000-0000000000a6', minted: '0c0de000-1111-4222-8333-555555555555' }
+const OLD_PRIVATE_QUOTE = { row: 'f0170000-0000-0000-0000-0000000000a7', minted: '0c0de000-1111-4222-8333-666666666666' }
+const OLD_DELETED_QUOTE = { row: 'f0170000-0000-0000-0000-0000000000a8', minted: '0c0de000-1111-4222-8333-777777777777' }
+const minted = (uuid: string) => `https://harmony.test/activities/${uuid}`
 
 beforeEach(() => {
   rows.profiles = [{ ...ALICE, deleted_at: null }]
@@ -103,6 +111,10 @@ beforeEach(() => {
     post(BOOST, { ap_id: `https://harmony.test/activities/${BOOST}`, metadata: { reblog_of: ORIGINAL }, content: [] }),
     post(FOLLOWERS_ONLY, { visibility: 'followers' }),
     post(DELETED, { is_deleted: true, deleted_at: '2026-10-02T03:04:05Z' }),
+    post(OLD_BOOST.row, { ap_id: minted(OLD_BOOST.minted), metadata: { reblog_of: ORIGINAL }, content: [] }),
+    post(OLD_QUOTE.row, { ap_id: minted(OLD_QUOTE.minted), metadata: { reblog_of: ORIGINAL, is_quote: true }, content: [{ type: 'text', text: 'my take' }] }),
+    post(OLD_PRIVATE_QUOTE.row, { ap_id: minted(OLD_PRIVATE_QUOTE.minted), visibility: 'followers', metadata: { reblog_of: ORIGINAL, is_quote: true } }),
+    post(OLD_DELETED_QUOTE.row, { ap_id: minted(OLD_DELETED_QUOTE.minted), is_deleted: true, deleted_at: '2026-10-02T03:04:05Z', metadata: { reblog_of: ORIGINAL, is_quote: true } }),
   ]
 })
 
@@ -184,6 +196,37 @@ describe('activity ids', () => {
     const res = await ap(`/activities/${BOOST}`)
     expect(res.status).toBe(200)
     expect(res.body).toMatchObject({ id: `https://harmony.test/activities/${BOOST}`, type: 'Announce', object: `https://harmony.test/posts/${ORIGINAL}` })
+  })
+
+  it('serve a boost at an id whose uuid is not the row id', async () => {
+    const res = await ap(`/activities/${OLD_BOOST.minted}`)
+    expect(res.status).toBe(200)
+    expect(res.body).toMatchObject({ id: minted(OLD_BOOST.minted), type: 'Announce', object: `https://harmony.test/posts/${ORIGINAL}` })
+  })
+
+  it('serve a quote Note at the /activities id it was sent under', async () => {
+    const res = await ap(`/activities/${OLD_QUOTE.minted}`)
+    expect(res.status).toBe(200)
+    expect(res.headers['content-type']).toMatch(/application\/activity\+json/)
+    expect(res.body).toMatchObject({
+      id: minted(OLD_QUOTE.minted),
+      type: 'Note',
+      attributedTo: 'https://harmony.test/users/alice',
+      quote: `https://harmony.test/posts/${ORIGINAL}`,
+    })
+    // /posts/<row id> serves the same Note, whose id is the one above.
+    expect((await ap(`/posts/${OLD_QUOTE.row}`)).body.id).toBe(minted(OLD_QUOTE.minted))
+  })
+
+  it('keep a followers-only quote from an unsigned reader and answer 410 for a deleted one', async () => {
+    expect((await ap(`/activities/${OLD_PRIVATE_QUOTE.minted}`)).status).toBe(404)
+    const gone = await ap(`/activities/${OLD_DELETED_QUOTE.minted}`)
+    expect(gone.status).toBe(410)
+    expect(gone.body).toMatchObject({ id: minted(OLD_DELETED_QUOTE.minted), type: 'Tombstone' })
+  })
+
+  it('answer 404 for an /activities id no row holds', async () => {
+    expect((await ap('/activities/0b005700-1111-4222-8333-000000000000')).status).toBe(404)
   })
 
   it('answer 404 for another author, a boost as a Create, a non-public or deleted post', async () => {

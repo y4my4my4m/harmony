@@ -5,8 +5,11 @@
 // opened then would push its Back entry (utils/overlayHistory.ts) onto the destination.
 // The guard refuses the traversal, vue-router's go(-delta) restores the view's entry, and
 // the prompt opens once that popstate lands. Discard repeats the traversal.
+//
+// A route that reuses the view for another item (a change of one of `params`) is a leave of
+// the item: it asks the same way, and the next item's edits ask again.
 
-import { onBeforeRouteLeave, useRouter } from 'vue-router'
+import { onBeforeRouteLeave, onBeforeRouteUpdate, useRouter, type RouteLocationNormalized } from 'vue-router'
 import { overlayHistorySettled } from '@/utils/overlayHistory'
 
 // A restoring go() whose popstate never arrives must not hold the prompt forever.
@@ -33,6 +36,8 @@ export interface UnsavedLeaveGuardOptions {
   dirty: () => boolean
   /** The discard prompt; resolves true to discard. */
   ask: () => Promise<boolean>
+  /** Route params naming the item the view shows. */
+  params?: readonly string[]
 }
 
 export function useUnsavedLeaveGuard(options: UnsavedLeaveGuardOptions) {
@@ -72,13 +77,28 @@ export function useUnsavedLeaveGuard(options: UnsavedLeaveGuardOptions) {
     router.go(target !== null && current !== null && target !== current ? target - current : -1)
   }
 
-  onBeforeRouteLeave((to) => {
+  function guardLeave(to: RouteLocationNormalized): boolean | Promise<boolean> {
     if (discarded || !options.dirty()) return true
     // On a traversal the router's location already is the destination.
     if (router.options.history.location !== to.fullPath) return confirmLeave()
     void askThenTraverse(positionOf(window.history.state))
     return false
-  })
+  }
+
+  onBeforeRouteLeave(guardLeave)
+
+  const params = options.params ?? []
+  if (params.length) {
+    onBeforeRouteUpdate(async (to, from) => {
+      if (!params.some((name) => to.params[name] !== from.params[name])) return true
+      const pass = await guardLeave(to)
+      // Update guards run after the global ones (overlayHistory's included): the prompt's Back
+      // entry is popped here, before the navigation pushes its own.
+      await overlayHistorySettled()
+      if (pass) discarded = false
+      return pass
+    })
+  }
 
   return { confirmLeave }
 }

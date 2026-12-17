@@ -21,7 +21,7 @@ The owner can do all of these. Holders of Administrator have every permission.
 
 ## AutoMod
 
-AutoMod checks every message posted or edited in the server's channels before anyone sees it. It can block the message, post an alert, and time the author out. It runs on servers hosted on your own instance; a server hosted elsewhere is moderated by its home instance.
+AutoMod checks every message posted or edited in the server's channels before anyone sees it. It can block the message, post an alert, and time the author out. It checks a forum post's title together with its first message, and a thread's name when someone starts or renames the thread: a blocked post or thread is not opened, and a blocked rename keeps the old name. Members of other instances meet the same checks. It runs on servers hosted on your own instance; a server hosted elsewhere is moderated by its home instance.
 
 Open it from **Server settings** → **AutoMod**. The section needs **Manage Server**.
 

@@ -198,6 +198,8 @@ describe('route table', () => {
       'matrix_bridge_v2',
       'matrix_bridge_check',
       'cards',
+      'bridge_forums',
+      'message_parts',
     ])
   })
 
@@ -513,6 +515,21 @@ describe('POST /channels/:id/messages file parts', () => {
     expect(res.status).toBe(422)
     expect(res.body.code).toBe('STICKER_REFUSED')
     expect(res.body.error).toMatch(new RegExp(`^${code}`))
+  })
+
+  it('answers a message outside a forum post with FORUM_POST_REQUIRED', async () => {
+    routeTables({
+      ...STICKER_FIXTURES,
+      messages: { data: null, error: { code: '42501', message: 'a forum takes messages in its posts' } },
+    })
+    routeRpc({})
+
+    const res = await supertest(makeApp())
+      .post(`/api/v1/channels/${CHANNEL_ID}/messages`)
+      .send({ content: 'hello' })
+
+    expect(res.status).toBe(400)
+    expect(res.body.code).toBe('FORUM_POST_REQUIRED')
   })
 
   it('maps STICKER_UNKNOWN on edit to 422 STICKER_REFUSED', async () => {
@@ -867,6 +884,31 @@ describe('server routes', () => {
 
       expect(res.status).toBe(201)
       expect(res.body.name).toBe('release-notes')
+    })
+
+    it('creates a forum (type 15) and answers it as type 15', async () => {
+      routeRpc({ check_bot_permission: () => ({ data: true, error: null }) })
+      routeTables({
+        bot_audit_log: { data: null, error: null },
+        channels: { data: { id: 'forum', server_id: SERVER_ID, name: 'support', type: 15, order: 0, category: null }, error: null },
+      })
+      const tables = mocks.from.getMockImplementation()!
+      const inserted: any[] = []
+      mocks.from.mockImplementation((table: string) => {
+        const builder = tables(table)
+        if (table !== 'channels') return builder
+        return new Proxy(builder, {
+          get(target, prop) {
+            if (prop === 'insert') return (values: any) => { inserted.push(values); return builder }
+            return target[prop]
+          },
+        })
+      })
+      const res = await supertest(makeApp()).post(`/api/v1/servers/${SERVER_ID}/channels`).send({ name: 'support', type: 15, description: 'Be kind' })
+
+      expect(res.status).toBe(201)
+      expect(res.body.type).toBe(15)
+      expect(inserted).toEqual([expect.objectContaining({ name: 'support', type: 15, description: 'Be kind' })])
     })
 
     it('answers 400 for a name the naming rule empties', async () => {

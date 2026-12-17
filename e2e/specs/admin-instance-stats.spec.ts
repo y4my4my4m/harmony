@@ -2,7 +2,8 @@
 //
 // An admin opens Admin -> Overview: the page asks admin_instance_stats once and counts nothing
 // itself (no request carries Prefer: count=exact); the cards show the snapshot's figures and when
-// it was computed. Refresh recomputes a snapshot older than a minute and reads a younger one. The
+// it was computed. Users counts local accounts and their signups, names the federated ones, and
+// opens the Users tab on its Local filter; leaving that filter for All drops it from the address. Refresh recomputes a snapshot older than a minute and reads a younger one. The
 // Federation and Users tabs read the same snapshot: their only exact counts are their lists' page
 // totals. Suspending and unsuspending an account moves the Users tab's Suspended count at once, and
 // the move stays when Overview and Users open again on a snapshot computed before it.
@@ -72,13 +73,15 @@ test('Overview reads one snapshot and Refresh recomputes it', async ({ page }) =
   expect(exactCounts(seen)).toEqual([])
   expect(seen.filter((r) => /rpc\/get_db_(size|connection_count)/.test(r.url))).toEqual([])
 
-  expect(snapshot.users_total).toBeGreaterThan(0)
-  await expect(page.getByTestId('admin-stat-users')).toHaveText(String(snapshot.users_total))
+  expect(snapshot.users_local).toBeGreaterThan(0)
+  await expect(page.getByTestId('admin-stat-users')).toHaveText(String(snapshot.users_local))
+  await expect(page.getByTestId('admin-stat-card-users')).toContainText('Local users')
+  await expect(page.getByTestId('admin-stat-card-users')).toContainText(`+${snapshot.users_local_new_24h} in the last 24 hours`)
+  await expect(page.getByTestId('admin-stat-users-detail')).toHaveText(`${snapshot.users_federated} federated accounts`)
   await expect(page.getByTestId('admin-stat-servers')).toHaveText(String(snapshot.servers_total))
   await expect(page.getByTestId('admin-stat-instances')).toHaveText(String(snapshot.instances_total))
   await expect(page.getByTestId('admin-stat-posts')).toHaveText(String(snapshot.posts_total))
   await expect(page.locator('.overview-module')).toContainText(`${snapshot.servers_active_30d} active in the last 30 days`)
-  await expect(page.locator('.overview-module')).toContainText(`+${snapshot.users_new_24h} in the last 24 hours`)
   await expect(page.locator('.health-module')).toContainText(`${snapshot.db_connections} connections`)
   await expect(page.getByTestId('admin-db-size')).toHaveText(/^\d+(\.\d)? (MB|GB)$/)
 
@@ -92,7 +95,7 @@ test('Overview reads one snapshot and Refresh recomputes it', async ({ page }) =
   const after = await (await refreshed).json()
   expect(new Date(after.computed_at).getTime()).toBeGreaterThan(new Date(snapshot.computed_at).getTime())
   expect(after.age_seconds).toBeLessThan(5)
-  await expect(page.getByTestId('admin-stat-users')).toHaveText(String(after.users_total))
+  await expect(page.getByTestId('admin-stat-users')).toHaveText(String(after.users_local))
   await expect(page.getByTestId('admin-stats-updated')).toHaveText('Updated just now')
 
   // Within a minute Refresh reads the stored snapshot.
@@ -100,6 +103,25 @@ test('Overview reads one snapshot and Refresh recomputes it', async ({ page }) =
     r.url().includes('/rest/v1/rpc/admin_instance_stats') && r.request().postData() === '{"p_refresh":true}')
   await page.locator('.admin-header .refresh-btn').click()
   expect((await (await again).json()).computed_at).toBe(after.computed_at)
+})
+
+test('the Users card opens the Users tab on Local', async ({ page }) => {
+  test.setTimeout(120_000)
+  await signIn(page, staff)
+  await page.goto('/admin')
+  await page.getByTestId('admin-stat-card-users').click()
+
+  await expect(page).toHaveURL(/[?&]tab=users&filter=local(&|$)/)
+  await expect(page.getByRole('tab', { name: 'Users', exact: true })).toHaveAttribute('aria-selected', 'true')
+  await expect(page.getByTestId('user-filter-local')).toHaveAttribute('aria-pressed', 'true', { timeout: 20000 })
+  const users = page.locator('.users-module')
+  await expect(users.locator('.user-item').first()).toBeVisible({ timeout: 15000 })
+  await expect(users.locator('.user-item').filter({ hasText: /@[^@\s]+@/ })).toHaveCount(0)
+
+  await page.getByTestId('user-filter-all').click()
+  await expect(page).toHaveURL(/[?&]tab=users$/)
+  await page.getByRole('tab', { name: 'Federation', exact: true }).click()
+  await expect(page).toHaveURL(/[?&]tab=federation$/)
 })
 
 test('Federation tab reads the snapshot and counts nothing itself', async ({ page }) => {

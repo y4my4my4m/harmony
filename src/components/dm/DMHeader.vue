@@ -30,6 +30,7 @@
             size="sm"
             style="width:32px;height:32px;"
             :status="otherUserStatus"
+            :is-mobile="!!conversation.other_user?.id && isOnPhone(conversation.other_user.id).value"
           />
           <div 
             v-if="isFederatedUser" 
@@ -60,14 +61,14 @@
           <template v-else>
             <h2 class="conversation-name">
               <DisplayName v-if="conversation.other_user?.id" :user-id="conversation.other_user.id" :fallback="conversation.other_user?.display_name || conversation.other_user?.username || t('common.loading')" />
-              <template v-else>{{ conversation.other_user?.display_name || conversation.other_user?.username || t('common.loading') }}</template>
+              <DisplayName v-else :fallback="conversation.other_user?.display_name || conversation.other_user?.username || t('common.loading')" />
             </h2>
             <div class="conversation-status">
               <span v-if="hasActiveCallNotJoined" class="call-status">
                 <Icon name="phone" :size="12" class="call-icon" />
                 {{ t('dm.header.callInProgress') }}
               </span>
-              <span v-else-if="isFederatedUser" class="federated-handle" :style="{ color: conversation.other_user?.color || '#0EA5E9' }">
+              <span v-else-if="isFederatedUser" class="federated-handle" :style="{ color: profileColor(conversation.other_user?.color) ?? '#0EA5E9' }">
                 {{ conversation.other_user?.handle || `@${conversation.other_user?.username}@${conversation.other_user?.domain}` }}
               </span>
               <span v-else-if="otherUserStatus !== 'offline'" class="status">
@@ -282,6 +283,7 @@ import { useUserData } from '@/composables/useUserData'
 import { useDMStore, type DMConversation } from '@/stores/useDM'
 import type { Message } from '@/types'
 import { getAvatarUrl } from '@/utils/avatarUtils'
+import { profileColor } from '@/utils/profileColor'
 import { useUnifiedVoiceChannelStore } from '@/stores/unifiedVoiceChannel'
 import { useAuthStore } from '@/stores/auth'
 import { useToast } from 'vue-toastification'
@@ -395,7 +397,8 @@ const {
   getUserDisplayName,
   subscribeToProfilePresence,
   unsubscribeFromProfilePresence,
-  getPresenceAwareStatus
+  getPresenceAwareStatus,
+  isOnPhone
 } = useUserData()
 
 const showSearchModal = ref(false)

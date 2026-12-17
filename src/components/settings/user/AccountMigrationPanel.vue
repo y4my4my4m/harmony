@@ -83,7 +83,7 @@
           <li v-for="alias in state.aliases" :key="alias.uri ?? alias.handle" class="am-list-item">
             <Avatar :src="alias.avatarUrl || undefined" size="xs" />
             <div class="am-account">
-              <span class="am-account-name">{{ alias.displayName || alias.handle }}</span>
+              <span class="am-account-name"><DisplayName :user-id="alias.id" :fallback="alias.displayName || alias.handle" /></span>
               <span class="sec-muted">{{ alias.handle }}</span>
             </div>
             <button
@@ -225,7 +225,7 @@
           <div class="am-account-row">
             <Avatar :src="preview.target.avatar_url || undefined" size="sm" />
             <div class="am-account">
-              <span class="am-account-name">{{ preview.target.display_name || targetLabel }}</span>
+              <span class="am-account-name"><DisplayName :user-id="preview.target.id" :fallback="preview.target.display_name || targetLabel" /></span>
               <span class="sec-muted">{{ targetLabel }}</span>
             </div>
           </div>
@@ -385,6 +385,7 @@ import { useRouter } from 'vue-router'
 import { useToast } from 'vue-toastification'
 import Icon from '@/components/common/Icon.vue'
 import Avatar from '@/components/common/Avatar.vue'
+import DisplayName from '@/components/DisplayName.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useProfileStore } from '@/stores/useProfile'
 import { useUserData } from '@/composables/useUserData'

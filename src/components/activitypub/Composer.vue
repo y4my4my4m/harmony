@@ -40,7 +40,7 @@
             />
             <div class="reply-content">
               <div class="reply-author">
-                <span class="author-name">{{ effectiveReplyToPost.author?.display_name }}</span>
+                <span class="author-name"><DisplayName :userId="effectiveReplyToPost.author?.id" :fallback="effectiveReplyToPost.author?.display_name" /></span>
                 <span class="author-handle">{{ effectiveReplyToPost.author?.handle }}</span>
               </div>
               <div class="reply-text">
@@ -64,7 +64,7 @@
             />
             <div class="quote-content">
               <div class="quote-author">
-                <span class="author-name">{{ quoteAuthor?.display_name || quotePost.author?.display_name }}</span>
+                <span class="author-name"><DisplayName :userId="quoteAuthor?.id || quotePost.author_id" :fallback="quoteAuthor?.display_name || quotePost.author?.display_name" /></span>
                 <span class="author-handle">@{{ quoteAuthor?.username || quotePost.author?.username }}</span>
               </div>
               <div class="quote-text">
@@ -161,7 +161,7 @@
                           :userId="suggestion.id"
                           :fallback="suggestion.display_name || suggestion.username"
                         />
-                        <template v-else>{{ suggestion.display_name || suggestion.username }}</template>
+                        <DisplayName v-else :fallback="suggestion.display_name || suggestion.username" />
                       </span>
                       <span v-if="suggestion.username && suggestion.display_name !== suggestion.username" class="suggest-username">@{{ suggestion.username }}</span>
                       <span v-if="suggestion.handle && suggestion.handle.includes('@')" class="suggest-domain">{{ suggestion.handle }}</span>
@@ -1110,14 +1110,19 @@ watch(() => props.replyToPost, (replyPost) => {
   display: flex;
   align-items: center;
   justify-content: center;
-  z-index: 1000;
+  /* The modal layer: among modals the one mounted last is in front, so the composer covers a
+     modal it was opened from and a modal opened from it covers the composer. Its pickers and
+     menus sit above this layer. */
+  z-index: var(--z-modal-backdrop);
   padding: 1rem;
 }
 
+/* 640px: the toolbar with the character counter, Cancel and the widest submit label
+   (Quote) is 512px, and the body pads the dialog by 118px. */
 .composer-modal {
   background-color: var(--background-primary);
   border-radius: 1rem;
-  max-width: 600px;
+  max-width: 640px;
   width: 100%;
   max-height: calc(90 * var(--app-vh));
   overflow-y: auto;
@@ -1406,10 +1411,13 @@ watch(() => props.replyToPost, (replyPost) => {
   stroke: var(--error);
 }
 
+/* One row where it fits. The counter, the draft note and longer labels widen the action
+   group: it then takes a second row, at the right, and never leaves its container. */
 .compose-options {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   gap: 0.5rem;
   margin-top: 0.5rem;
 }
@@ -1423,7 +1431,8 @@ watch(() => props.replyToPost, (replyPost) => {
 .option-group {
   display: flex;
   align-items: center;
-  gap: 0.5rem;
+  gap: 0.25rem;
+  margin-right: auto;
 }
 
 .action-group {
@@ -1716,6 +1725,7 @@ watch(() => props.replyToPost, (replyPost) => {
   .compose-options {
     flex-wrap: wrap;
     align-items: center;
+    justify-content: flex-start;
     column-gap: 0.25rem;
     row-gap: 0.5rem;
   }

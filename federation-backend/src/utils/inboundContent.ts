@@ -46,17 +46,49 @@ export function urlFormEmojis(content: any, domain: string): any {
   });
 }
 
+// /d/<token> (base64url, 16 to 64 characters) or /drive/file/<uuid>: activitypub/driveLinkFiles.ts.
+const DRIVE_LINK_PATH = /^\/(?:d\/[A-Za-z0-9_-]{16,64}|drive\/file\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
+
+/** `value` is a Drive link of the instance at `senderHost` (URL hostname, lowercased), over https. */
+export function senderDriveUrl(value: unknown, senderHost: string | null): boolean {
+  if (typeof value !== 'string' || !senderHost) return false;
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' && url.hostname.toLowerCase() === senderHost
+      && DRIVE_LINK_PATH.test(url.pathname) && !url.search && !url.hash;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * File parts keep `driveUrl`, the Drive link a file part stands for (activitypub/driveLinkFiles.ts),
+ * only when it is a Drive link of the sending instance over https.
+ */
+export function inboundDriveUrls(content: any[], senderHost: string | null): any[] {
+  if (!Array.isArray(content)) return content;
+  return content.map((part) => {
+    if (!part || typeof part !== 'object' || part.type !== 'file' || !('driveUrl' in part)) return part;
+    const { driveUrl, ...rest } = part;
+    return senderDriveUrl(driveUrl, senderHost) ? part : rest;
+  });
+}
+
 /**
  * Incoming `harmony:rawContent` as stored here: file parts lose `path` and poll parts are
  * dropped (both name rows of the sending instance only), mention locality is re-derived for
- * this instance, sticker parts are checked and marked with their instance, and emoji parts
- * lose the sending instance's row ids. Card parts are kept, reduced, only with `cards`: a Note
- * of the Group hosting the channel for a bot (cardParts.ts inboundCardParts); their accounts
- * stay actor URLs until cardUsers.ts withKnownCardUsers.
+ * this instance, sticker parts are checked and marked with their instance, emoji parts lose the
+ * sending instance's row ids, and a file part's driveUrl stays only on the sending instance's
+ * host. Card parts are kept, reduced, only with `cards`: a Note of the Group hosting the channel
+ * for a bot (cardParts.ts inboundCardParts); their accounts stay actor URLs until
+ * cardUsers.ts withKnownCardUsers.
  */
 export function inboundRawContent(content: any[], senderHost: string | null, cards = false): any[] {
   return withRemoteEmojiIds(normalizeInboundStickers(
-    normalizeInboundMentions(withoutPollParts(stripIncomingMediaPaths(inboundCardParts(content, cards))), senderHost),
+    normalizeInboundMentions(
+      withoutPollParts(inboundDriveUrls(stripIncomingMediaPaths(inboundCardParts(content, cards)), senderHost)),
+      senderHost,
+    ),
     senderHost,
   ));
 }

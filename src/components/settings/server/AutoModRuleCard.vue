@@ -212,7 +212,7 @@
                 :aria-pressed="draft.exempt_role_ids.includes(role.id)"
                 @click="toggleId(draft.exempt_role_ids, role.id)"
               >
-                <span class="role-dot" :style="{ background: role.color || 'var(--text-muted)' }"></span>
+                <span class="role-dot" :style="{ background: roleColor(role.color) ?? 'var(--text-muted)' }"></span>
                 {{ role.is_default ? '@everyone' : role.name }}
               </button>
             </div>
@@ -257,6 +257,7 @@ import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Icon from '@/components/common/Icon.vue'
 import ToggleSwitch from '@/components/common/ToggleSwitch.vue'
+import { roleColor } from '@/utils/profileColor'
 import { TIMEOUT_CHOICES, type AutoModPreset, type AutoModRule } from '@/services/AutoModService'
 
 export interface RoleChoice { id: string; name: string; color: string | null; is_default?: boolean }

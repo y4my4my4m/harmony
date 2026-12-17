@@ -36,14 +36,39 @@
       v-for="(media, index) in mediaAttachments"
       :key="media.id"
       class="media-item"
-      :class="{ 'media-item-clickable': shouldOpenLightbox(media) }"
+      :class="{ 'media-item-clickable': shouldOpenLightbox(media), 'media-item--player': playsInPlace(media) }"
       :inert="concealed || undefined"
       :aria-hidden="concealed ? 'true' : undefined"
     >
+      <!-- A video this browser cannot play (an HLS playlist alone, outside WebKit): its
+           poster, linked to the post. -->
+      <a
+        v-if="unplayable(media) && postUrl"
+        class="media-open media-open--link"
+        :href="safeHref(postUrl)"
+        target="_blank"
+        rel="noopener noreferrer"
+        :aria-label="t('embeds.playOnSite', { site: postHost })"
+        data-testid="post-video-link"
+      >
+        <img v-if="media.preview_url" :src="media.preview_url" alt="" class="media-image" :style="coverStyle(media)" loading="lazy" />
+        <span class="media-play" aria-hidden="true"><Icon name="play" :size="22" /></span>
+      </a>
+      <div
+        v-else-if="unplayable(media)"
+        class="media-open media-open--link"
+        role="img"
+        :aria-label="mediaName(media)"
+        data-testid="post-video-link"
+      >
+        <img v-if="media.preview_url" :src="media.preview_url" alt="" class="media-image" :style="coverStyle(media)" loading="lazy" />
+        <span class="media-play" aria-hidden="true"><Icon name="play" :size="22" /></span>
+      </div>
+
       <!-- Opens the lightbox: one button per tile, named by the image's description;
            Enter and Space both work. Tile controls sit beside it, not inside. -->
       <button
-        v-if="shouldOpenLightbox(media)"
+        v-else-if="shouldOpenLightbox(media)"
         type="button"
         class="media-open"
         :aria-label="media.type === 'image' ? undefined : mediaName(media)"
@@ -76,8 +101,10 @@
 
       <!-- Video / GIFV played in place (a single video) -->
       <template v-else-if="isVideoMedia(media)">
+        <!-- Several sources (a PeerTube video: an MP4 file, then its HLS playlist): the
+             element takes the first it plays. `src` would bypass the list. -->
         <video
-          :src="media.url"
+          :src="media.sources?.length ? undefined : media.url"
           :poster="media.preview_url"
           class="media-video"
           :style="coverStyle(media)"
@@ -87,14 +114,19 @@
           :autoplay="media.type === 'gifv'"
           :muted="media.type === 'gifv'"
           :aria-label="mediaName(media)"
+          data-testid="post-video"
           @error="handleVideoError"
         >
-          <source :src="media.url" :type="media.mime_type || 'video/mp4'">
+          <template v-if="media.sources?.length">
+            <source v-for="source in media.sources" :key="source.url" :src="source.url" :type="source.mediaType">
+          </template>
+          <source v-else :src="media.url" :type="media.mime_type || 'video/mp4'">
           {{ t('a11y.lightbox.videoUnsupported') }}
         </video>
         <VideoControls
           v-if="media.type !== 'gifv' && !nativeVideoControls"
           :label="mediaName(media)"
+          :stated-duration="media.duration"
           expandable
           @expand="openMedia(index, $event)"
         />
@@ -175,14 +207,18 @@ import { storageDownloadUrl } from '@/utils/storageDownloadUrl';
 import { attachmentObjectPosition } from '@/utils/focalPoint';
 import { getAttachmentThumbnailUrl } from '@/utils/storageImageUtils';
 import { uid } from '@/utils/a11y/focus';
+import { isHlsFile, nativeHls } from '@/utils/nativeHls';
 
 interface Props {
   mediaAttachments: MediaAttachment[];
   isSensitive?: boolean;
+  /** The post's page on its own server: where a video that cannot play here links. */
+  postUrl?: string | null;
 }
 
 const props = withDefaults(defineProps<Props>(), {
-  isSensitive: false
+  isSensitive: false,
+  postUrl: null,
 });
 
 const { t } = useI18n();
@@ -253,7 +289,7 @@ const viewableMedia = computed(() => props.mediaAttachments.filter(isViewableMed
 const viewableCount = computed(() => viewableMedia.value.length);
 
 function canDownloadMedia(media: MediaAttachment): boolean {
-  return Boolean(media.url);
+  return Boolean(media.url) && !unplayable(media);
 }
 
 async function downloadMedia(media: MediaAttachment) {
@@ -288,7 +324,27 @@ const handleVideoError = (event: Event) => {
   debug.warn('Failed to load video:', video.src);
 };
 
+const hlsNative = nativeHls();
+
+/** Every file of the video is an HLS playlist and HLS is not native here (EmbedMediaGallery's rule). */
+function unplayable(media: MediaAttachment): boolean {
+  if (hlsNative || !isVideoMedia(media)) return false;
+  const files = media.sources?.length
+    ? media.sources
+    : [{ url: media.url, mediaType: media.mime_type ?? (media as { mediaType?: string }).mediaType ?? '' }];
+  return files.every((file) => isHlsFile(file.url, file.mediaType));
+}
+
+const postHost = computed(() => {
+  try {
+    return props.postUrl ? new URL(props.postUrl).hostname.replace(/^www\./, '') : '';
+  } catch {
+    return '';
+  }
+});
+
 function isViewableMedia(media: MediaAttachment): boolean {
+  if (unplayable(media)) return false;
   return media.type === 'image' || media.type === 'video' || media.type === 'gifv' || (media.type === 'unknown' && isVideoUrl(media.url));
 }
 
@@ -300,6 +356,11 @@ function shouldOpenLightbox(media: MediaAttachment): boolean {
   if (!isViewableMedia(media)) return false;
   if (viewableCount.value === 1 && isVideoMedia(media)) return false;
   return true;
+}
+
+/** A single video, drawn with its controls; an unplayable one is a poster without any. */
+function playsInPlace(media: MediaAttachment): boolean {
+  return isVideoMedia(media) && !unplayable(media) && !shouldOpenLightbox(media);
 }
 
 function toLightboxMedia(media: MediaAttachment): LightboxMedia {
@@ -404,6 +465,23 @@ const openMedia = (index: number, origin?: HTMLVideoElement) => {
 .media-open:focus-visible {
   outline: 2px solid var(--border-focus);
   outline-offset: -2px;
+}
+
+.media-open--link {
+  position: relative;
+  min-height: 120px;
+  background: var(--background-tertiary);
+}
+
+.media-play {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #fff;
+  background: rgba(0, 0, 0, 0.25);
+  pointer-events: none;
 }
 
 .media-download-overlay {
@@ -576,6 +654,18 @@ const openMedia = (index: number, origin?: HTMLVideoElement) => {
   cursor: pointer;
 }
 
+/* A video played in place has its controls along the bottom, native or Harmony's: the badge
+   and the description it opens stand at the top. */
+.media-item--player .alt-badge {
+  top: 8px;
+  bottom: auto;
+}
+
+/* Beside the hide button of a sensitive gallery: 8px inset, 32px button, 8px gap. */
+.media-gallery:has(.sensitive-hide-btn) .media-item--player .alt-badge {
+  left: 48px;
+}
+
 .sensitive-overlay:focus-visible,
 .sensitive-hide-btn:focus-visible,
 .alt-badge:focus-visible {
@@ -595,5 +685,13 @@ const openMedia = (index: number, origin?: HTMLVideoElement) => {
   font-size: 0.875rem;
   max-height: 100%;
   overflow-y: auto;
+}
+
+/* Under the badge at the top; the lower half stays the player's. */
+.media-item--player .media-description {
+  top: 0;
+  bottom: auto;
+  padding: 2.25rem 0.75rem 0.75rem;
+  max-height: 50%;
 }
 </style>

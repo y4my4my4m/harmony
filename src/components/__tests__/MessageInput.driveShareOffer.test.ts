@@ -17,6 +17,7 @@ const drive = vi.hoisted(() => ({
 }))
 const names = vi.hoisted(() => ({} as Record<string, string>))
 
+vi.mock('@/services/instanceCapabilities', () => ({ hasCapability: () => true }))
 vi.mock('@/services/drive/driveService', () => drive)
 vi.mock('@/composables/useUserData', () => ({
   useUserData: () => ({ getUserDisplayName: (id: string) => computed(() => names[id] ?? 'Unknown User') }),

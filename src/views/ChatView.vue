@@ -11,6 +11,12 @@
       @action="leaveServer(closedServer.id)"
     />
   </div>
+  <!-- A forum lists its posts in place of messages -->
+  <ForumView
+    v-else-if="forumChannelId"
+    :channel-id="forumChannelId"
+    :server-id="(route.params.serverId as string) || null"
+  />
   <!-- Chat Messages -->
   <UnifiedContentArea
     v-else
@@ -37,12 +43,15 @@ import { takeJumpTarget } from '@/utils/messageJumpQuery'
 import { useI18n } from 'vue-i18n'
 import UnifiedContentArea from '@/components/common/UnifiedContentArea.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
+import ForumView from '@/components/forum/ForumView.vue'
+import { isForumChannel } from '@/utils/forumChannel'
 import { useLeaveServer } from '@/composables/useLeaveServer'
 import { checkRemoteServer, isRemoteServerClosed } from '@/utils/remoteServerStatus'
 import { syncRemoteServerCopy } from '@/utils/remoteServerSync'
 import CallChatElsewhere from '@/components/voice/CallChatElsewhere.vue'
 import { useCallChat } from '@/components/voice/callChat'
 import { channelListLoading, loadOlderChannelMessages, loadOlderConversationMessages } from '@/composables/chatPaging'
+import { holdReactionTopic } from '@/stores/shared/reactionTopic'
 
 import { useChatStore } from '@/stores/useChat'
 import { useDMStore } from '@/stores/useDM'
@@ -109,10 +118,27 @@ watch(() => [routeServer.value?.id, routeServer.value?.is_local_server], () => {
   void syncRemoteServerCopy(routeServer.value)
 }, { immediate: true })
 
+const forumChannelId = computed(() => {
+  if (props.isDM) return null
+  const channelId = route.params.channelId as string | undefined
+  if (!channelId) return null
+  const channel = serverChannelStore.channels.find(c => c.id === channelId)
+    ?? (props.currentChannel?.id === channelId ? props.currentChannel : null)
+  return isForumChannel(channel) ? channelId : null
+})
+
 const callChat = useCallChat()
 const callChatHere = computed(() => props.isDM
   ? callChat.hosts({ conversationId: route.params.conversationId as string })
   : callChat.hosts({ channelId: route.params.channelId as string }))
+
+// The open forum's reactions and poll votes: its posts' messages show in the thread panel.
+let forumTopic: { channelId: string; release: () => void } | null = null
+const holdForumTopic = (channelId: string | null) => {
+  if (forumTopic?.channelId === channelId) return
+  forumTopic?.release()
+  forumTopic = channelId ? { channelId, release: holdReactionTopic(channelId) } : null
+}
 
 const loadMessages = async () => {
   // Abort any in-flight fetch from a previous channel/conversation
@@ -127,6 +153,7 @@ const loadMessages = async () => {
     // Clean up channel subscriptions when entering DM view to prevent leaks
     chatStore.unsubscribeFromMessages()
     chatStore.trimCachedChannel()
+    holdForumTopic(null)
 
     const conversationId = route.params.conversationId as string
     if (conversationId) {
@@ -190,6 +217,17 @@ const loadMessages = async () => {
         serverChannelStore.setCurrentChannel(channelId, serverId)
       }
 
+      // ForumView lists the posts: the channel's message list goes unused, and its topic carries
+      // reactions and poll votes only.
+      if (forumChannelId.value === channelId) {
+        chatStore.unsubscribeFromMessages()
+        chatStore.trimCachedChannel()
+        holdForumTopic(channelId)
+        isLoading.value = false
+        return
+      }
+      holdForumTopic(null)
+
       if (chatStore.isMessageCached(channelId)) {
         chatStore.loadCachedMessages(channelId)
         chatStore.subscribeToMessages(channelId)
@@ -213,6 +251,8 @@ const loadMessages = async () => {
       } finally {
         if (!signal.aborted) isLoading.value = false
       }
+    } else {
+      holdForumTopic(null)
     }
   }
 }
@@ -222,6 +262,7 @@ onUnmounted(() => {
     fetchAbortController.abort()
     fetchAbortController = null
   }
+  holdForumTopic(null)
   isLoading.value = false
 })
 
@@ -235,9 +276,10 @@ const handleShowAllThreads = () => {
   emit('showAllThreads')
 }
 
-// Watch for route changes
+// Watch for route changes. A channel known as a forum only once the channel list loads drops the
+// message load it started.
 watch(
-  () => [route.params.channelId, route.params.conversationId, route.params.serverId],
+  () => [route.params.channelId, route.params.conversationId, route.params.serverId, forumChannelId.value],
   loadMessages,
   { immediate: true }
 )

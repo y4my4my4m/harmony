@@ -140,7 +140,7 @@
               :key="channel.id"
               class="channel-tag"
             >
-              <Icon :name="channelKind(channel) === 'voice' ? 'volume' : 'hash'" :size="12" />
+              <Icon :name="channelKind(channel) === 'voice' ? 'volume' : channelKind(channel) === 'forum' ? 'forum' : 'hash'" :size="12" />
               {{ channel.name }}
             </span>
             <span v-if="previewChannels.length > 5" class="more-channels">
@@ -247,12 +247,12 @@ const discoveredServer = ref<RemoteServer | null>(null)
 const inviteInfo = ref<InviteInfo | null>(null)
 const isInvite = ref(false)
 
-type ChannelKind = 'text' | 'voice' | 'category'
+type ChannelKind = 'text' | 'voice' | 'forum' | 'category'
 
 // ActivityPub discovery responses carry `channelType`; invite responses carry `type`.
 function channelKind(channel: RemoteServer['channels'][number]): ChannelKind | undefined {
   const raw = (channel as { channelType?: string }).channelType ?? channel.type
-  return raw === 'text' || raw === 'voice' || raw === 'category' ? raw : undefined
+  return raw === 'text' || raw === 'voice' || raw === 'forum' || raw === 'category' ? raw : undefined
 }
 
 // The server says it refuses members from other instances: a Join would be rejected. Shown to a
@@ -279,7 +279,8 @@ const inviterDisplayNameParts = computed(() => {
   if (!creator?.displayName && !creator?.username) return undefined
   if (!instanceSettings.settings.allowCustomEmojisInDisplayNames) return undefined
   const dn = creator.displayName || creator.username || ''
-  return userDataService.resolveDisplayNameParts(dn)
+  // An account of the instance hosting the server: none of this instance's custom emoji.
+  return userDataService.resolveDisplayNameParts(dn, undefined, { customEmoji: false })
 })
 
 // Home instance rules first, then server rules: an invite's, else the discovered Group's.

@@ -35,7 +35,7 @@
                   :user-id="targetUserId"
                   :fallback="targetUser.display_name || targetUser.username"
                 />
-                <template v-else>{{ targetUser.display_name || targetUser.username }}</template>
+                <DisplayName v-else :fallback="targetUser.display_name || targetUser.username" />
               </span>
               <span class="target-handle">@{{ targetUser.username }}</span>
             </div>

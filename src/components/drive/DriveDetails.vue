@@ -74,7 +74,7 @@
         <div><dt>{{ t('drive.details.type') }}</dt><dd>{{ file.mime_type || t(`drive.kind.${file.kind}`) }}</dd></div>
         <div><dt>{{ t('drive.details.size') }}</dt><dd>{{ formatBytes(file.size_bytes, locale.value) }}</dd></div>
         <div><dt>{{ t('drive.details.added') }}</dt><dd>{{ dateTime(file.created_at) }}</dd></div>
-        <div v-if="owner"><dt>{{ t('drive.details.owner') }}</dt><dd>{{ owner.display_name || owner.username }}</dd></div>
+        <div v-if="owner"><dt>{{ t('drive.details.owner') }}</dt><dd><DisplayName :user-id="owner.id" :fallback="owner.display_name || owner.username" /></dd></div>
       </dl>
 
       <section v-if="owned" class="drive-details__section">
@@ -136,6 +136,7 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import Icon from '@/components/common/Icon.vue'
+import DisplayName from '@/components/DisplayName.vue'
 import { useT } from '@/composables/useT'
 import { useCopyDriveLink } from '@/composables/useCopyDriveLink'
 import {
@@ -187,16 +188,22 @@ const shareSummary = computed(() => {
   return t('drive.share.private')
 })
 
+// A read lands only while it is the newest: the details may show another file by then.
+let usageSeq = 0
+
 async function loadUsage(): Promise<void> {
+  const seq = ++usageSeq
   usage.value = null
+  usageLoading.value = false
   if (!owned.value || props.file.state === 'gone') return
   usageLoading.value = true
   try {
-    usage.value = await getDriveFileUsage(props.file.id)
+    const answer = await getDriveFileUsage(props.file.id)
+    if (seq === usageSeq) usage.value = answer
   } catch {
-    usage.value = null
+    if (seq === usageSeq) usage.value = null
   } finally {
-    usageLoading.value = false
+    if (seq === usageSeq) usageLoading.value = false
   }
 }
 

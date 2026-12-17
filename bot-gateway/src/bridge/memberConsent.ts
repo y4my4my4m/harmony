@@ -42,11 +42,19 @@ async function bridgeCandidates(botIds: string[]): Promise<Set<string>> {
   return new Set(botIds.filter(id => candidates.get(id)?.value === true))
 }
 
-/** The bridge platform `botId` relays `channelId` to, or null. Throws when unavailable. */
-export function bridgeChannelPlatform(botId: string, channelId: string): Promise<BridgePlatform | null> {
+/** `botId` can be a bridge (bot_type 'bridge' or a bridge_platform). Throws when unavailable. */
+export async function isBridgeBot(botId: string): Promise<boolean> {
+  return (await bridgeCandidates([botId])).has(botId)
+}
+
+/**
+ * The bridge platform `botId` relays `channelId` to, or null. Throws when unavailable. An answer
+ * older than `maxAgeMs` is read again.
+ */
+export function bridgeChannelPlatform(botId: string, channelId: string, maxAgeMs = PLATFORM_TTL_MS): Promise<BridgePlatform | null> {
   const key = `${botId}:${channelId}`
   const cached = platforms.get(key)
-  if (fresh(cached, PLATFORM_TTL_MS)) return cached.value
+  if (fresh(cached, maxAgeMs)) return cached.value
   const value = (async () => {
     const { data, error } = await supabase.rpc('bridge_channel_platform', { p_bot_id: botId, p_channel_id: channelId })
     if (error || (data !== null && data !== 'matrix' && data !== 'discord')) throw new Error('Bridge registration unavailable')
@@ -122,19 +130,22 @@ export function consentSubjects(source: ConsentSource | null | undefined): strin
 
 /**
  * `readers` without the bridge readers whose platform one of `subjects` opted out of in `serverId`.
- * A failed lookup withholds from every reader not known to be an ordinary bot.
+ * A failed lookup withholds from every reader not known to be an ordinary bot; with `strict` it
+ * throws instead.
  */
 export async function consentingReaders(
   readers: string[],
   serverId: string,
   channelId: string,
   subjects: readonly string[],
+  strict = false,
 ): Promise<string[]> {
   if (subjects.length === 0 || readers.length === 0) return readers
   let bridges: Set<string>
   try {
     bridges = await bridgeCandidates(readers)
-  } catch {
+  } catch (error) {
+    if (strict) throw error
     return readers.filter(id => candidates.get(id)?.value === false)
   }
   if (bridges.size === 0) return readers
@@ -148,7 +159,8 @@ export async function consentingReaders(
       const platform = await bridgeChannelPlatform(botId, channelId)
       const optedOut = platform ? await memberOptOuts(serverId, platform) : null
       if (!optedOut || !subjects.some(id => optedOut.has(id))) kept.push(botId)
-    } catch {
+    } catch (error) {
+      if (strict) throw error
       // Withheld: the reader is a bridge and its subjects' choice is unknown.
     }
   }
@@ -174,12 +186,16 @@ export interface ThreadNameSource {
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const NO_READERS: ReadonlySet<string> = new Set()
 
-/** The bridges of `channelId` among `readers`, and the bots whose part in it is unknown. */
-export async function bridgeReaders(readers: string[], channelId: string): Promise<string[]> {
+/**
+ * The bridges of `channelId` among `readers`, and the bots whose part in it is unknown; with
+ * `strict`, a failed lookup throws instead.
+ */
+export async function bridgeReaders(readers: string[], channelId: string, strict = false): Promise<string[]> {
   let bridges: Set<string>
   try {
     bridges = await bridgeCandidates(readers)
-  } catch {
+  } catch (error) {
+    if (strict) throw error
     return readers.filter(id => candidates.get(id)?.value !== false)
   }
   const found: string[] = []
@@ -187,7 +203,8 @@ export async function bridgeReaders(readers: string[], channelId: string): Promi
     if (!bridges.has(botId)) continue
     try {
       if ((await bridgeChannelPlatform(botId, channelId)) !== null) found.push(botId)
-    } catch {
+    } catch (error) {
+      if (strict) throw error
       found.push(botId)
     }
   }
@@ -227,6 +244,23 @@ export function namedThreadId(source: ConsentSource): string | null {
 }
 
 /**
+ * Of `bridges` (bridgeReaders), those a thread's name is withheld from: the ones whose platform a
+ * member in `subjects` (threadNameSubjects) opted out of, and all of them without `subjects`. A
+ * failed lookup withholds; with `strict` it throws instead.
+ */
+export async function threadNameWithheldAmong(
+  bridges: string[],
+  serverId: string,
+  channelId: string,
+  subjects: readonly string[] | undefined,
+  strict = false,
+): Promise<ReadonlySet<string>> {
+  if (bridges.length === 0) return NO_READERS
+  const reading = new Set(subjects ? await consentingReaders(bridges, serverId, channelId, subjects, strict) : [])
+  return new Set(bridges.filter(botId => !reading.has(botId)))
+}
+
+/**
  * The readers a thread_created notice of each thread reaches without the thread's name: the bridge
  * readers whose platform a member it speaks for opted out of, and every bridge reader when the
  * thread or its starter message cannot be read.
@@ -252,9 +286,7 @@ export async function threadNameWithheldFrom(
     // Withheld from every bridge reader: no thread has subjects.
   }
   for (const id of withheld.keys()) {
-    const members = subjects.get(id)
-    const reading = new Set(members ? await consentingReaders(bridges, serverId, channelId, members) : [])
-    withheld.set(id, new Set(bridges.filter(botId => !reading.has(botId))))
+    withheld.set(id, await threadNameWithheldAmong(bridges, serverId, channelId, subjects.get(id)))
   }
   return withheld
 }

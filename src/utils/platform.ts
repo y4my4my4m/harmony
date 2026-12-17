@@ -20,6 +20,15 @@ export function isTauriMobile(): boolean {
   return isTauriRuntime() && isMobileUserAgent()
 }
 
+/**
+ * presence_devices.platform: the app on a phone or tablet is mobile, as is a phone's browser;
+ * the desktop app is desktop; any other browser is web. Window size and touch input do not count.
+ */
+export function presencePlatform(): 'desktop' | 'web' | 'mobile' {
+  if (isMobileUserAgent()) return 'mobile'
+  return isTauriRuntime() ? 'desktop' : 'web'
+}
+
 export function getAppPlatform(): AppPlatform {
   if (isTauriRuntime()) return isMobileUserAgent() ? 'tauri-mobile' : 'tauri-desktop'
   return isPWA() ? 'pwa' : 'web'

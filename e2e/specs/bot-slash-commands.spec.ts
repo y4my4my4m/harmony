@@ -5,7 +5,9 @@
 // Covered: a public answer headed "<member> used /weather" for a second member; an answer only
 // the invoker sees; defer then edit; two connections answering yield one reply; a command
 // needing BAN_MEMBERS absent from a member's list; no answer within 5 s; a disconnected bot
-// refused as offline; a command run in a thread answered in the thread; a Japanese command name.
+// refused as offline; a command run in a thread answered in the thread; a Japanese command name;
+// the bot's name after `/` listing its commands; a private answer kept at its time below later
+// messages, not after them; the invoker's custom emoji drawn in the "used /x" line.
 
 import { test, expect, type Page } from '@playwright/test'
 import WebSocket from 'ws'
@@ -288,6 +290,71 @@ test('a member runs a command and everyone sees the public answer', async ({ bro
     await bot.close()
     await aliceContext.close()
     await bobContext.close()
+  }
+})
+
+test('the bot\'s name lists its commands, a private answer keeps its place, the invoker\'s emoji is drawn', async ({ page }) => {
+  test.setTimeout(120_000)
+  const emoji = `e${Date.now().toString(36)}`
+  const { data: row, error } = await admin.from('emojis').insert({ name: emoji, url: `/e2e-emoji/${emoji}.png`, scope: 'instance' }).select('id').single()
+  if (error || !row) throw new Error(`emoji: ${error?.message}`)
+  const { data: before } = await admin.from('profiles').select('display_name').eq('id', alice.id).single()
+  // display_name_emojis is derived on a write by the account itself.
+  const aliceClient = await userClient(alice)
+  const named = await aliceClient.from('profiles').update({ display_name: `:${emoji}: Alice` }).eq('id', alice.id)
+  if (named.error) throw new Error(`name: ${named.error.message}`)
+  const bot = await BotConnection.open(standardAnswer)
+  try {
+    await signIn(page, alice)
+    await openChannel(page, server.id, server.generalChannelId)
+
+    await test.step('typing the bot\'s name after / lists its commands', async () => {
+      await composer(page).click()
+      await composer(page).pressSequentially('/weatherb', { delay: 20 })
+      for (const name of ['weather', 'ping']) {
+        await expect(page.locator(`[data-testid="bot-command-suggestion"][data-command-name="${name}"]`)).toBeVisible({ timeout: 15000 })
+      }
+      await page.keyboard.press('Escape')
+      await composer(page).fill('')
+    })
+
+    await test.step('a private answer keeps its place above a later message', async () => {
+      await pickCommand(page, 'pin', 'ping')
+      await page.keyboard.press('Enter')
+      const reply = page.getByTestId('bot-interaction-reply')
+      await expect(reply).toContainText('Pong, privately', { timeout: 20000 })
+      await composer(page).click()
+      await composer(page).fill('after the ping')
+      await page.keyboard.press('Enter')
+      const later = messageList(page).locator('.message-item').filter({ hasText: 'after the ping' })
+      await expect(later).toHaveCount(1, { timeout: 15000 })
+      const above = await page.evaluate(() => {
+        const notice = document.querySelector('[data-testid="bot-interaction-reply"]')
+        const message = [...document.querySelectorAll('.message-item')].find((el) => el.textContent?.includes('after the ping'))
+        return !!notice && !!message && !!(notice.compareDocumentPosition(message) & Node.DOCUMENT_POSITION_FOLLOWING)
+      })
+      expect(above).toBe(true)
+      await page.getByTestId('bot-interaction-dismiss').first().click()
+    })
+
+    await test.step('the "used /weather" line draws the invoker\'s custom emoji', async () => {
+      await pickCommand(page, 'wea', 'weather')
+      // The send button sits on the option field's row, not on the hint below it.
+      const field = await page.getByTestId('bot-command-option-city').boundingBox()
+      const send = await page.getByTestId('bot-command-send').boundingBox()
+      expect(Math.abs((field!.y + field!.height / 2) - (send!.y + send!.height / 2))).toBeLessThanOrEqual(1)
+      await page.getByTestId('bot-command-option-city').fill('Osaka')
+      await page.keyboard.press('Enter')
+      const answer = botMessage(page, 'Sunny in Osaka')
+      await expect(answer).toHaveCount(1, { timeout: 20000 })
+      const header = answer.getByTestId('interaction-header')
+      await expect(header.locator('img.display-name-emoji')).toHaveCount(1, { timeout: 15000 })
+      await expect(header).not.toContainText(`:${emoji}:`)
+    })
+  } finally {
+    await bot.close()
+    await admin.from('profiles').update({ display_name: before?.display_name ?? null }).eq('id', alice.id)
+    await admin.from('emojis').delete().eq('id', row.id)
   }
 })
 

@@ -45,6 +45,7 @@ export enum Permission {
   MOVE_MEMBERS = 'MOVE_MEMBERS',
   USE_SOUNDBOARD = 'USE_SOUNDBOARD',
   USE_EXTERNAL_SOUNDS = 'USE_EXTERNAL_SOUNDS',
+  MANAGE_THREADS = 'MANAGE_THREADS',
 }
 
 // Permission categories for UI grouping
@@ -77,6 +78,7 @@ export const PERMISSION_CATEGORIES = {
       Permission.SEND_MESSAGES_IN_THREADS,
       Permission.CREATE_PUBLIC_THREADS,
       Permission.CREATE_PRIVATE_THREADS,
+      Permission.MANAGE_THREADS,
       Permission.EMBED_LINKS,
       Permission.ATTACH_FILES,
       Permission.ADD_REACTIONS,
@@ -149,6 +151,9 @@ export const PERMISSION_BITS: Record<Permission, number> = {
   [Permission.MOVE_MEMBERS]: 29,
   [Permission.USE_SOUNDBOARD]: 30,
   [Permission.USE_EXTERNAL_SOUNDS]: 31,
+
+  // Thread moderation (bit 32)
+  [Permission.MANAGE_THREADS]: 32,
 }
 
 /**
@@ -166,6 +171,15 @@ export function permissionsToBitmask(permissions: Record<Permission, boolean> | 
   
   return bitmask
 }
+
+/**
+ * Every bit this client names. A role or override write sends it as the harmony-permission-bits
+ * preference; the bits a write does not name keep their stored value
+ * (keep_unnamed_permission_bits). An instance before 1.9.10 ignores the preference.
+ */
+export const NAMED_PERMISSION_BITS = Object.values(PERMISSION_BITS)
+  .reduce((mask, bit) => mask | (BigInt(1) << BigInt(bit)), BigInt(0))
+const NAMED_BITS_PREFERENCE = `harmony-permission-bits=${NAMED_PERMISSION_BITS}`
 
 /**
  * Convert bigint bitmask from database to permissions object
@@ -215,6 +229,7 @@ export const PERMISSION_DESCRIPTIONS: Record<Permission, string> = {
   [Permission.MOVE_MEMBERS]: 'Allows members to move members ranked below them between voice channels, and to disconnect them.',
   [Permission.USE_SOUNDBOARD]: 'Allows members to play soundboard sounds in voice channels.',
   [Permission.USE_EXTERNAL_SOUNDS]: 'Allows members to play sounds from other servers they belong to.',
+  [Permission.MANAGE_THREADS]: 'Allows members to lock, pin, close and delete threads and forum posts, and apply moderated forum tags.',
 }
 
 // Role Types
@@ -463,6 +478,7 @@ class RoleService {
           icon_url: params.icon_url,
           unicode_emoji: params.unicode_emoji,
         })
+        .setHeader('Prefer', NAMED_BITS_PREFERENCE)
         .select()
         .single()
 
@@ -492,12 +508,12 @@ class RoleService {
         dbParams.permissions = Number(permissionsToBitmask(params.permissions as Record<Permission, boolean>))
       }
       
-      const { data, error } = await supabase
+      let update = supabase
         .from('server_roles')
         .update(dbParams)
         .eq('id', roleId)
-        .select()
-        .single()
+      if ('permissions' in dbParams) update = update.setHeader('Prefer', NAMED_BITS_PREFERENCE)
+      const { data, error } = await update.select().single()
 
       if (error) throw error
 
@@ -1054,6 +1070,7 @@ class RoleService {
             updated_at: new Date().toISOString(),
           })
           .eq('id', existing.id)
+          .setHeader('Prefer', NAMED_BITS_PREFERENCE)
         if (updErr) throw updErr
       } else {
         const { error: insErr } = await supabase
@@ -1066,6 +1083,7 @@ class RoleService {
             allow_permissions: allowStr,
             deny_permissions: denyStr,
           })
+          .setHeader('Prefer', NAMED_BITS_PREFERENCE)
         if (insErr) throw insErr
       }
 

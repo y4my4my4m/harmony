@@ -29,7 +29,7 @@ const env = { ...process.env }
 function gateway(): Pick<WebSocketGateway, 'getConnectedBots' | 'sendToBot'> {
   return {
     getConnectedBots: () => connected.map((botId, i) => ({
-      botId, username: 'bot', scopes: [], lastHeartbeat: 0, sessionId: `s${i}`, tokenHash: 'h',
+      botId, username: 'bot', scopes: [], connectedAt: 0, lastHeartbeat: 0, sessionId: `s${i}`, tokenHash: 'h',
     })),
     sendToBot: (botId: string, event: any) => {
       sent.push({ botId, event })

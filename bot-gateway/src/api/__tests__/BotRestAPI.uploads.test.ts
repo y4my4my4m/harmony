@@ -151,6 +151,14 @@ describe('POST /channels/:id/attachments', () => {
     expect(mocks.store).not.toHaveBeenCalled()
   })
 
+  it('answers 503 and stores nothing while the channel\'s access cannot be read', async () => {
+    seed()
+    db.failures.channel_permission_overrides = { message: 'upstream timed out' }
+    const res = await post(GENERAL, PNG)
+    expect([res.status, res.body]).toEqual([503, { error: 'Channel access unavailable' }])
+    expect(mocks.store).not.toHaveBeenCalled()
+  })
+
   it('refuses a JSON or form body, an oversized Content-Length and a bad channel id', async () => {
     seed()
     expect((await post(GENERAL, '{"a":1}', 'application/json')).status).toBe(415)

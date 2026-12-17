@@ -1,17 +1,23 @@
-import { supabase } from '../config/supabase.js'
+import { config, supabase } from '../config/supabase.js'
 import type { WebSocketGateway } from './WebSocketGateway.js'
 import { TTLCache } from '../utils/TTLCache.js'
 import { OutgoingWebhookRoutes, OUTGOING_WEBHOOK_REFRESH_MS } from './outgoingWebhooks.js'
 import { withSignedMessageMedia } from '../utils/messageMedia.js'
 import { absoluteAvatarUrl } from '../utils/avatarUrl.js'
 import { upstream } from '../utils/upstreamBackoff.js'
+import { archivedForInactivity, loadForums } from '../utils/forums.js'
+import { type FeedFailure, type RepeatedSince, StampFeed, timestampMicros } from './stampFeed.js'
 import { bridgedMessageAuthor } from '../bridge/bridgeAuthors.js'
 import { bridgeMappingOf } from '../bridge/bridgeMapping.js'
 import {
   type ConsentSource,
+  bridgeReaders,
   consentSubjects,
   consentingReaders,
+  WITHHELD_THREAD_NAME,
   namedThreadId,
+  threadNameSubjects,
+  threadNameWithheldAmong,
   threadNameWithheldFrom,
   withoutThreadName,
 } from '../bridge/memberConsent.js'
@@ -116,15 +122,33 @@ interface FeedPosition {
   id: string
 }
 
-/**
- * Microseconds since the epoch of a timestamptz as Postgres renders it in JSON
- * ("2026-10-08T12:00:00.123456+00:00"); Date.parse keeps milliseconds only.
- */
-export function timestampMicros(ts: string): number {
-  const m = /^(.*T\d{2}:\d{2}:\d{2})(?:\.(\d+))?(.*)$/.exec(ts)
-  if (!m) return Date.parse(ts) * 1000
-  const fraction = Number((m[2] ?? '').padEnd(6, '0').slice(0, 6))
-  return Date.parse(m[1] + (m[3] || 'Z')) * 1000 + fraction
+export { timestampMicros }
+
+// A page's ids go into one PostgREST `in` filter (discordThreadPairs, loadForums): 50 uuids are
+// 1.9 KB of URL. The journey stack (nginx before PostgREST 14.18) answers 200 for 3.6 KB (95
+// uuids), 502 for 3.8 KB (100) and 414 for 7.9 KB (200). 2,000 rows a tick.
+const STAMP_FEED_PAGES = { page: 50, pagesPerTick: 40 }
+
+/** A threads row as thread_state_changes answers it (20261203200001_forum_bridge_feed.sql). */
+interface ThreadStateRow extends Record<string, unknown> {
+  id: string
+  channel_id: string
+  parent_message_id: string | null
+  created_by: string | null
+  name: string
+  archived: boolean | null
+  locked: boolean | null
+  created_at: string
+  applied_tags: string[] | null
+  pinned: boolean | null
+  state_changed_at: string
+  auto_archived: boolean | null
+  auto_archive_duration: number | null
+}
+
+interface ForumStampRow extends Record<string, unknown> {
+  channel_id: string
+  updated_at: string
 }
 
 export class EventDispatcher {
@@ -136,7 +160,20 @@ export class EventDispatcher {
   private webhookRefreshInterval: NodeJS.Timeout | null = null
   private memberPollingInterval: NodeJS.Timeout | null = null
   private moderationPollingInterval: NodeJS.Timeout | null = null
+  private threadPollingInterval: NodeJS.Timeout | null = null
+  private forumPollingInterval: NodeJS.Timeout | null = null
   private pollsInFlight = new Set<string>()
+  // A thread's name, archive, lock, pin or tags (THREAD_UPDATE), and a forum's settings or tags
+  // (FORUM_UPDATE). Both resume where this gateway's stopped, or start at the change feed's
+  // database clock.
+  private threadFeed = new StampFeed<ThreadStateRow>({
+    name: 'THREAD_UPDATE', rpc: 'thread_state_changes', column: 'state_changed_at', key: 'id',
+    gateway: config.gatewayId, ...STAMP_FEED_PAGES,
+  })
+  private forumFeed = new StampFeed<ForumStampRow>({
+    name: 'FORUM_UPDATE', rpc: 'forum_setting_changes', column: 'updated_at', key: 'channel_id',
+    gateway: config.gatewayId, ...STAMP_FEED_PAGES,
+  })
   // Highest server_member_changes.id handled; null until read at start. Ids are taken at insert
   // and seen at commit, so each read goes MEMBER_ID_OVERLAP behind it; memberSeen holds the ids
   // handled inside that window and is pruned as the window moves, not by age: a row stays in the
@@ -227,6 +264,7 @@ export class EventDispatcher {
     }
     this.changeCursor = { at: data.now, id: NIL_UUID }
     this.changeFloorMicros = timestampMicros(data.now)
+    await Promise.all([this.threadFeed.resume(data.now), this.forumFeed.resume(data.now)])
     return true
   }
 
@@ -249,12 +287,15 @@ export class EventDispatcher {
 
     this.memberPollingInterval = this.schedulePoll('members', 2000, () => this.pollMemberChanges())
     this.moderationPollingInterval = this.schedulePoll('moderation', 2000, () => this.pollModerationEvents())
+    this.threadPollingInterval = this.schedulePoll('threads', 2000, () => this.pollThreadChanges())
+    this.forumPollingInterval = this.schedulePoll('forums', 2000, () => this.pollForumChanges())
     this.webhookRefreshInterval = this.schedulePoll('webhook-routes', OUTGOING_WEBHOOK_REFRESH_MS, () => this.webhooks.refresh())
   }
 
   /**
    * Sends an event to its reading bots' connections and queues it for the webhooks taking it. The
-   * readers in `reduced` get its `d` instead.
+   * readers in `reduced` get its `d` instead. With `since` (StampFeed), only the connections opened
+   * since get it, and no webhook.
    */
   private async dispatch(
     type: string,
@@ -263,9 +304,11 @@ export class EventDispatcher {
     botIds: string[],
     d: Record<string, unknown>,
     reduced: { readers: ReadonlySet<string>; d: Record<string, unknown> } | null = null,
+    since?: number,
   ) {
     const full = reduced ? botIds.filter(id => !reduced.readers.has(id)) : botIds
-    if (full.length > 0) this.gateway.sendToMultipleBots(full, { op: 0, t: type, d })
+    if (full.length > 0) this.gateway.sendToMultipleBots(full, { op: 0, t: type, d }, since)
+    if (since !== undefined) return
     await this.webhooks.enqueue(type, serverId, channelId, full, d)
     if (!reduced || full.length === botIds.length) return
     const rest = botIds.filter(id => reduced.readers.has(id))
@@ -412,6 +455,132 @@ export class EventDispatcher {
         await this.dispatch(type, row.server_id, null, botIds, await this.memberPayload(row.server_id, row.user_id))
       }
     }
+  }
+
+  // Threads and forums
+
+  private pollThreadChanges() {
+    return this.threadFeed.poll((rows, since) => this.dispatchThreadUpdates(rows, since))
+  }
+
+  private pollForumChanges() {
+    return this.forumFeed.poll((rows, since) => this.dispatchForumUpdates(rows, since))
+  }
+
+  /**
+   * THREAD_UPDATE to the bots reading each thread's channel: the thread object of GET /threads/:id.
+   * A bridge reader the name is withheld from gets WITHHELD_THREAD_NAME; the bot whose Discord
+   * bridge paired the thread gets its discord_thread_id, every other reader null. Answers the rows
+   * whose server, readers, name consent or dispatch failed: an unknown consent sends no name.
+   * Throws when the pairs cannot be read.
+   */
+  private async dispatchThreadUpdates(rows: ThreadStateRow[], since: RepeatedSince<ThreadStateRow>): Promise<FeedFailure<ThreadStateRow>[]> {
+    this.refuseClosedGateway()
+    const pairs = await this.discordThreadPairs(rows.map((r) => r.id))
+    // The page's starter messages, one read, made for the first row a bridge reads.
+    let subjects: Promise<Map<string, string[]>> | null = null
+    const failed: FeedFailure<ThreadStateRow>[] = []
+    for (const row of rows) {
+      try {
+        const serverId = await this.readServerId(row.channel_id)
+        if (!serverId) continue
+        const readers = await this.resolveReaders(serverId, row.channel_id, undefined, true)
+        if (readers.length === 0) continue
+        const bridges = await bridgeReaders(readers, row.channel_id, true)
+        const withheld = bridges.length === 0
+          ? new Set<string>()
+          : await threadNameWithheldAmong(bridges, serverId, row.channel_id, (await (subjects ??= threadNameSubjects(rows))).get(row.id), true)
+        const pair = pairs.get(row.id) ?? null
+        const payload = (named: boolean, paired: boolean): Record<string, unknown> => ({
+          id: row.id,
+          channel_id: row.channel_id,
+          parent_message_id: row.parent_message_id,
+          name: named ? row.name : WITHHELD_THREAD_NAME,
+          archived: !!row.archived,
+          auto_archived: archivedForInactivity(row),
+          locked: !!row.locked,
+          created_at: row.created_at,
+          applied_tags: row.applied_tags ?? [],
+          pinned: !!row.pinned,
+          auto_archive_duration: row.auto_archive_duration ?? 1440,
+          discord_thread_id: paired && pair ? pair.discordThreadId : null,
+        })
+        const groups = new Map<string, { named: boolean; paired: boolean; ids: string[] }>()
+        for (const botId of readers) {
+          const named = !withheld.has(botId)
+          const paired = pair?.botId === botId
+          const key = `${named}:${paired}`
+          const group = groups.get(key) ?? { named, paired, ids: [] }
+          group.ids.push(botId)
+          groups.set(key, group)
+        }
+        // The named, unpaired payload also goes to the server's webhooks; the others to bots only.
+        const plain = groups.get('true:false')
+        await this.dispatch('THREAD_UPDATE', serverId, row.channel_id, plain?.ids ?? [], payload(true, false), null, since(row))
+        for (const [key, group] of groups) {
+          if (key === 'true:false') continue
+          const d = payload(group.named, group.paired)
+          this.gateway.sendToMultipleBots(group.ids, { op: 0, t: 'THREAD_UPDATE', d }, since(row))
+          if (since(row) === undefined) await this.webhooks.enqueue('THREAD_UPDATE', serverId, row.channel_id, group.ids, d, true)
+        }
+      } catch (error) {
+        failed.push({ row, error })
+      }
+    }
+    return failed
+  }
+
+  /** Throws once the gateway's connections are closed: a feed row sent to none stays undelivered. */
+  private refuseClosedGateway() {
+    if (this.gateway.closed) throw new Error('Gateway shut down')
+  }
+
+  /**
+   * thread id -> the Discord bridge pair of it: the bridge's bot and the Discord thread. Throws
+   * when a read fails.
+   */
+  private async discordThreadPairs(threadIds: string[]): Promise<Map<string, { botId: string; discordThreadId: string }>> {
+    const out = new Map<string, { botId: string; discordThreadId: string }>()
+    if (threadIds.length === 0) return out
+    const { data: pairs, error } = await supabase
+      .from('discord_bridge_threads')
+      .select('thread_id, bridge_id, discord_thread_id')
+      .in('thread_id', threadIds)
+    if (error) throw new Error(`discord_bridge_threads: ${error.message}`)
+    if (!Array.isArray(pairs) || pairs.length === 0) return out
+    const bridgeIds = [...new Set(pairs.map((p: any) => p.bridge_id as string))]
+    const { data: bridges, error: bridgeError } = await supabase.from('discord_bridges').select('id, bot_id').in('id', bridgeIds)
+    if (bridgeError) throw new Error(`discord_bridges: ${bridgeError.message}`)
+    const botOf = new Map(((bridges ?? []) as Array<{ id: string; bot_id: string | null }>).map((b) => [b.id, b.bot_id]))
+    for (const p of pairs as Array<{ thread_id: string; bridge_id: string; discord_thread_id: string }>) {
+      const botId = botOf.get(p.bridge_id)
+      if (botId) out.set(p.thread_id, { botId, discordThreadId: p.discord_thread_id })
+    }
+    return out
+  }
+
+  /**
+   * FORUM_UPDATE to the bots reading each forum: the forum object of GET /channels/:id/forum.
+   * Answers the rows whose server, readers or dispatch failed; throws when the forums cannot be
+   * read.
+   */
+  private async dispatchForumUpdates(rows: ForumStampRow[], since: RepeatedSince<ForumStampRow>): Promise<FeedFailure<ForumStampRow>[]> {
+    this.refuseClosedGateway()
+    const forums = await loadForums([...new Set(rows.map((r) => r.channel_id))])
+    const failed: FeedFailure<ForumStampRow>[] = []
+    for (const row of rows) {
+      const forum = forums.get(row.channel_id)
+      if (!forum) continue
+      try {
+        const serverId = await this.readServerId(row.channel_id)
+        if (!serverId) continue
+        const readers = await this.resolveReaders(serverId, row.channel_id, undefined, true)
+        if (readers.length > 0) await this.dispatch('FORUM_UPDATE', serverId, row.channel_id, readers, forum, null, since(row))
+      } catch (error) {
+        failed.push({ row, error })
+      }
+    }
+    return failed
   }
 
   // A tick that finds its previous run unfinished is skipped. Overlapping runs
@@ -595,6 +764,16 @@ export class EventDispatcher {
    */
   private async resolveServerId(channelId: string | null | undefined): Promise<string | null> {
     if (!channelId) return null
+    try {
+      return await this.readServerId(channelId)
+    } catch (error) {
+      console.warn(`channels lookup for ${channelId} returned a transient error; skipping cache:`, error)
+      return null
+    }
+  }
+
+  /** resolveServerId, throwing the lookup's error where that answers null for a failed read. */
+  private async readServerId(channelId: string): Promise<string | null> {
     const cached = this.channelToServerCache.get(channelId)
     if (cached !== undefined) return cached
 
@@ -606,10 +785,7 @@ export class EventDispatcher {
 
     // PGRST116 = no row returned by .single(); the channel does not exist.
     // Any other error is transient and must not be cached as a negative.
-    if (error && error.code !== 'PGRST116') {
-      console.warn(`channels lookup for ${channelId} returned a transient error; skipping cache:`, error)
-      return null
-    }
+    if (error && error.code !== 'PGRST116') throw error
 
     const serverId = channel?.server_id ?? null
     this.channelToServerCache.set(channelId, serverId)
@@ -622,8 +798,9 @@ export class EventDispatcher {
    *
    * As in `resolveServerId`, only clean responses are cached. Caching `[]`
    * from a transient error silences every bot on that server for the TTL.
+   * `strict` throws that error.
    */
-  private async resolveBotPermissions(serverId: string): Promise<BotPermissionRow[]> {
+  private async resolveBotPermissions(serverId: string, strict = false): Promise<BotPermissionRow[]> {
     const cached = this.botPermissionsCache.get(serverId)
     if (cached !== undefined) return cached
 
@@ -636,6 +813,7 @@ export class EventDispatcher {
       .eq('is_active', true)
 
     if (error) {
+      if (strict) throw error
       console.warn(`bot_server_permissions lookup for ${serverId} returned a transient error; skipping cache:`, error)
       return []
     }
@@ -693,11 +871,18 @@ export class EventDispatcher {
     if (serverId) this.botPermissionsCache.delete(serverId)
   }
 
-  /** @everyone's layer on a channel. Failed lookups are not cached. */
-  private async resolveEveryoneLayer(serverId: string, channelId: string): Promise<EveryoneLayer | null> {
+  /**
+   * @everyone's layer on a channel. Failed lookups are not cached; `strict` throws theirs, and
+   * where the stored masks do not parse.
+   */
+  private async resolveEveryoneLayer(serverId: string, channelId: string, strict = false): Promise<EveryoneLayer | null> {
     const cached = this.channelLayerCache.get(channelId)
     if (cached !== undefined) return cached
-    const layer = await loadEveryoneLayer(serverId, channelId)
+    let failure = `Channel ${channelId}: visibility unknown`
+    const layer = strict
+      ? await loadEveryoneLayer(serverId, channelId, (what, detail) => { failure = `${what}: ${detail}` })
+      : await loadEveryoneLayer(serverId, channelId)
+    if (!layer && strict) throw new Error(failure)
     if (layer) this.channelLayerCache.set(channelId, layer)
     return layer
   }
@@ -707,13 +892,13 @@ export class EventDispatcher {
    * VIEW_CHANNEL as a holder of @everyone (botCanReadChannel). None when visibility cannot be
    * established. With `createdAt`, only bots whose history of the channel reaches that message:
    * READ_MESSAGE_HISTORY (botReadsHistory) or an install no later than it, as the REST
-   * history gate (BotRestAPI.historySince).
+   * history gate (BotRestAPI.historySince). `strict` throws where a failed lookup answers none.
    */
-  private async resolveReaders(serverId: string, channelId: string, createdAt?: string): Promise<string[]> {
-    const botPermissions = await this.resolveBotPermissions(serverId)
+  private async resolveReaders(serverId: string, channelId: string, createdAt?: string, strict = false): Promise<string[]> {
+    const botPermissions = await this.resolveBotPermissions(serverId, strict)
     if (botPermissions.length === 0) return []
 
-    const layer = await this.resolveEveryoneLayer(serverId, channelId)
+    const layer = await this.resolveEveryoneLayer(serverId, channelId, strict)
     if (!layer) {
       console.warn(`Channel ${channelId}: visibility unknown, dispatching to no bot`)
       return []
@@ -1168,7 +1353,17 @@ export class EventDispatcher {
   }
   
   // SHUTDOWN
-  
+
+  /** Stops the THREAD_UPDATE and FORUM_UPDATE feeds after the pass in hand and saves where they stopped. */
+  async stopFeeds() {
+    for (const interval of [this.threadPollingInterval, this.forumPollingInterval]) {
+      if (interval) clearInterval(interval)
+    }
+    this.threadPollingInterval = null
+    this.forumPollingInterval = null
+    await Promise.all([this.threadFeed.close(), this.forumFeed.close()])
+  }
+
   async shutdown() {
     if (this.pollingInterval) {
       clearInterval(this.pollingInterval)
@@ -1192,6 +1387,7 @@ export class EventDispatcher {
     this.memberPollingInterval = null
     this.moderationPollingInterval = null
     this.webhookRefreshInterval = null
+    await this.stopFeeds()
 
     for (const channel of this.subscriptions) {
       await channel.unsubscribe()

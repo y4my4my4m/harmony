@@ -24,20 +24,31 @@ ok()   { printf "%s ✓ %s%s\n" "$c_green" "$*" "$c_reset"; }
 warn() { printf "%s ! %s%s\n" "$c_yellow" "$*" "$c_reset" >&2; }
 die()  { printf "%sError:%s %s\n" "$c_red" "$c_reset" "$*" >&2; exit 1; }
 
-# Value of KEY in an env file: the first KEY= line, one layer of matching
-# quotes removed. A missing file reads as empty.
+# Value of KEY in an env file as Docker Compose reads it (compose-go dotenv): the last KEY= line;
+# leading blanks skipped; a quoted value is what lies between its quotes; an unquoted one ends
+# before " #", with trailing blanks and CR removed. Compose also reads export KEY=, indented and
+# KEY = lines, and expands escapes and ${VAR}; this does not. A missing file reads as empty.
 env_get() {
 	[[ -f "$1" ]] || return 0
 	awk -v k="$2" '
 		index($0, k "=") == 1 {
 			v = substr($0, length(k) + 2)
-			if (v ~ /^".*"$/ || v ~ /^\047.*\047$/) v = substr(v, 2, length(v) - 2)
-			print v; exit
-		}' "$1"
+			sub(/^[ \t\r\v\f]+/, "", v)
+			q = substr(v, 1, 1); quoted = 0
+			if (q == "\"" || q == "\047")
+				for (i = 2; i <= length(v); i++)
+					if (substr(v, i, 1) == q && substr(v, i - 1, 1) != "\\") { v = substr(v, 2, i - 2); quoted = 1; break }
+			if (!quoted) {
+				if ((i = index(v, " #")) > 0) v = substr(v, 1, i - 1)
+				sub(/[ \t\r\v\f]+$/, "", v)
+			}
+			last = v; seen = 1
+		}
+		END { if (seen) print last }' "$1"
 }
 
-# env_set FILE KEY VALUE: replaces the first KEY= line, or appends one. The
-# file keeps its mode; a new one is created 600.
+# env_set FILE KEY VALUE: replaces the last KEY= line, the one Compose reads, or appends one.
+# Earlier KEY= lines stay; Compose ignores them. The file keeps its mode; a new one is created 600.
 env_set() {
 	local file="$1" key="$2" val="$3" tmp
 	[[ -f "$file" ]] || ( umask 077; : > "$file" )
@@ -47,8 +58,9 @@ env_set() {
 		chmod --reference="$file" "$tmp" 2>/dev/null || chmod 600 "$tmp"
 		K="$key" V="$val" awk '
 			BEGIN { k = ENVIRON["K"]; v = ENVIRON["V"] }
-			!done && index($0, k "=") == 1 { print k "=" v; done = 1; next }
-			{ print }' "$file" > "$tmp"
+			NR == FNR { if (index($0, k "=") == 1) last = FNR; next }
+			FNR == last { print k "=" v; next }
+			{ print }' "$file" "$file" > "$tmp"
 		mv "$tmp" "$file"
 	else
 		[[ ! -s "$file" || -z "$(tail -c 1 "$file")" ]] || echo >> "$file"
@@ -681,22 +693,30 @@ cloudflare_zone() {
 		sed 's/^"name": *"\([^"]*\)".*/\1/; s/\.$//' | head -1 | lower
 }
 
-# edge_cert_missing NAME: NAME lies two or more labels below its Cloudflare zone and a TLS
-# handshake with it fails with alert 40 (handshake failure), Cloudflare's answer for a proxied
-# name no edge certificate covers. Universal SSL covers the zone and *.zone only; deeper names
-# need an Advanced certificate. Caddy without a certificate answers alert 80 instead. Sets
-# EDGE_ZONE and EDGE_FLAT, NAME one level below the zone (db.chat.example.com ->
-# db-chat.example.com).
-edge_cert_missing() {
-	local zone rest err
+# edge_flat NAME: NAME lies two or more labels below its Cloudflare zone, deeper than Universal
+# SSL reaches (the zone and *.zone). Sets EDGE_ZONE and EDGE_FLAT, NAME one level below the zone
+# (db.chat.example.com -> db-chat.example.com); both empty otherwise. NAME needs no records: the
+# SOA of an empty answer names the zone.
+edge_flat() {
+	local zone rest
 	EDGE_ZONE=""; EDGE_FLAT=""
 	zone="$(cloudflare_zone "$1")"
 	[[ -n "$zone" && "$1" == *."$zone" ]] || return 1
 	rest="${1%."$zone"}"
 	[[ "$rest" == *.* ]] || return 1
-	err="$(curl -sS -o /dev/null --max-time 8 "https://$1/" 2>&1 >/dev/null)" && return 1
-	[[ "$err" == *"handshake failure"* ]] || return 1
 	EDGE_ZONE="$zone"; EDGE_FLAT="${rest//./-}.$zone"
+}
+
+# edge_cert_missing NAME: edge_flat NAME, and a TLS handshake with it fails with alert 40
+# (handshake failure), Cloudflare's answer for a proxied name no edge certificate covers. Caddy
+# without a certificate answers alert 80 instead. Sets EDGE_ZONE and EDGE_FLAT as edge_flat.
+edge_cert_missing() {
+	local err
+	edge_flat "$1" || return 1
+	if err="$(curl -sS -o /dev/null --max-time 8 "https://$1/" 2>&1 >/dev/null)" || [[ "$err" != *"handshake failure"* ]]; then
+		EDGE_ZONE=""; EDGE_FLAT=""
+		return 1
+	fi
 }
 
 # DNS names the instance serves: DOMAIN, DB_DOMAIN and, with voice, LIVEKIT_DOMAIN.
@@ -705,6 +725,186 @@ instance_names() {
 	d="$(env_get "$ENV_FILE" DOMAIN)"; db="$(env_get "$ENV_FILE" DB_DOMAIN)"; lk="$(env_get "$ENV_FILE" LIVEKIT_DOMAIN)"
 	printf '%s\n' "$d" "${db:-db.$d}"
 	if truthy "$(env_get "$ENV_FILE" ENABLE_VOICE)"; then printf '%s\n' "${lk:-live.$d}"; fi
+}
+
+# Cloudflare's edge ranges: cloudflare.com/ips-v4 and ips-v6, the Caddyfile's trusted_proxies.
+CLOUDFLARE_V4="173.245.48.0/20 103.21.244.0/22 103.22.200.0/22 103.31.4.0/22 141.101.64.0/18 108.162.192.0/18 190.93.240.0/20 188.114.96.0/20 197.234.240.0/22 198.41.128.0/17 162.158.0.0/15 104.16.0.0/13 104.24.0.0/14 172.64.0.0/13 131.0.72.0/22"
+CLOUDFLARE_V6="2400:cb00::/32 2606:4700::/32 2803:f800::/32 2405:b500::/32 2405:8100::/32 2a06:98c0::/29 2c0f:f248::/32"
+
+# prefix32 ADDR: the first 32 bits of an IPv4 address, or of an IPv6 address's first two groups,
+# as a number; status 1 for anything else.
+prefix32() {
+	local -a g
+	if [[ "$1" =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$ ]]; then
+		echo $(( (10#${BASH_REMATCH[1]} << 24) | (10#${BASH_REMATCH[2]} << 16) | (10#${BASH_REMATCH[3]} << 8) | 10#${BASH_REMATCH[4]} ))
+		return 0
+	fi
+	[[ "$1" == *:* ]] || return 1
+	IFS=: read -r -a g <<<"$1"
+	[[ "${g[0]}" =~ ^[0-9a-fA-F]{1,4}$ && "${g[1]:-0}" =~ ^[0-9a-fA-F]{0,4}$ ]] || return 1
+	echo $(( (16#${g[0]} << 16) | 16#${g[1]:-0} ))
+}
+
+# is_cloudflare_addr ADDR: ADDR lies in one of Cloudflare's edge ranges. Every range is /32 or
+# shorter, so the first 32 bits decide for IPv6 too.
+is_cloudflare_addr() {
+	local ip cidr net bits ranges="$CLOUDFLARE_V4"
+	[[ "$1" == *:* ]] && ranges="$CLOUDFLARE_V6"
+	ip="$(prefix32 "$1")" || return 1
+	for cidr in $ranges; do
+		net="$(prefix32 "${cidr%/*}")"; bits="${cidr#*/}"
+		(( (ip >> (32 - bits)) == (net >> (32 - bits)) )) && return 0
+	done
+	return 1
+}
+
+# Setup kinds, how people reach the server. public: its own public address, Let's Encrypt
+# certificates. tunnel: a Cloudflare Tunnel, Caddy's own CA. lan: this network only, Caddy's own
+# CA, which each device trusts. SETUP in .env holds the answer; CADDY_TLS follows it. A reverse
+# proxy of one's own in front is no kind: docs/self-host/docker-compose.md.
+setup_menu() {
+	printf '%s\n' "How will people reach this server?" \
+		"   1) Its own public IP: a VPS, or ports 80/443 forwarded at home (Let's Encrypt)" \
+		"   2) A Cloudflare Tunnel, no open ports (Caddy's own certificates)" \
+		"   3) This network only (LAN; devices trust Caddy's certificate)"
+}
+
+# setup_kind ANSWER: public, tunnel or lan for a kind's name or its menu number; empty otherwise.
+setup_kind() {
+	case "$(printf '%s' "$1" | lower | tr -d '[:space:]')" in
+		1|public) echo public ;; 2|tunnel) echo tunnel ;; 3|lan) echo lan ;;
+	esac
+}
+
+# setup_number KIND: its menu number.
+setup_number() { case "$1" in public) echo 1 ;; tunnel) echo 2 ;; lan) echo 3 ;; esac; }
+
+# setup_infer NAME [doh]: the setup kind NAME's DNS and this host suggest. tunnel: a Cloudflare
+# Tunnel record set to DNS only, or a tunnel connector on this host (cloudflared_runs) while NAME
+# has no records or only Cloudflare's addresses. Every proxied record answers with Cloudflare's
+# addresses and hides its target: without a connector here they read as public, a proxy in front
+# of this server. lan: private addresses only. public otherwise, also without records.
+setup_infer() {
+	local addr cf=false private=false other=false
+	if tunnel_dns_only "$1" "${2:-}"; then echo tunnel; return 0; fi
+	dns_addrs "$1" "${2:-}"
+	for addr in $DNS4 $DNS6; do
+		if is_cloudflare_addr "$addr"; then cf=true
+		elif is_private_addr "$addr"; then private=true
+		else other=true
+		fi
+	done
+	if ! $private && ! $other && cloudflared_runs; then echo tunnel
+	elif $private && ! $other && ! $cf; then echo lan
+	else echo public
+	fi
+}
+
+# setup_from_tls TLS NAME [doh]: the setup kind of a TLS mode. public for acme, or the contact
+# email CADDY_TLS holds for it; for internal, tunnel when setup_infer finds one, else lan.
+setup_from_tls() {
+	if [[ "$1" != internal ]]; then echo public; return 0; fi
+	if [[ "$(setup_infer "$2" "${3:-}")" == tunnel ]]; then echo tunnel; else echo lan; fi
+}
+
+# setup_installed NAME [doh]: the configured setup kind: SETUP in .env, else setup_from_tls of
+# CADDY_TLS, as for an install configured before SETUP existed. A CADDY_TLS edited by hand that
+# contradicts SETUP decides: internal beside public reads as that internal CA, an email beside
+# tunnel or lan as public; a certificate and key pair contradicts no kind. docker-compose.yml
+# passes internal for an empty or absent CADDY_TLS once .env names a DOMAIN. Empty without either.
+setup_installed() {
+	local s tls
+	s="$(setup_kind "$(env_get "$ENV_FILE" SETUP)")"
+	tls="$(env_get "$ENV_FILE" CADDY_TLS)"
+	[[ -n "$tls" || -z "$(env_get "$ENV_FILE" DOMAIN)" ]] || tls=internal
+	if [[ -n "$s" ]] && ! [[ ( "$s" == public && "$tls" == internal ) || ( "$s" != public && -n "$tls" && "$tls" != internal && "$tls" != *[[:space:]]* ) ]]; then
+		echo "$s"; return 0
+	fi
+	[[ -z "$tls" ]] || setup_from_tls "$tls" "$1" "${2:-}"
+}
+
+# setup_offer NAME [doh]: sets SETUP_OFFER, the setup kind the question offers. HARMONY_SETUP;
+# else HARMONY_TLS, acme as public and internal as the configured tunnel or lan, else as
+# setup_from_tls; else the configured kind (setup_installed); else NAME's DNS (setup_infer).
+setup_offer() {
+	local stored
+	SETUP_OFFER=""
+	if [[ -n "${HARMONY_SETUP:-}" ]]; then
+		SETUP_OFFER="$(setup_kind "$HARMONY_SETUP")"
+		[[ -n "$SETUP_OFFER" ]] || die "HARMONY_SETUP is public, tunnel or lan"
+		return 0
+	fi
+	case "${HARMONY_TLS:-}" in
+		acme) SETUP_OFFER=public ;;
+		internal)
+			stored="$(setup_kind "$(env_get "$ENV_FILE" SETUP)")"
+			case "$stored" in
+				tunnel|lan) SETUP_OFFER="$stored" ;;
+				*) SETUP_OFFER="$(setup_from_tls internal "$1" "${2:-}")" ;;
+			esac ;;
+		"")
+			SETUP_OFFER="$(setup_installed "$1" "${2:-}")"
+			[[ -n "$SETUP_OFFER" ]] || SETUP_OFFER="$(setup_infer "$1" "${2:-}")" ;;
+		*) die "HARMONY_TLS is acme or internal" ;;
+	esac
+}
+
+# cloudflared_container: a running Cloudflare Tunnel connector container, as one line: its name,
+# its network mode, then its extra hosts (HostConfig.ExtraHosts, NAME:ADDRESS; Docker stores
+# --add-host NAME=ADDRESS in that form too). A connector is cloudflared run with its tunnel
+# command (tunnel run, tunnel --config FILE run, tunnel run --token TOKEN): its image or command
+# names cloudflared and its command holds the word tunnel. proxy-dns (a DNS-over-HTTPS proxy) and
+# access are no connectors. Empty without one.
+cloudflared_container() {
+	local -a ids
+	read -r -a ids <<<"$({ docker ps -q 2>/dev/null || true; } | tr '\n' ' ')"
+	[[ ${#ids[@]} -gt 0 ]] || return 0
+	{ docker inspect -f '{{.Name}} {{.HostConfig.NetworkMode}}{{range .HostConfig.ExtraHosts}} {{.}}{{end}}|{{.Config.Image}} {{.Path}} {{join .Args " "}}' "${ids[@]}" 2>/dev/null || true; } |
+		awk '{
+			i = index($0, "|"); cmd = " " substr($0, i + 1) " "
+			if (cmd ~ /cloudflared/ && cmd ~ /[ \t\n]tunnel[ \t\n]/) { print substr($0, 2, i - 2); exit }
+		}'
+}
+
+# cloudflared_process [ROOT]: a cloudflared process with the tunnel command runs on this host:
+# /proc/PID/comm is cloudflared, and /proc/PID/cmdline holds the word tunnel. ROOT replaces /proc.
+cloudflared_process() {
+	local comm args
+	while IFS= read -r comm; do
+		args="$(tr '\0' ' ' 2>/dev/null < "${comm%/comm}/cmdline")" || continue
+		[[ " $args " == *[[:space:]]tunnel[[:space:]]* ]] && return 0
+	done < <(grep -lsxF cloudflared "${1:-/proc}"/[0-9]*/comm)
+	return 1
+}
+
+# cloudflared_runs: a Cloudflare Tunnel connector runs on this host, in a container or as a service.
+cloudflared_runs() { [[ -n "$(cloudflared_container)" ]] || cloudflared_process; }
+
+# cloudflared_host: the name cloudflared reaches this server's Caddy by. host.docker.internal for
+# a cloudflared container on a network of its own; localhost for one on the host network, a
+# service on the host, or none found.
+cloudflared_host() {
+	local -a c
+	read -r -a c <<<"$(cloudflared_container)"
+	if [[ ${#c[@]} -gt 0 && "${c[1]:-}" != host ]]; then echo host.docker.internal; else echo localhost; fi
+}
+
+# cloudflared_unresolved: the name of a cloudflared container on a network of its own without a
+# host.docker.internal extra host; status 1 otherwise. Docker Engine on Linux resolves that name
+# in a container only through --add-host=host.docker.internal:host-gateway (getent hosts answers
+# 172.17.0.1 with it, nothing without it; Docker Engine 29.9.2).
+cloudflared_unresolved() {
+	local -a c
+	read -r -a c <<<"$(cloudflared_container)"
+	[[ ${#c[@]} -ge 2 && "${c[1]}" != host && " ${c[*]:2} " != *" host.docker.internal:"* ]] || return 1
+	printf '%s' "${c[0]}"
+}
+
+# cloudflared_add_host NAME: how cloudflared's container NAME gets host.docker.internal while its
+# tunnel keeps running. Docker sets extra hosts at creation only; a second connector of the same
+# tunnel takes over before NAME goes.
+cloudflared_add_host() {
+	printf '%s' "give it the extra host host.docker.internal:host-gateway: in docker compose, extra_hosts: [\"host.docker.internal:host-gateway\"] on its service, then docker compose up -d; started by docker run, start a second connector of the same tunnel with --add-host=host.docker.internal:host-gateway (a token tunnel: cloudflare/cloudflared tunnel run --token <tunnel token>; a credentials-file tunnel: the image, arguments and mounts of $1, docker inspect $1 shows them), and once Cloudflare Zero Trust lists it, docker rm -f $1"
 }
 
 # Newest backup directory under backups/; empty when none. Names sort by time.

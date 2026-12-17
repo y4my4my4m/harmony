@@ -34,6 +34,8 @@ vi.mock('@/composables/useConfirmDialog', () => ({
 }))
 
 vi.mock('@/services/instanceCapabilities', () => ({ hasCapability: () => true }))
+const applyBotUpdate = vi.hoisted(() => vi.fn())
+vi.mock('@/services/userDataService', () => ({ userDataService: { applyBotUpdate } }))
 vi.mock('@/services/AuthContextService', () => ({
   authContextService: { getCurrentProfileId: vi.fn().mockResolvedValue('profile-1') },
 }))
@@ -48,6 +50,16 @@ vi.mock('@/components/common/Icon.vue', () => stub('Icon'))
 vi.mock('@/components/common/LoadingSpinner.vue', () => stub('LoadingSpinner'))
 vi.mock('@/components/common/ServerIcon.vue', () => stub('ServerIcon'))
 vi.mock('@/components/settings/BridgeBotGuide.vue', () => stub('BridgeBotGuide'))
+vi.mock('@/components/DisplayName.vue', async () => {
+  const { defineComponent, h } = await import('vue')
+  return {
+    default: defineComponent({
+      name: 'DisplayName',
+      props: { userId: String, fallback: String },
+      setup: (props) => () => h('span', props.fallback),
+    }),
+  }
+})
 
 const BOT = {
   id: 'bot-1',

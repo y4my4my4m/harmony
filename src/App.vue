@@ -130,6 +130,9 @@
   <!-- Emoji info card opened through openEmojiInfo / hoverEmojiInfo -->
   <EmojiInfoHost v-if="!isAuthRoute" />
 
+  <!-- Post composer opened through useActivityPubStore().openComposer -->
+  <ComposerHost v-if="!isAuthRoute" />
+
   <!-- Uploads and downloads, on every page until they settle -->
   <TransfersIndicator v-if="!isAuthRoute" />
 </template>
@@ -176,6 +179,7 @@ import InstancePicker from '@/components/InstancePicker.vue'
 import FloatingVideoPlayer from '@/components/embeds/FloatingVideoPlayer.vue'
 import MediaLightboxHost from '@/components/common/MediaLightboxHost.vue'
 import EmojiInfoHost from '@/components/emoji/EmojiInfoHost.vue'
+import ComposerHost from '@/components/activitypub/ComposerHost.vue'
 import SupportModalHost from '@/components/funding/SupportModalHost.vue'
 import TransfersIndicator from '@/components/common/TransfersIndicator.vue'
 import DesktopUpdatePrompt from '@/components/updater/DesktopUpdatePrompt.vue'

@@ -164,6 +164,9 @@ class BullMQManagerService {
   private isRunning = false;
   private handlerMap = new Map<string, HandlerFn>();
   private sweepIntervalId: ReturnType<typeof setInterval> | null = null;
+  /** Unsettled forum posts (threadStubs.ts sweepUnsettledPosts): their own timer, one pass at a time. */
+  private postSweepIntervalId: ReturnType<typeof setInterval> | null = null;
+  private postSweep: Promise<void> | null = null;
   private lastWebhookPrune = 0;
 
   /**
@@ -240,6 +243,12 @@ class BullMQManagerService {
 
     this.isRunning = true;
     logger.info(`BullMQManager ready (${JOB_TYPES.length} queues, concurrency=${CONCURRENCY_PER_QUEUE})`);
+  }
+
+  /** The handler of a job type, without Redis or workers. */
+  handlerFor(jobType: string): HandlerFn | undefined {
+    if (this.handlerMap.size === 0) this.buildHandlerMap();
+    return this.handlerMap.get(jobType);
   }
 
   private buildHandlerMap(): void {
@@ -419,6 +428,10 @@ class BullMQManagerService {
       clearInterval(this.sweepIntervalId);
       this.sweepIntervalId = null;
     }
+    if (this.postSweepIntervalId) {
+      clearInterval(this.postSweepIntervalId);
+      this.postSweepIntervalId = null;
+    }
 
     const closePromises: Promise<void>[] = [];
 
@@ -454,8 +467,27 @@ class BullMQManagerService {
         logger.error('Periodic sweep failed:', err);
       }
     }, 60_000);
+    this.postSweepIntervalId = setInterval(() => { void this.sweepUnsettledPosts(); }, 60_000);
 
     logger.info('Periodic sweep started (60s safety net)');
+  }
+
+  /** One sweepUnsettledPosts pass; none while the previous one runs. */
+  sweepUnsettledPosts(): Promise<void> {
+    if (this.postSweep) return this.postSweep;
+    const pass = (async () => {
+      try {
+        const { getSupabaseClient } = await import('../config/supabase.js');
+        const { sweepUnsettledPosts } = await import('../activitypub/threadStubs.js');
+        await sweepUnsettledPosts(getSupabaseClient());
+      } catch (err) {
+        logger.warn(`Unsettled posts not swept: ${(err as Error)?.message ?? err}`);
+      } finally {
+        this.postSweep = null;
+      }
+    })();
+    this.postSweep = pass;
+    return pass;
   }
 
   async sweepPendingItems(): Promise<void> {

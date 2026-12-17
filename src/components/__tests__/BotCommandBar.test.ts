@@ -6,6 +6,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+vi.mock('@/components/DisplayName.vue', async () => ({ default: (await import('../../../tests/helpers/displayNameStub')).DisplayNameStub }))
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 
@@ -27,7 +28,7 @@ const OTHER = '44444444-4444-4444-8444-444444444444'
 const THIRD = '55555555-5555-4555-8555-555555555555'
 const people = vi.hoisted(() => ({ list: [] as Array<{ id: string; username: string; displayName: string; avatarUrl: string }> }))
 vi.mock('@/services/userDataService', () => ({
-  userDataService: { getUsersInContext: () => people.list },
+  userDataService: { getUsersInContext: () => people.list, currentSession: () => 1 },
 }))
 vi.mock('@/services/RoleService', () => ({
   roleService: { getRolesForServer: vi.fn(async () => [{ id: 'role-1', name: 'crew' }]) },
@@ -201,6 +202,7 @@ describe('BotCommandBar', () => {
       channelId: CHANNEL,
       threadId: null,
       commandName: 'forecast week',
+      session: 1,
     }))
     expect(wrapper.emitted('invoked')).toEqual([['i-1']])
   })
@@ -276,7 +278,7 @@ describe('BotCommandBar', () => {
     const wrapper = await render([])
     await wrapper.find('form').trigger('submit')
     await flushPromises()
-    expect(store.addLocalFailure).toHaveBeenCalledWith(expect.objectContaining({ error: 'offline', commandName: 'weather' }))
+    expect(store.addLocalFailure).toHaveBeenCalledWith(expect.objectContaining({ error: 'offline', commandName: 'weather', session: 1 }))
     expect(wrapper.emitted('close')).toHaveLength(1)
   })
 })

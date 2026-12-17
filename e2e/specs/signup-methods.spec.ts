@@ -101,7 +101,7 @@ async function setProviderOnPanel(page: Page, mode: 'follow' | 'open' | 'domains
   await page.goto('/admin?tab=invites')
   const card = page.getByTestId(`signup-provider-${PROVIDER}`)
   await expect(card).toBeVisible({ timeout: 30000 })
-  await card.getByTestId(`signup-provider-${mode}`).check()
+  await card.getByTestId('signup-provider-mode').selectOption(mode)
   if (mode === 'domains') await card.getByTestId('signup-provider-domain-list').fill(domains)
   await page.getByTestId('signup-providers-save').click()
   // The button is disabled while saving too; the toast follows the write.
@@ -180,8 +180,9 @@ test('the Invites tab names the closed policy and lists the provider following i
   await expect(page.getByTestId('invites-registration')).toContainText('Registration: closed.', { timeout: 30000 })
   const card = page.getByTestId(`signup-provider-${PROVIDER}`)
   await expect(card).toBeVisible()
-  await expect(page.getByRole('group', { name: PROVIDER_NAME })).toBeVisible()
-  await expect(card.getByTestId('signup-provider-follow')).toBeChecked()
+  await expect(page.getByRole('combobox', { name: PROVIDER_NAME, exact: true })).toHaveValue('follow')
+  await expect(card.getByTestId('signup-provider-effect'))
+    .toHaveText(`Registration is closed: signing in with ${PROVIDER_NAME} creates no new account.`)
   await expect(page.getByTestId('signup-providers-switch-on')).toHaveCount(0)
 })
 

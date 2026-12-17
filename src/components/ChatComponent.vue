@@ -576,9 +576,13 @@ import { useFileDragOverlay } from '@/composables/useFileDragOverlay';
       const composerEncrypted = computed(() =>
         encryptionStatusData.value?.level === 'active' || encryptionStatusData.value?.level === 'locked')
 
+      // The latest encryption check; an earlier one, for this or another target, applies nothing.
+      let encryptionCheck = 0
+
       async function checkEncryptionStatus() {
+        const check = ++encryptionCheck
         if (props.isDM) {
-          await checkDMEncryptionStatus()
+          await checkDMEncryptionStatus(check)
           return
         }
         const serverId = serverChannelStore.currentServerId
@@ -593,6 +597,7 @@ import { useFileDragOverlay } from '@/composables/useFileDragOverlay';
             fetchServerForceKeySetup(serverId),
           ])
           if (state) channelEncryptionStore.applyEffective(state)
+          if (check !== encryptionCheck) return
 
           const channelEncrypted = state?.messagesEncrypted === true
           const recommendSetup = forceKeySetup && state?.serverMode !== 'disabled'
@@ -605,6 +610,7 @@ import { useFileDragOverlay } from '@/composables/useFileDragOverlay';
           const initialized = !!svc && svc.isInitialized()
           const hasKey = initialized ? await svc.hasRecoveryKey() : false
           const unlocked = initialized && svc.isUnlocked()
+          if (check !== encryptionCheck) return
 
           if (!channelEncrypted) {
             // A user with keys is never offered setup: setup mints a new
@@ -633,11 +639,11 @@ import { useFileDragOverlay } from '@/composables/useFileDragOverlay';
             }
           }
         } catch {
-          encryptionStatusData.value = null
+          if (check === encryptionCheck) encryptionStatusData.value = null
         }
       }
 
-      async function checkDMEncryptionStatus() {
+      async function checkDMEncryptionStatus(check: number) {
         const conversationId = props.conversationId
         if (!conversationId) {
           encryptionStatusData.value = null
@@ -646,6 +652,7 @@ import { useFileDragOverlay } from '@/composables/useFileDragOverlay';
         }
         try {
           const enabled = await fetchConversationEncryption(conversationId)
+          if (check !== encryptionCheck) return
           dmEncryptionEnabled.value = enabled
           if (!enabled) {
             encryptionStatusData.value = null
@@ -658,9 +665,11 @@ import { useFileDragOverlay } from '@/composables/useFileDragOverlay';
             const { data: { session } } = await supabase.auth.getSession()
             if (session?.user?.id) await svc.initialize(session.user.id)
           }
+          if (check !== encryptionCheck) return
 
           if (svc.isInitialized() && svc.isUnlocked()) {
             const hasKey = await svc.hasRecoveryKey()
+            if (check !== encryptionCheck) return
             if (hasKey) {
               encryptionStatusData.value = { level: 'active', icon: 'lock', text: t('channelEncryption.status.active') }
             } else {
@@ -673,6 +682,7 @@ import { useFileDragOverlay } from '@/composables/useFileDragOverlay';
             }
           } else {
             const hasKey = svc.isInitialized() ? await svc.hasRecoveryKey() : false
+            if (check !== encryptionCheck) return
             if (hasKey) {
               encryptionStatusData.value = {
                 level: 'locked',
@@ -690,7 +700,7 @@ import { useFileDragOverlay } from '@/composables/useFileDragOverlay';
             }
           }
         } catch {
-          encryptionStatusData.value = null
+          if (check === encryptionCheck) encryptionStatusData.value = null
         }
       }
 

@@ -25,7 +25,12 @@
 #   HARMONY_INSTANCE_NAME   name the app and other servers show; default the domain
 #                           (also for Harmony left from releases up to 1.9.7)
 #   HARMONY_ADMIN_EMAIL     Let's Encrypt contact and Web Push (VAPID) contact
-#   HARMONY_TLS             acme | internal
+#   HARMONY_SETUP           public | tunnel | lan: how people reach the server (its public IP
+#                           and Let's Encrypt, a Cloudflare Tunnel, this network only); sets
+#                           CADDY_TLS, except a certificate and key pair. Unanswered, CADDY_TLS
+#                           stays as written; an internal CA's SETUP stays unwritten (DNS decides)
+#   HARMONY_TLS             acme | internal; acme answers public, internal keeps a configured
+#                           tunnel or lan; given alone, it also replaces a certificate and key pair
 #   HARMONY_VOICE           y | n   (LiveKit voice/video)
 #   HARMONY_BOTS            y | n   (bot gateway; y on a new install)
 #   HARMONY_DISCORD         y | n   (Discord bridge hosting; implies bots)
@@ -200,22 +205,35 @@ gen_vapid() {
 # --- env files ---------------------------------------------------------------
 # Keys are [A-Z0-9_]; values are written unquoted, one per line.
 
-# Value of KEY in FILE: the first KEY= line, one layer of matching quotes removed.
+# Value of KEY in an env file as Docker Compose reads it (compose-go dotenv): the last KEY= line;
+# leading blanks skipped; a quoted value is what lies between its quotes; an unquoted one ends
+# before " #", with trailing blanks and CR removed. Compose also reads export KEY=, indented and
+# KEY = lines, and expands escapes and ${VAR}; this does not. A missing file reads as empty.
 env_get() {
 	[[ -f "$1" ]] || return 0
 	awk -v k="$2" '
 		index($0, k "=") == 1 {
 			v = substr($0, length(k) + 2)
-			if (v ~ /^".*"$/ || v ~ /^\047.*\047$/) v = substr(v, 2, length(v) - 2)
-			print v; exit
-		}' "$1"
+			sub(/^[ \t\r\v\f]+/, "", v)
+			q = substr(v, 1, 1); quoted = 0
+			if (q == "\"" || q == "\047")
+				for (i = 2; i <= length(v); i++)
+					if (substr(v, i, 1) == q && substr(v, i - 1, 1) != "\\") { v = substr(v, 2, i - 2); quoted = 1; break }
+			if (!quoted) {
+				if ((i = index(v, " #")) > 0) v = substr(v, 1, i - 1)
+				sub(/[ \t\r\v\f]+$/, "", v)
+			}
+			last = v; seen = 1
+		}
+		END { if (seen) print last }' "$1"
 }
 env_has() { [[ -f "$1" ]] && grep -q "^$2=" "$1"; }
 
 # Creates FILE mode 600 when absent.
 env_touch() { [[ -f "$1" ]] || ( umask 077; : > "$1" ); }
 
-# env_set FILE KEY VALUE: replaces the first KEY= line, or appends one.
+# env_set FILE KEY VALUE: replaces the last KEY= line, the one Compose reads, or appends one.
+# Earlier KEY= lines stay; Compose ignores them.
 env_set() {
 	local file="$1" key="$2" val="$3" tmp
 	env_touch "$file"
@@ -224,8 +242,9 @@ env_set() {
 		tmp="$(mktemp "$file.XXXXXX")"
 		K="$key" V="$val" awk '
 			BEGIN { k = ENVIRON["K"]; v = ENVIRON["V"] }
-			!done && index($0, k "=") == 1 { print k "=" v; done = 1; next }
-			{ print }' "$file" > "$tmp"
+			NR == FNR { if (index($0, k "=") == 1) last = FNR; next }
+			FNR == last { print k "=" v; next }
+			{ print }' "$file" "$file" > "$tmp"
 		mv "$tmp" "$file"
 	else
 		[[ ! -s "$file" || -z "$(tail -c 1 "$file")" ]] || echo >> "$file"
@@ -282,11 +301,65 @@ REGISTRATION_DEFAULT="$(env_get "$ENV_FILE" REGISTRATION)"
 OLD_SMTP_HOST="$(env_get "$SB_ENV" SMTP_HOST)"
 OLD_AUTOCONFIRM="$(env_get "$SB_ENV" ENABLE_EMAIL_AUTOCONFIRM)"
 
-if [[ "$OLD_TLS" == internal ]]; then TLS_DEFAULT=n; else TLS_DEFAULT=y; fi
+# Setup kind, as lib.sh setup_offer reads it but without DNS: HARMONY_SETUP; else HARMONY_TLS,
+# acme as public and internal as a configured tunnel or lan; else SETUP, except where CADDY_TLS
+# edited by hand contradicts it: internal beside public keeps the internal CA and leaves SETUP
+# unwritten, an email beside tunnel or lan keeps Let's Encrypt as public. The question shows the
+# same menu as lib.sh setup_menu.
+setup_kind() {
+	case "$(printf '%s' "$1" | lower | tr -d '[:space:]')" in
+		1|public) echo public ;; 2|tunnel) echo tunnel ;; 3|lan) echo lan ;;
+	esac
+}
+setup_menu() {
+	printf '%s\n' "How will people reach this server?" \
+		"   1) Its own public IP: a VPS, or ports 80/443 forwarded at home (Let's Encrypt)" \
+		"   2) A Cloudflare Tunnel, no open ports (Caddy's own certificates)" \
+		"   3) This network only (LAN; devices trust Caddy's certificate)"
+}
+STORED_SETUP="$(setup_kind "$(env_get "$ENV_FILE" SETUP)")"
+# CADDY_TLS as the Caddyfile's tls directive takes it: internal, a contact email (acme), or a
+# certificate and key file pair (own). docker-compose.yml passes internal for an empty or absent
+# one. A blank one beside SETUP=public, which configure.sh writes beside an email only, reads as
+# acme. Empty on a new install.
+case "$OLD_TLS" in
+	*[[:space:]]*) OLD_TLS_KIND=own ;;
+	internal) OLD_TLS_KIND=internal ;;
+	"")
+		if env_has "$ENV_FILE" CADDY_TLS && [[ "$STORED_SETUP" == public ]]; then OLD_TLS_KIND=acme
+		elif [[ -n "$OLD_DOMAIN" ]]; then OLD_TLS_KIND=internal
+		else OLD_TLS_KIND=""
+		fi ;;
+	*) OLD_TLS_KIND=acme ;;
+esac
+if [[ "$OLD_TLS_KIND" == internal ]]; then TLS_DEFAULT=n; else TLS_DEFAULT=y; fi
 case "${HARMONY_TLS:-}" in
 	acme) TLS_DEFAULT=y ;; internal) TLS_DEFAULT=n ;; "") ;;
 	*) die "HARMONY_TLS must be acme or internal" ;;
 esac
+SETUP_DEFAULT="$STORED_SETUP"
+if [[ -n "${HARMONY_SETUP:-}" ]]; then
+	SETUP_DEFAULT="$(setup_kind "$HARMONY_SETUP")"
+	[[ -n "$SETUP_DEFAULT" ]] || die "HARMONY_SETUP must be public, tunnel or lan"
+elif [[ "${HARMONY_TLS:-}" == acme ]]; then
+	SETUP_DEFAULT=public
+elif [[ "$TLS_DEFAULT" == n && "$SETUP_DEFAULT" == public ]]; then
+	SETUP_DEFAULT=""
+elif [[ "$TLS_DEFAULT" == y && "$OLD_TLS_KIND" == acme && ( "$SETUP_DEFAULT" == tunnel || "$SETUP_DEFAULT" == lan ) ]]; then
+	SETUP_DEFAULT=public
+fi
+# Unanswered (non-interactive, no HARMONY_SETUP or HARMONY_TLS), CADDY_TLS stays as written and an
+# absent one stays absent; a blank one read as acme takes ADMIN_EMAIL, and one that holds the
+# previous ADMIN_EMAIL follows a new one. VAPID_SUBJECT holds the previous one after an edit of
+# .env. A certificate and key pair stays under every setup answer: HARMONY_TLS without
+# HARMONY_SETUP replaces it.
+TLS_KEPT=false
+if [[ "$OLD_TLS_KIND" == own ]]; then
+	[[ -n "${HARMONY_TLS:-}" && -z "${HARMONY_SETUP:-}" ]] || TLS_KEPT=true
+elif [[ -n "$OLD_DOMAIN" && -z "${HARMONY_SETUP:-}${HARMONY_TLS:-}" ]] && ! $INTERACTIVE; then
+	OLD_VAPID_SUBJECT="$(env_get "$FED_ENV" VAPID_SUBJECT)"
+	[[ "$OLD_TLS_KIND" == acme && ( -z "$OLD_TLS" || "$OLD_TLS" == "$ADMIN_EMAIL_DEFAULT" || "$OLD_TLS" == "${OLD_VAPID_SUBJECT#mailto:}" ) ]] || TLS_KEPT=true
+fi
 
 if $REFRESH; then
 	[[ -n "$OLD_DOMAIN" ]] || die "--refresh-supabase needs an existing configuration; run configure.sh first"
@@ -360,13 +433,28 @@ prompt ADMIN_EMAIL "Admin email" "${HARMONY_ADMIN_EMAIL:-$ADMIN_EMAIL_DEFAULT}"
 ADMIN_EMAIL="${ADMIN_EMAIL#mailto:}"
 [[ "$ADMIN_EMAIL" =~ ^[^@[:space:]]+@[^@[:space:]]+\.[^@[:space:]]+$ ]] || die "an admin email is required (HARMONY_ADMIN_EMAIL)"
 
+SETUP="$SETUP_DEFAULT"
+if [[ -n "$SETUP" ]]; then
+	[[ "$SETUP" == public ]] && TLS_DEFAULT=y || TLS_DEFAULT=n
+fi
 if $INTERACTIVE; then
 	echo
-	info "TLS: Caddy fetches public certificates (Let's Encrypt) for $DOMAIN and $DB_DOMAIN,"
-	info "or uses its own local CA for LAN/NAS setups without public DNS."
+	setup_menu
+	! $TLS_KEPT || info "CADDY_TLS names a certificate and key of your own, which every answer keeps (HARMONY_TLS=acme or internal replaces it)."
+	if [[ -z "$SETUP" && "$TLS_DEFAULT" == n ]]; then SETUP=lan; fi
+	while :; do
+		prompt SETUP_CHOICE "Choice" "$(case "$SETUP" in tunnel) echo 2 ;; lan) echo 3 ;; *) echo 1 ;; esac)"
+		SETUP_ANSWER="$(setup_kind "$SETUP_CHOICE")"
+		[[ -n "$SETUP_ANSWER" ]] && break
+		warn "1, 2 or 3"
+	done
+	SETUP="$SETUP_ANSWER"
+	[[ "$SETUP" == public ]] && TLS_DEFAULT=y || TLS_DEFAULT=n
 fi
-prompt TLS_CHOICE "Public HTTPS via Let's Encrypt? (y = public DNS + ports 80/443 reachable, n = local CA)" "$TLS_DEFAULT"
-if [[ "$(yes_no "$TLS_CHOICE")" == true ]]; then CADDY_TLS="$ADMIN_EMAIL"; else CADDY_TLS=internal; fi
+# Let's Encrypt is public; an internal CA without an answer keeps SETUP unknown.
+[[ -n "$SETUP" || "$TLS_DEFAULT" != y ]] || SETUP=public
+if [[ "$TLS_DEFAULT" == y ]]; then CADDY_TLS="$ADMIN_EMAIL"; else CADDY_TLS=internal; fi
+if $TLS_KEPT; then CADDY_TLS="$OLD_TLS"; fi
 
 prompt VOICE_CHOICE "Enable voice/video (LiveKit; needs $LIVEKIT_DOMAIN in DNS, UDP 7882 and TCP 7881 open)?" "${HARMONY_VOICE:-$( [[ "$(yes_no "${VOICE_DEFAULT:-n}")" == true ]] && echo y || echo n)}"
 ENABLE_VOICE="$(yes_no "$VOICE_CHOICE")"
@@ -763,7 +851,8 @@ else
 	env_del "$ENV_FILE" INSTANCE_NAME_CHOSEN
 fi
 env_set     "$ENV_FILE" ADMIN_EMAIL "$ADMIN_EMAIL"
-env_set     "$ENV_FILE" CADDY_TLS "$CADDY_TLS"
+$TLS_KEPT || env_set "$ENV_FILE" CADDY_TLS "$CADDY_TLS"
+if [[ -n "$SETUP" ]]; then env_set "$ENV_FILE" SETUP "$SETUP"; else env_del "$ENV_FILE" SETUP; fi
 env_set     "$ENV_FILE" ENABLE_VOICE "$ENABLE_VOICE"
 env_set     "$ENV_FILE" ENABLE_BOTS "$ENABLE_BOTS"
 env_set     "$ENV_FILE" ENABLE_DISCORD_BRIDGE "$ENABLE_DISCORD_BRIDGE"

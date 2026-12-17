@@ -17,6 +17,7 @@ import { getChannelRecipientGroups, type RemoteMemberGroup } from '../utils/fede
 import { LIVE_SYSTEM_NOTE_TYPES, loadSystemPeople, systemNote } from '../activitypub/systemNotes.js';
 import { HARMONY_CONTEXT } from '../activitypub/harmonyContext.js';
 import { channelMessageActivity, withParentObjectIds } from '../activitypub/channelMessageActivity.js';
+import { hostTakesDriveFiles, withDriveLinkFiles } from '../activitypub/driveLinkFiles.js';
 import { withCardActors } from '../utils/cardUsers.js';
 import { withMessagePolls } from '../activitypub/messagePolls.js';
 import { groupAuthorOf, type GroupAuthor } from '../activitypub/groupAuthor.js';
@@ -83,14 +84,16 @@ export async function handleChannelMessageFederation(
     if (message.thread_id) {
       const { data: thread } = await supabase
         .from('threads')
-        .select('parent_message_id')
+        .select('parent_message_id, ap_id')
         .eq('id', message.thread_id)
         .maybeSingle();
       if (thread) {
         message.thread_parent_message_id = thread.parent_message_id;
+        message.thread_ap_id = thread.ap_id;
       }
     }
     await withParentObjectIds(supabase, [message]);
+    await withDriveLinkFiles(supabase, [message]);
     await withCardActors(supabase, [message]);
     await withMessagePolls(supabase, [message]);
 
@@ -104,6 +107,7 @@ export async function handleChannelMessageFederation(
       logger.error(`Server ${server_id} not found`);
       return;
     }
+    if (message.drive_link_files && !(await hostTakesDriveFiles(server))) delete message.drive_link_files;
 
     if (message.is_system) {
       await federateSystemNotice(message, server, channel_id, channel_name);
@@ -284,6 +288,7 @@ async function federateSystemNotice(
     cc: [],
     object: {
       ...note,
+      audience: serverUrl,
       'harmony:channelName': channelName,
       'harmony:serverId': serverId,
       'harmony:serverName': server.name,
@@ -327,14 +332,16 @@ export async function handleChannelMessageUpdate(
     if (message.thread_id) {
       const { data: thread } = await supabase
         .from('threads')
-        .select('parent_message_id')
+        .select('parent_message_id, ap_id')
         .eq('id', message.thread_id)
         .maybeSingle();
       if (thread) {
         message.thread_parent_message_id = thread.parent_message_id;
+        message.thread_ap_id = thread.ap_id;
       }
     }
     await withParentObjectIds(supabase, [message]);
+    await withDriveLinkFiles(supabase, [message]);
     await withCardActors(supabase, [message]);
     await withMessagePolls(supabase, [message]);
 
@@ -347,6 +354,7 @@ export async function handleChannelMessageUpdate(
     if (!server) {
       return;
     }
+    if (message.drive_link_files && !(await hostTakesDriveFiles(server))) delete message.drive_link_files;
 
     // A bot's edit goes out as the server's Group, as its message did.
     const groupSigner = !message.author?.id && server.is_local_server !== false

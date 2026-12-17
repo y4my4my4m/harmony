@@ -115,12 +115,7 @@
             class="meta-author"
           >
             ·
-            <DisplayName
-              v-if="announcement.author_id"
-              :user-id="announcement.author_id"
-              :fallback="announcement.author_display_name"
-            />
-            <template v-else>{{ announcement.author_display_name }}</template>
+            <DisplayName :user-id="announcement.author_id" :fallback="announcement.author_display_name" />
           </span>
           <span
             v-if="announcement.ends_at"

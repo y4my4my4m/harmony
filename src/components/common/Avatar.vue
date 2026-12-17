@@ -23,24 +23,7 @@
       <LoadingSpinner :size="20" />
     </div>
 
-    <div
-      v-if="status && !isMobile"
-      class="avatar-status"
-      :class="`status-${status}`"
-      v-bind="statusAttrs"
-    ></div>
-
-    <!-- Phone icon replaces the status dot on mobile -->
-    <div
-      v-if="status && isMobile"
-      class="avatar-status avatar-status-mobile"
-      :class="`status-${status}`"
-      v-bind="statusAttrs"
-    >
-      <svg viewBox="0 0 24 24" fill="currentColor" class="mobile-icon" aria-hidden="true">
-        <path d="M15.5 1h-8C6.12 1 5 2.12 5 3.5v17C5 21.88 6.12 23 7.5 23h8c1.38 0 2.5-1.12 2.5-2.5v-17C18 2.12 16.88 1 15.5 1zm-4 21c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5zm4.5-4H7V4h9v14z"/>
-      </svg>
-    </div>
+    <StatusBadge v-if="status" class="avatar-status" :status="status" :is-mobile="isMobile" :label="!!alt" />
 
     <button
       v-if="editable"
@@ -79,12 +62,12 @@ import { useImageCrop } from '@/composables/useImageCrop'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import MediaLightbox from '@/components/common/MediaLightbox.vue'
 import CameraIcon from '@/components/icons/Camera.vue'
+import StatusBadge, { type PresenceMark } from '@/components/common/StatusBadge.vue'
 
 const toast = useToast()
 const { cropImage } = useImageCrop()
 
 type AvatarSize = 'mini' | 'xs' | 'sm' | 'md' | 'lg' | 'xl' | '2xl'
-type UserStatus = 'online' | 'away' | 'busy' | 'offline' | 'invisible'
 
 interface Props {
   src?: string | null
@@ -94,8 +77,9 @@ interface Props {
    */
   alt?: string
   size?: AvatarSize
-  status?: UserStatus
-  isMobile?: boolean  // Phone icon in place of the status dot
+  status?: PresenceMark
+  /** Present from phones only: a phone replaces the dot while online, as on Discord. */
+  isMobile?: boolean
   editable?: boolean
   interactive?: boolean
   loading?: boolean
@@ -125,19 +109,6 @@ const emit = defineEmits<{
 
 const { t } = useT()
 
-// Presence is spoken with a named avatar; beside a visible name the row says it.
-const STATUS_KEYS: Record<UserStatus, string> = {
-  online: 'user.online',
-  away: 'user.away',
-  busy: 'user.dnd',
-  offline: 'user.offline',
-  invisible: 'user.invisible',
-}
-const statusAttrs = computed(() =>
-  props.alt && props.status
-    ? { role: 'img', 'aria-label': t(STATUS_KEYS[props.status] ?? 'user.offline') }
-    : { 'aria-hidden': 'true' as const },
-)
 
 const imageError = ref(false)
 
@@ -392,38 +363,40 @@ onUnmounted(() => {
   box-sizing: border-box;
 }
 
-.avatar-status-mobile {
+.avatar-status.status-phone {
   display: flex;
   align-items: center;
   justify-content: center;
-  background-color: transparent !important;
-  border-radius: 3px !important;
-  width: auto !important;
-  min-width: 14px;
+  box-sizing: content-box;
+  border: none;
+  border-radius: 3px;
+  padding: 2px 1px;
+  background-color: var(--background-secondary);
+  width: 10px;
+  height: 15px;
+}
+
+/* Box of the phone glyph per avatar size; the padding is the ring the dot's border draws. */
+.avatar-sm .avatar-status.status-phone {
+  width: 8px;
+  height: 12px;
   padding: 1px;
 }
 
-.mobile-icon {
+.avatar-md .avatar-status.status-phone {
   width: 10px;
-  height: 10px;
-  color: currentColor;
+  height: 15px;
 }
 
-.avatar-status-mobile.status-online .mobile-icon {
-  color: var(--status-online, #43b581);
+.avatar-lg .avatar-status.status-phone {
+  width: 12px;
+  height: 18px;
 }
 
-.avatar-status-mobile.status-away .mobile-icon {
-  color: var(--status-away, #faa81a);
-}
-
-.avatar-status-mobile.status-busy .mobile-icon {
-  color: var(--status-busy, #f04747);
-}
-
-.avatar-status-mobile.status-offline .mobile-icon,
-.avatar-status-mobile.status-invisible .mobile-icon {
-  color: var(--status-offline, #747f8d);
+.avatar-xl .avatar-status.status-phone {
+  width: 15px;
+  height: 22px;
+  padding: 3px 2px;
 }
 
 .avatar-edit-btn {

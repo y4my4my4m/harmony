@@ -21,8 +21,7 @@
           <span>
             {{ t('hostStaff.owner') }}:
             <template v-if="server.owner_id">
-              {{ server.owner_display_name || server.owner_username }}
-              <span class="muted">@{{ server.owner_username }}</span>
+              <DisplayName :user-id="server.owner_id" :fallback="server.owner_display_name || server.owner_username || ''" /> <span class="muted">@{{ server.owner_username }}</span>
               <CopyIdButton :id="server.owner_id" kind="user" :target="`@${server.owner_username}`" />
             </template>
             <template v-else>{{ t('hostStaff.noOwner') }}</template>
@@ -174,7 +173,7 @@
           <Avatar :src="message.author_avatar_url" :alt="message.author_display_name || message.author_username || ''" size="sm" />
           <div class="row-main">
             <div class="row-name">
-              <span>{{ message.author_display_name || message.author_username }}</span>
+              <DisplayName :user-id="message.user_id" :fallback="message.author_display_name || message.author_username || ''" />
               <span class="muted">{{ messageHandle(message) }}</span>
               <span class="muted">· #{{ message.channel_name }}</span>
               <time class="muted" :datetime="message.created_at">· {{ formatDateTime(message.created_at) }}</time>
@@ -208,6 +207,7 @@
 import { onMounted, ref, useId, watch } from 'vue'
 import Avatar from '@/components/common/Avatar.vue'
 import Icon from '@/components/common/Icon.vue'
+import DisplayName from '@/components/DisplayName.vue'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import { useT } from '@/composables/useT'
 import { useProfileStore } from '@/stores/useProfile'
@@ -318,24 +318,29 @@ const messagesMore = ref(false)
 let messagesSeq = 0
 
 async function loadChannels() {
+  const serverId = props.server.id
   try {
-    channels.value = await listServerChannels(props.server.id)
+    const rows = await listServerChannels(serverId)
+    if (props.server.id !== serverId) return
+    channels.value = rows
     if (!channelId.value && !author.value) {
       channelId.value = (channels.value.find(c => c.type === 0) ?? channels.value[0])?.id ?? null
     }
   } catch (error) {
+    if (props.server.id !== serverId) return
     debug.error('Failed to load channels:', error)
     messagesError.value = t('hostStaff.loadError')
   }
 }
 
 async function loadMessages(reset: boolean) {
+  const seq = ++messagesSeq
   if (!channelId.value && !author.value) {
     messages.value = []
     messagesMore.value = false
+    messagesLoading.value = false
     return
   }
-  const seq = ++messagesSeq
   messagesLoading.value = true
   messagesError.value = ''
   try {
@@ -404,6 +409,8 @@ watch(() => props.refreshKey, () => {
 })
 
 watch(() => props.server.id, () => {
+  messagesSeq++
+  messagesLoading.value = false
   author.value = null
   channelId.value = null
   channels.value = []

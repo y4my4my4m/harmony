@@ -24,6 +24,8 @@ const MAX_STORED_EMOJIS = 50  // Maximum emojis to track
 // Shared state across all composable instances
 const frequentEmojis = ref<EmojiUsage[]>([])
 const isInitialized = ref(false)
+// Account the list was read for (userStorage's current user); another account's list is read again.
+let listOwner: string | null = null
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
@@ -44,14 +46,13 @@ function isReactableEntry(entry: unknown): entry is EmojiUsage {
  * Load frequent emojis from localStorage
  */
 function loadFrequentEmojis(): void {
-  if (isInitialized.value) return
-  
   try {
+    const owner = userStorage.getCurrentUser()
+    if (isInitialized.value && listOwner === owner) return
     const stored = userStorage.getItem(STORAGE_KEY)
-    if (stored) {
-      const parsed: unknown = JSON.parse(stored)
-      frequentEmojis.value = Array.isArray(parsed) ? parsed.filter(isReactableEntry) : []
-    }
+    const parsed: unknown = stored ? JSON.parse(stored) : []
+    frequentEmojis.value = Array.isArray(parsed) ? parsed.filter(isReactableEntry) : []
+    listOwner = owner
     isInitialized.value = true
     debug.log('Loaded frequent emojis:', frequentEmojis.value.length)
   } catch (error) {
@@ -115,6 +116,13 @@ function recordEmojiUsage(emoji: { id?: string; native?: string; name: string; u
   
   saveFrequentEmojis()
   debug.log('Recorded emoji usage:', emoji.name)
+}
+
+/** Sign-out: the account's list leaves memory; the next account reads its own. */
+export function resetFrequentEmojis(): void {
+  frequentEmojis.value = []
+  isInitialized.value = false
+  listOwner = null
 }
 
 /**

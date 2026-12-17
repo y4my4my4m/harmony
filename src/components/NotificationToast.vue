@@ -35,7 +35,7 @@
               >
                 <template #actor>
                   <DisplayName v-if="toast.actorUserId" :user-id="toast.actorUserId" :fallback="toast.actorName" :truncate="true" />
-                  <span v-else>{{ toast.actorName }}</span>
+                  <DisplayName v-else :fallback="toast.actorName" :truncate="true" />
                 </template>
                 <template #emoji>
                   <img

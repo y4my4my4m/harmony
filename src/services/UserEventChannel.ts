@@ -60,6 +60,8 @@ type UserEventType =
   // This account joined a thread: by posting, from the thread menu, or by a mention
   // (20261126300001_thread_mention_join.sql).
   | 'thread:joined'
+  // This account read a thread (mark_thread_as_read, 20261203100002_forum_bot_posts.sql).
+  | 'thread:read'
   | '_reconnected'
 type EventHandler = (payload: Record<string, any>) => void | Promise<void>
 

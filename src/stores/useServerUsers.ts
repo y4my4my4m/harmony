@@ -43,6 +43,8 @@ export const MAX_RESTRICTED_VOICE_TOPICS = 60;
 // Roster read interval, ms, while a restricted channel of the server has no topic.
 export const UNWATCHED_VOICE_READ_MS = 30_000;
 let unwatchedVoiceTimer: ReturnType<typeof setInterval> | null = null;
+// Each voice topic setup and each cleanup supersedes the setup before it.
+let voiceSetupSeq = 0;
 
 function noteOccupancy(serverId: string, channelId: string, userId: string, joined: boolean): void {
   channelServers.set(channelId, serverId);
@@ -263,6 +265,7 @@ export const useServerUsersStore = defineStore('serverUsers', {
         this.presenceChannel.unsubscribe()
         this.presenceChannel = null
       }
+      voiceSetupSeq++
       void this.closeVoiceChannelsTopic()
       this.voiceBroadcastServerId = null
       this.voiceBroadcastServerLocal = true
@@ -355,7 +358,10 @@ export const useServerUsersStore = defineStore('serverUsers', {
      * remote server's copy (reloadVoiceRoster).
      */
     async setupVoiceChannelBroadcast(serverId: string, opts: { local?: boolean } = {}) {
+      const seq = ++voiceSetupSeq;
       await this.closeVoiceChannelsTopic();
+      // Server switches overlap: only the newest opens its topics.
+      if (seq !== voiceSetupSeq) return;
       this.closeRestrictedVoiceBroadcasts()
       this.attachRosterListeners()
 
@@ -364,8 +370,6 @@ export const useServerUsersStore = defineStore('serverUsers', {
 
       this.voiceBroadcastServerId = serverId;
       this.voiceBroadcastServerLocal = opts.local !== false;
-      // A concurrent setup passes the await above.
-      void this.closeVoiceChannelsTopic();
       this.voiceChannelsTopic = markRaw(openRebuildingChannel({
         topic: `voice-channels:${serverId}`,
         config: { broadcast: { self: true } },
@@ -384,7 +388,7 @@ export const useServerUsersStore = defineStore('serverUsers', {
       if (error) {
         debug.warn('get_restricted_voice_channels failed:', error.message);
       }
-      if (this.voiceBroadcastServerId !== serverId) return;
+      if (seq !== voiceSetupSeq || this.voiceBroadcastServerId !== serverId) return;
       const restrictedIds = (restricted ?? []) as string[];
       for (const channelId of restrictedIds.slice(0, MAX_RESTRICTED_VOICE_TOPICS)) {
         this.openRestrictedVoiceTopic(serverId, channelId);

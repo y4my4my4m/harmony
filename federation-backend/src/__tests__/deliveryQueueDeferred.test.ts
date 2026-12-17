@@ -72,7 +72,7 @@ const queued = (activity: Row) => ({
   actor_username: null, attempts: 1, max_attempts: 5, next_attempt_at: new Date().toISOString(),
 })
 
-const deliverQueued = (item: Row) => (DeliveryQueue as any).deliverActivity(item)
+const deliverQueued = async (item: Row) => (await (DeliveryQueue as any).deliverActivity(item)) === 'delivered'
 
 beforeEach(() => {
   interactions = []

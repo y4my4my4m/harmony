@@ -121,6 +121,7 @@
               v-if="quoteOwnMedia.length > 0"
               :media-attachments="quoteOwnMedia"
               :is-sensitive="!!props.post.is_sensitive"
+              :post-url="links.original?.url"
             />
           </div>
           
@@ -195,6 +196,7 @@
               v-if="displayMediaAttachments?.length > 0"
               :media-attachments="displayMediaAttachments"
               :is-sensitive="displayIsSensitive"
+              :post-url="props.post.reblog?.url || props.post.reblog?.ap_id || quotedPostUrl"
             />
           </div>
         </div>
@@ -245,6 +247,7 @@
             v-if="displayMediaAttachments?.length > 0"
             :media-attachments="displayMediaAttachments"
             :is-sensitive="displayIsSensitive"
+            :post-url="links.original?.url"
           />
 
           <!-- Music services' own players. -->
@@ -1970,7 +1973,8 @@ const handleShowReactionTooltip = (event: MouseEvent | FocusEvent, reaction: any
   }));
   
   // Add remote reactors from federated fetch. Use parts for display name so custom emojis
-  // render (synthetic id is not in user cache, so DisplayName cannot look up by userId).
+  // render (synthetic id is not in user cache, so DisplayName cannot look up by userId). A
+  // reactor's shortcodes draw the emoji its instance sent, none of this instance's.
   const remoteUsers = (reaction.reactors || []).map((reactor: any) => {
     debug.log('Remote reactor:', reactor);
     const displayName = reactor.display_name || reactor.username || t('activitypub.unknown');
@@ -1984,7 +1988,8 @@ const handleShowReactionTooltip = (event: MouseEvent | FocusEvent, reaction: any
       .filter((e: any) => e.name && e.url);
     const displayNameParts = userDataService.resolveDisplayNameParts(
       displayName,
-      pinnedEmojis.length ? pinnedEmojis : undefined
+      pinnedEmojis.length ? pinnedEmojis : undefined,
+      { customEmoji: false }
     );
     return {
       id: `${reactor.username}@${reactor.domain}`,
@@ -2237,6 +2242,7 @@ const handleToggleFavorite = async () => {
       is_favorited: result.liked!,
       favorites_count: result.newCount ?? favoriteOverride.value.favorites_count
     }
+    keepInteraction('favorite', result.liked!, favoriteOverride.value.favorites_count)
   } else {
     favoriteOverride.value = null
   }
@@ -2296,13 +2302,34 @@ const handleReactionsChanged = async ({ added }: { added: boolean }) => {
   }
 };
 
+/**
+ * The store applies a favourite or a boost to the posts in its feeds. A post outside them (a
+ * card in a chat message) is updated here, on the object its holder caches, so the state
+ * outlives this component. A feed's post already holds it.
+ */
+const keepInteraction = (kind: 'favorite' | 'reblog', active: boolean, count?: number) => {
+  if (isPureReblog.value) return;
+  const flag = kind === 'favorite' ? 'is_favorited' : 'is_reblogged';
+  const total = kind === 'favorite' ? 'favorites_count' : 'reblogs_count';
+  if ((props.post[flag] || false) === active) return;
+  // eslint-disable-next-line vue/no-mutating-props
+  props.post[flag] = active;
+  // eslint-disable-next-line vue/no-mutating-props
+  props.post[total] = count ?? Math.max(0, (props.post[total] || 0) + (active ? 1 : -1));
+};
+
+const boostOrUndo = async () => {
+  const postId = originalPostId.value;
+  if (!postId) return;
+  const result = await toggleReblog(postId);
+  if (result.success && result.reblogged !== undefined) keepInteraction('reblog', result.reblogged);
+};
+
 // Reblog menu handlers
 const handleReblogClick = async () => {
   // If already reblogged, undo the reblog directly
   if (displayInteractionCounts.value.is_reblogged) {
-    const postId = originalPostId.value;
-    if (!postId) return;
-    toggleReblog(postId);
+    void boostOrUndo();
     return;
   }
 
@@ -2312,9 +2339,7 @@ const handleReblogClick = async () => {
 
 const handleSimpleReblog = async () => {
   showReblogMenu.value = false;
-  const postId = originalPostId.value;
-  if (!postId) return;
-  await toggleReblog(postId);
+  await boostOrUndo();
 };
 
 const handleQuoteReblog = () => {

@@ -7,7 +7,7 @@
       role="switch"
       class="role-chip"
       :class="{ held: held.has(role.id), busy: pending.has(role.id) }"
-      :style="{ '--role-color': role.color || 'var(--text-secondary)' }"
+      :style="{ '--role-color': roleColor(role.color) ?? 'var(--text-secondary)' }"
       :aria-checked="held.has(role.id)"
       :aria-busy="pending.has(role.id) || undefined"
       :disabled="disabled"
@@ -27,6 +27,7 @@
 
 <script setup lang="ts">
 import Icon from '@/components/common/Icon.vue'
+import { roleColor } from '@/utils/profileColor'
 import type { ServerRole } from '@/services/RoleService'
 
 defineProps<{

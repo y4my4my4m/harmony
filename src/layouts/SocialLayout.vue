@@ -168,23 +168,6 @@
       </div>
     </div>
     
-    <Composer
-      v-if="activityPubStore.isComposerOpen"
-      mode="modal"
-      :type="composerType"
-      :is-open="activityPubStore.isComposerOpen"
-      :reply-to-post="(composerReplyPost as any) ?? undefined"
-      :quote-post="activityPubStore.composerState.quotePost"
-      :quote-author="activityPubStore.composerState.quoteAuthor"
-      :initial-content="activityPubStore.composerState.content"
-      :initial-content-warning="activityPubStore.composerState.contentWarning"
-      :initial-sensitive="activityPubStore.composerState.sensitive"
-      :default-visibility="activityPubStore.composerState.visibility"
-      :keep-draft="composerType === 'post' && !activityPubStore.composerState.replyTo"
-      @close="handleCloseComposer"
-      @posted="handlePosted"
-    />
-
     <UserSearchModal
       v-if="showSearchModal"
       @close="closeSearch"
@@ -207,7 +190,6 @@ import { computed, ref, onMounted } from 'vue'
 import { debug } from '@/utils/debug'
 import { useRouter, useRoute } from 'vue-router'
 import AdaptiveChannelSidebar from '@/components/common/AdaptiveChannelSidebar.vue'
-import Composer from '@/components/activitypub/Composer.vue'
 import ProfileCard from '@/components/common/ProfileCard.vue'
 import UserSearchModal from '@/components/activitypub/UserSearchModal.vue'
 import UserProfileModal from '@/components/UserProfileModal.vue'
@@ -423,13 +405,6 @@ const specialViewData = computed(() => props.specialViewData)
 // State
 const showSearchModal = ref(false)
 const selectedUser = ref<FederatedUser | null>(null)
-const composerReplyPost = ref<TimelinePost | null>(null)
-
-const composerType = computed(() => {
-  if (composerReplyPost.value) return 'reply'
-  if (activityPubStore.composerState.quotePost) return 'quote'
-  return 'post'
-})
 const trendingTopics = ref<Array<{ tag: string; count: number; trend: 'up' | 'down' | 'stable' }>>([])
 const isLoadingTrending = ref(false)
 
@@ -554,8 +529,7 @@ const handlePostCreated = async () => {
 
 const handleReplyToPost = (post: TimelinePost) => {
   // Reblogs reply to the original post's author, not the booster.
-  composerReplyPost.value = getOriginalPost(post)
-  activityPubStore.openComposer()
+  activityPubStore.openComposer({ replyToPost: getOriginalPost(post) })
 }
 
 // Store actions are `toggleFavorite` / `toggleReblog` / `toggleBookmark`.
@@ -647,17 +621,6 @@ const handleLoadMoreSpecialData = async () => {
 
 const handleBackToTimeline = () => {
   router.push({ name: 'Social', params: { timeline: 'home' } })
-}
-
-const handleCloseComposer = () => {
-  composerReplyPost.value = null
-  activityPubStore.closeComposer()
-}
-
-const handlePosted = (post: any) => {
-  debug.log('Post created:', post.id)
-  composerReplyPost.value = null
-  // The store's realtime subscription appends the post to the feeds.
 }
 
 const closeSearch = () => {

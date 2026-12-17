@@ -1,6 +1,7 @@
 // Journey: an owner exports their server as a template file from Server
 // Settings > Advanced; another user creates a server from that file in Create
-// Server. The new server has the source's categories, channels and roles.
+// Server. The new server has the source's categories, channels and roles, and its
+// forum with the forum's guidelines, settings and tags (20261203100003).
 //
 // The template is structure only: the exported file carries no messages or
 // members, and the new server is owned by whoever created it.
@@ -42,6 +43,21 @@ test.beforeAll(async () => {
     .from('channels')
     .insert({ server_id: server.id, name: 'roadmap', type: 0, category: category.id })
   if (channelError) throw new Error(`roadmap: ${channelError.message}`)
+  const { data: forum, error: forumError } = await admin
+    .from('channels')
+    .insert({ server_id: server.id, name: 'help', type: 15, category: category.id, description: 'Search first.' })
+    .select('id')
+    .single()
+  if (forumError || !forum) throw new Error(`forum: ${forumError?.message}`)
+  const { error: tagError } = await admin.from('forum_tags').insert([
+    { channel_id: forum.id, name: 'question', emoji: '❓', moderated: false, position: 0 },
+    { channel_id: forum.id, name: 'solved', emoji: null, moderated: true, position: 1 },
+  ])
+  if (tagError) throw new Error(`tags: ${tagError.message}`)
+  const { error: settingsError } = await admin.from('forum_settings')
+    .update({ default_sort: 'creation', default_layout: 'gallery', require_tag: true })
+    .eq('channel_id', forum.id)
+  if (settingsError) throw new Error(`forum settings: ${settingsError.message}`)
   const { error: roleError } = await admin.from('server_roles').insert({
     server_id: server.id,
     name: 'Moderators',
@@ -140,8 +156,8 @@ test('export a server as a template and create a server from the file', async ({
     await expect(summary).toBeVisible()
     await expect(summary).toContainText(server.name)
     // Moderators beside @everyone and Admin; Text Channels, Voice Channels and Projects;
-    // general, voice chat, tpl-notes and roadmap.
-    await expect(summary).toContainText('1 role · 3 categories · 4 channels')
+    // general, voice chat, tpl-notes, roadmap and the help forum.
+    await expect(summary).toContainText('1 role · 3 categories · 5 channels')
     await expect(nameInput).toHaveValue(server.name)
   })
 
@@ -185,6 +201,24 @@ test('export a server as a template and create a server from the file', async ({
         (channels ?? []).map((c) => c.id),
       )
     expect(JSON.stringify(messages ?? [])).not.toContain('not part of any template')
+  })
+
+  await test.step('the forum keeps its guidelines, settings and tags', async () => {
+    const { data: forum } = await admin
+      .from('channels')
+      .select('id, description, forum_settings(default_sort, default_layout, require_tag), forum_tags(name, emoji, moderated, position)')
+      .eq('server_id', newServerId)
+      .eq('type', 15)
+      .single()
+    expect(forum?.description).toBe('Search first.')
+    expect(forum?.forum_settings).toMatchObject({ default_sort: 'creation', default_layout: 'gallery', require_tag: true })
+    expect([...(forum?.forum_tags ?? [])].sort((a, b) => a.position - b.position).map((t) => `${t.name}/${t.emoji ?? '-'}/${t.moderated}`))
+      .toEqual(['question/❓/false', 'solved/-/true'])
+
+    await channelRow(page, 'help').click()
+    const view = page.getByTestId('forum-view')
+    await expect(view.getByTestId('forum-tag-question')).toBeVisible({ timeout: 30000 })
+    await expect(view.getByTestId('forum-layout-gallery')).toHaveAttribute('aria-pressed', 'true')
   })
 
   await context.close()

@@ -8,9 +8,21 @@ const MAX_DRAFTS = 100
 
 export const useDraftsStore = defineStore('drafts', () => {
   const drafts = ref<Record<string, string>>({})
+  // The signed-in account whose drafts `drafts` holds (userStorage's current user); null with
+  // nobody signed in, when drafts stay in memory only.
+  let account: string | null = null
   let saveTimer: ReturnType<typeof setTimeout> | null = null
 
+  function cancelSave() {
+    if (saveTimer) clearTimeout(saveTimer)
+    saveTimer = null
+  }
+
   function load() {
+    cancelSave()
+    account = userStorage.getCurrentUser()
+    drafts.value = {}
+    if (!account) return
     try {
       const raw = userStorage.getItem(STORAGE_KEY)
       if (raw) {
@@ -21,7 +33,13 @@ export const useDraftsStore = defineStore('drafts', () => {
     }
   }
 
+  /** Another account signed in, or none, since the drafts were read: its own drafts replace them. */
+  function follow() {
+    if (userStorage.getCurrentUser() !== account) load()
+  }
+
   function persistNow() {
+    if (!account || userStorage.getCurrentUser() !== account) return
     try {
       userStorage.setItem(STORAGE_KEY, JSON.stringify(drafts.value))
     } catch { /* quota exceeded - silently drop */ }
@@ -42,12 +60,12 @@ export const useDraftsStore = defineStore('drafts', () => {
   // An emptied draft is written at once, not after the debounce: a send empties it, and a
   // stored draft still holding the sent text comes back on the next start.
   function persistRemoval() {
-    if (saveTimer) clearTimeout(saveTimer)
-    saveTimer = null
+    cancelSave()
     persistNow()
   }
 
   function saveDraft(key: string, content: string) {
+    follow()
     const trimmed = content.trim()
     if (!trimmed) {
       const had = key in drafts.value
@@ -61,10 +79,12 @@ export const useDraftsStore = defineStore('drafts', () => {
   }
 
   function getDraft(key: string): string {
+    follow()
     return drafts.value[key] ?? ''
   }
 
   function clearDraft(key: string) {
+    follow()
     const had = key in drafts.value
     delete drafts.value[key]
     if (had) persistRemoval()
@@ -84,8 +104,7 @@ export const useDraftsStore = defineStore('drafts', () => {
   // keep the draft as it was before the last keystrokes.
   function flush() {
     if (!saveTimer) return
-    clearTimeout(saveTimer)
-    saveTimer = null
+    cancelSave()
     persistNow()
   }
   if (typeof window !== 'undefined') {
@@ -95,7 +114,14 @@ export const useDraftsStore = defineStore('drafts', () => {
     })
   }
 
+  /** Sign-out: the account's drafts leave memory; a save still waiting is dropped. */
+  function reset() {
+    cancelSave()
+    account = null
+    drafts.value = {}
+  }
+
   load()
 
-  return { drafts, makeKey, saveDraft, getDraft, clearDraft, load, flush }
+  return { drafts, makeKey, saveDraft, getDraft, clearDraft, load, flush, reset }
 })

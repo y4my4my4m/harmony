@@ -47,6 +47,7 @@ export interface OutboundContext {
   db: SupabaseClient
   peer: PeerLike
   localUrl: string
+  get: (url: string, headers?: Record<string, string>) => Promise<{ status: number; json: any }>
   env: Record<string, string>
   backendRoot: string
   instanceDomain: string
@@ -66,6 +67,10 @@ export interface OutboundContext {
 }
 
 const PUBLIC = 'https://www.w3.org/ns/activitystreams#Public'
+const AP_ACCEPT = { Accept: 'application/activity+json' }
+
+/** An id on this instance, at the address the instance answers on here. */
+const atLocal = (ctx: OutboundContext, id: string) => id.replace(`https://${ctx.instanceDomain}`, ctx.localUrl)
 
 // Fixed so a failure names a row.
 const BOOST_TARGET = 'fed00085-0000-0000-0000-000000000001'
@@ -299,6 +304,11 @@ async function caseBoost(ctx: OutboundContext, alice: SupabaseClient, tap: JobTa
     const v = await ctx.verifySignature(announce.headers.signature, announce.headers, 'POST', announce.url, announce.raw)
     ctx.eq(v.actorUrl, `https://${ctx.instanceDomain}/users/fx_alice`, 'the Announce is signed by the booster')
   }
+  // The uuid of this id is the app's, not the row's (apps before 1.9.10).
+  const served = await ctx.get(atLocal(ctx, announceId), AP_ACCEPT)
+  ctx.eq(served.status, 200, 'an Announce id minted by an older app resolves')
+  ctx.eq(served.json?.id, announceId, 'to the Announce of that id')
+  ctx.eq(served.json?.object, originalApId, 'of the original')
 
   const retract = await alice.from('posts')
     .update({ is_deleted: true, deleted_at: new Date().toISOString() })
@@ -314,6 +324,75 @@ async function caseBoost(ctx: OutboundContext, alice: SupabaseClient, tap: JobTa
   ctx.eq(undo?.object?.type, 'Announce', 'the Undo embeds the Announce')
   ctx.eq(undo?.object?.id, announceId, 'the embedded Announce keeps the id the peer stored the boost under')
   ctx.eq(undo?.object?.object, originalApId, 'the embedded Announce names the original')
+
+  await caseActivityIdsResolve(ctx, alice, tap, handlers, originalApId)
+}
+
+/**
+ * Every id a boost or a quote goes out under answers a GET with what was sent: the ids the
+ * server assigns (the app sends none), and a quote's /activities/<uuid> of an older app.
+ */
+async function caseActivityIdsResolve(
+  ctx: OutboundContext, alice: SupabaseClient, tap: JobTap, handlers: Handlers, originalApId: string,
+) {
+  console.log('\nboost and quote ids -> each resolves to what was sent under it')
+  const { peer } = ctx
+  const written: string[] = []
+  const insert = async (what: string, row: Record<string, unknown>) => {
+    const made = await alice.from('posts').insert({
+      author_id: ctx.alice.id, visibility: 'public', is_local: true, is_federated: true, ...row,
+    }).select('id').single()
+    if (made.error || !made.data) {
+      ctx.fail(what, made.error?.message)
+      return null
+    }
+    written.push(made.data.id)
+    return made.data.id as string
+  }
+  /** The deliveries of the post's create job. */
+  const sentFor = async (postId: string) => {
+    const before = peer.captured.length
+    if (!(await runPostJob(ctx, tap, handlers, postId, 'create'))) return []
+    return deliveriesSince(peer, before).map((d) => d.body)
+  }
+
+  try {
+    const boostId = await insert('fx_alice boosts again, the app naming nothing', {
+      content: [{ type: 'text', text: 'a peer post worth boosting' }], metadata: { reblog_of: BOOST_TARGET },
+    })
+    if (!boostId) return
+    const announce = (await sentFor(boostId)).find((a) => a?.type === 'Announce')
+    ctx.eq(announce?.id, `https://${ctx.instanceDomain}/activities/${boostId}`, 'the server names the Announce by the boost row')
+    const boostServed = await ctx.get(atLocal(ctx, announce?.id ?? ''), AP_ACCEPT)
+    ctx.eq(boostServed.status, 200, 'that id resolves')
+    ctx.eq(boostServed.json?.id, announce?.id, 'to the same Announce')
+
+    const quoteId = await insert('fx_alice quotes, the app naming nothing', {
+      content: [{ type: 'text', text: 'a quote named by the server' }], metadata: { reblog_of: BOOST_TARGET, is_quote: true },
+    })
+    if (!quoteId) return
+    const note = (await sentFor(quoteId)).find((a) => a?.type === 'Create')?.object
+    ctx.eq(note?.id, `https://${ctx.instanceDomain}/posts/${quoteId}`, 'the server names the quote Note /posts/<row id>')
+    ctx.eq(note?.quote, originalApId, 'which quotes the original')
+    const quoteServed = await ctx.get(atLocal(ctx, note?.id ?? ''), AP_ACCEPT)
+    ctx.eq(quoteServed.status, 200, 'that id resolves')
+    ctx.eq(quoteServed.json?.id, note?.id, 'to the same Note')
+
+    const minted = `https://${ctx.instanceDomain}/activities/${crypto.randomUUID()}`
+    const oldQuoteId = await insert('fx_alice quotes from an older app', {
+      ap_id: minted, content: [{ type: 'text', text: 'a quote named by the app' }], metadata: { reblog_of: BOOST_TARGET, is_quote: true },
+    })
+    if (!oldQuoteId) return
+    const oldNote = (await sentFor(oldQuoteId)).find((a) => a?.type === 'Create')?.object
+    ctx.eq(oldNote?.id, minted, 'an older app\'s quote goes out under the id it made')
+    const oldServed = await ctx.get(atLocal(ctx, minted), AP_ACCEPT)
+    ctx.eq(oldServed.status, 200, 'that /activities id resolves')
+    ctx.eq(oldServed.json?.type, 'Note', 'to a Note')
+    ctx.eq(oldServed.json?.id, minted, 'of that id')
+    ctx.eq(oldServed.json?.quote, originalApId, 'quoting the original')
+  } finally {
+    for (const id of written.reverse()) await ctx.db.from('posts').delete().eq('id', id)
+  }
 }
 
 async function caseContentWarningEdit(ctx: OutboundContext, alice: SupabaseClient, tap: JobTap, handlers: Handlers) {

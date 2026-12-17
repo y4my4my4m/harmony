@@ -61,7 +61,7 @@ vi.mock('@/components/icons/Shield.vue', () => stub('ShieldIcon'))
 import { supabase } from '@/supabase'
 import PrivacySettings from '../PrivacySettings.vue'
 
-let stored: { manually_approves_followers: boolean; dm_policy?: string }
+let stored: { manually_approves_followers: boolean; dm_policy?: string; presence_show_mobile?: boolean }
 let updates: Array<{ patch: Record<string, unknown>; id: unknown }>
 let failUpdate = false
 
@@ -197,6 +197,45 @@ describe('PrivacySettings who can start a conversation', () => {
     expect(wrapper.find('[data-testid="dm-policy-select"]').exists()).toBe(false)
     expect(columns.join(' ')).not.toContain('dm_policy')
     expect(columns).toContain('manually_approves_followers')
+  })
+})
+
+describe('PrivacySettings phone in presence', () => {
+  const phone = (wrapper: ReturnType<typeof mount>) => wrapper.get('[data-testid="presence-phone-toggle"]')
+
+  afterEach(() => {
+    capability.mockImplementation(() => true)
+  })
+
+  it('shows the stored choice, on when never set, and stores a change', async () => {
+    const wrapper = mountSettings()
+    await flushPromises()
+    expect(phone(wrapper).attributes('aria-checked')).toBe('true')
+
+    await phone(wrapper).trigger('click')
+    await flushPromises()
+    expect(updates).toEqual([{ patch: { presence_show_mobile: false }, id: 'me' }])
+    expect(toast.success).toHaveBeenCalled()
+  })
+
+  it('reads a stored off and restores the switch when the write fails', async () => {
+    stored.presence_show_mobile = false
+    const wrapper = mountSettings()
+    await flushPromises()
+    expect(phone(wrapper).attributes('aria-checked')).toBe('false')
+    failUpdate = true
+
+    await phone(wrapper).trigger('click')
+    await flushPromises()
+    expect(phone(wrapper).attributes('aria-checked')).toBe('false')
+    expect(toast.error).toHaveBeenCalledWith('settings.presencePhone.failed')
+  })
+
+  it('an instance without presence-platforms hides it', async () => {
+    capability.mockImplementation(((name: string) => name !== 'presence-platforms') as any)
+    const wrapper = mountSettings()
+    await flushPromises()
+    expect(wrapper.find('[data-testid="presence-phone-toggle"]').exists()).toBe(false)
   })
 })
 

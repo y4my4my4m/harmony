@@ -4,7 +4,10 @@
       <p class="blocked-title">{{ t('matrixBridge.guide.blockedTitle', blocked.length) }}</p>
       <ul class="blocked-list">
         <li v-for="item in blocked" :key="item.bot_id" :data-block="item.block">
-          {{ t('matrixBridge.guide.blockedItem', { bot: item.bot_display_name, reason: t(`matrixBridge.guide.block.${item.block}`) }) }}
+          <i18n-t keypath="matrixBridge.guide.blockedItem" tag="span" scope="global">
+            <template #bot><DisplayName :fallback="item.bot_display_name" /></template>
+            <template #reason>{{ t(`matrixBridge.guide.block.${item.block}`) }}</template>
+          </i18n-t>
         </li>
       </ul>
     </div>
@@ -41,6 +44,7 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
 import Icon from '@/components/common/Icon.vue'
+import DisplayName from '@/components/DisplayName.vue'
 import { MATRIX_BRIDGE_GUIDE_URL, type MatrixBotBlock } from './matrixBridgeApi'
 
 withDefaults(defineProps<{

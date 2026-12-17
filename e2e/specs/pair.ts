@@ -30,6 +30,11 @@ export function pairUp(): boolean {
   return fs.existsSync(PAIR_ENV)
 }
 
+/** The pair's backends run their instances' federation jobs (pair.sh up with E2E_PAIR_JOBS=1). */
+export function pairJobs(): boolean {
+  return pairUp() && parse(fs.readFileSync(PAIR_ENV)).E2E_PAIR_JOBS === '1'
+}
+
 let cached: { a: Instance; b: Instance } | null = null
 
 export function pairInstances(): { a: Instance; b: Instance } {
@@ -118,6 +123,28 @@ export async function routeInstance(page: Page, on: Instance): Promise<void> {
   await page.routeWebSocket(/^wss:\/\/a\.test\/api\/federation\/activities\/socket$/, (socket) => bridge(socket, wsOf(a)))
   await page.routeWebSocket(/^wss:\/\/b\.test\/api\/federation\/activities\/socket$/, (socket) => bridge(socket, wsOf(b)))
   await page.routeWebSocket(/^wss?:\/\/localhost(:\d+)?\/api\/federation\/activities\/socket$/, (socket) => bridge(socket, wsOf(on)))
+}
+
+/**
+ * https://<from.domain>/api/federation/media/** to `from`'s backend, as DNS would; routeInstance
+ * sends every /api/federation/* to the page's own backend. The backends name storage in their 302
+ * by the stack's internal host; the redirect is followed at from.supabaseUrl.
+ */
+export async function routeMediaOf(page: Page, from: Instance): Promise<void> {
+  await page.route(`https://${from.domain}/api/federation/media/**`, async (route) => {
+    const target = new URL(route.request().url())
+    const answer = await route.fetch({
+      url: `${from.backendUrl}${target.pathname.replace(/^\/api\/federation/, '')}${target.search}`,
+      maxRedirects: 0,
+    })
+    const location = answer.headers()['location']
+    if (answer.status() !== 302 || !location) {
+      await route.fulfill({ response: answer })
+      return
+    }
+    const stored = new URL(location)
+    await route.fulfill({ response: await route.fetch({ url: `${from.supabaseUrl}${stored.pathname}${stored.search}` }) })
+  })
 }
 
 export async function openOn(browser: Browser, on: Instance, user: SpecUser): Promise<{ context: BrowserContext; page: Page }> {

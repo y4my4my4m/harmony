@@ -35,6 +35,7 @@ export const PERMISSION_BIT = {
   MOVE_MEMBERS: 29,
   USE_SOUNDBOARD: 30,
   USE_EXTERNAL_SOUNDS: 31,
+  MANAGE_THREADS: 32,
 } as const
 
 export type PermissionName = keyof typeof PERMISSION_BIT
@@ -78,18 +79,22 @@ export type InstallRow = Record<string, unknown>
 // bot_server_permissions flag -> role-permission bits. Production carries flags the migrations
 // lack (view_channels, read_message_history, manage_roles, ...); an absent column reads as false.
 // send_tts_messages, change_nickname and manage_nicknames have no role-permission bit.
+// manage_channels carries MANAGE_THREADS: no install flag names that bit, and 20261203100001 gives
+// it to every role holding MANAGE_CHANNELS. send_messages carries SEND_MESSAGES_IN_THREADS and
+// CREATE_PUBLIC_THREADS, which Discord's @everyone holds by default; a channel override denying
+// them holds for bots as for members.
 const INSTALL_FLAG_BITS: Readonly<Record<string, bigint>> = {
   read_messages: permissionMask('VIEW_CHANNEL', 'READ_MESSAGE_HISTORY'),
   view_channels: permissionMask('VIEW_CHANNEL'),
   read_message_history: permissionMask('READ_MESSAGE_HISTORY'),
-  send_messages: permissionMask('SEND_MESSAGES'),
+  send_messages: permissionMask('SEND_MESSAGES', 'SEND_MESSAGES_IN_THREADS', 'CREATE_PUBLIC_THREADS'),
   manage_messages: permissionMask('MANAGE_MESSAGES'),
   embed_links: permissionMask('EMBED_LINKS'),
   attach_files: permissionMask('ATTACH_FILES'),
   mention_everyone: permissionMask('MENTION_EVERYONE'),
   use_external_emojis: permissionMask('USE_EXTERNAL_EMOJIS'),
   add_reactions: permissionMask('ADD_REACTIONS'),
-  manage_channels: permissionMask('MANAGE_CHANNELS'),
+  manage_channels: permissionMask('MANAGE_CHANNELS', 'MANAGE_THREADS'),
   manage_roles: permissionMask('MANAGE_ROLES'),
   manage_webhooks: permissionMask('MANAGE_WEBHOOKS'),
   create_instant_invite: permissionMask('CREATE_INVITE'),
@@ -191,20 +196,50 @@ export type ChannelWriteFlag = keyof typeof CHANNEL_WRITE_BITS
 
 /**
  * A write in the channel: botCanSeeChannel, and for a flag, the install's flag and either the
- * channel listed in allowed_channel_ids or the flag's bit in botChannelMask. A null flag is a
- * write needing visibility alone, such as deleting the bot's own message.
+ * channel listed in allowed_channel_ids or `bit` in botChannelMask. `bit` is the flag's own, or
+ * the bit a message needs where it goes (channel_send_permission): SEND_MESSAGES_IN_THREADS for a
+ * reply in a thread, CREATE_PUBLIC_THREADS for a thread outside a forum. A null flag is a write
+ * needing visibility alone, such as deleting the bot's own message.
  */
 export function botCanWriteChannel(
   install: InstallRow,
   layer: EveryoneLayer,
   channelId: string,
   flag: ChannelWriteFlag | null,
+  bit: bigint | null = flag === null ? null : CHANNEL_WRITE_BITS[flag],
 ): boolean {
   if (!botCanSeeChannel(install, layer, channelId)) return false
   if (flag === null) return true
   if (install[flag] !== true) return false
   if (installGrantsChannel(install, channelId)) return true
-  return (botChannelMask(install, layer, channelId) & CHANNEL_WRITE_BITS[flag]) !== 0n
+  return bit !== null && (botChannelMask(install, layer, channelId) & bit) !== 0n
+}
+
+const MANAGE_THREADS = permissionMask('MANAGE_THREADS')
+
+/**
+ * The bot holds MANAGE_THREADS in the channel, which a message in a locked thread needs
+ * (channel_send_permission): botCanSeeChannel, and the bit in botChannelMask or, for a channel
+ * listed in allowed_channel_ids, the install's manage_channels flag.
+ */
+export function botManagesThreads(install: InstallRow, layer: EveryoneLayer, channelId: string): boolean {
+  if (!botCanSeeChannel(install, layer, channelId)) return false
+  if (install.manage_channels === true && installGrantsChannel(install, channelId)) return true
+  return (botChannelMask(install, layer, channelId) & MANAGE_THREADS) !== 0n
+}
+
+const MANAGE_CHANNELS = permissionMask('MANAGE_CHANNELS')
+
+/**
+ * The bot manages the channel, which a forum's settings and tags need (save_forum_tags):
+ * botCanSeeChannel, the install's manage_channels flag, and MANAGE_CHANNELS in botChannelMask or
+ * the channel listed in allowed_channel_ids.
+ */
+export function botManagesChannel(install: InstallRow, layer: EveryoneLayer, channelId: string): boolean {
+  if (!botCanSeeChannel(install, layer, channelId)) return false
+  if (install.manage_channels !== true) return false
+  if (installGrantsChannel(install, channelId)) return true
+  return (botChannelMask(install, layer, channelId) & MANAGE_CHANNELS) !== 0n
 }
 
 // Bits a bot may set on a role: the install's and @everyone's, which every member already holds.
@@ -262,8 +297,13 @@ export function overrideGrants(
 /**
  * Active install of a bot in a server, or null when absent or unreadable. Selects every column:
  * the flag set differs between schema lineages, and naming a column one lacks fails the query.
+ * `failed` is told of a failed lookup.
  */
-export async function loadInstall(botId: string, serverId: string): Promise<InstallRow | null> {
+export async function loadInstall(
+  botId: string,
+  serverId: string,
+  failed: (what: string, detail?: string) => void = (what, detail) => console.error(`${what}:`, detail),
+): Promise<InstallRow | null> {
   const { data, error } = await supabase
     .from('bot_server_permissions')
     .select('*')
@@ -272,7 +312,7 @@ export async function loadInstall(botId: string, serverId: string): Promise<Inst
     .eq('is_active', true)
     .maybeSingle()
   if (error) {
-    console.error(`bot_server_permissions lookup failed for bot ${botId} in ${serverId}:`, error.message)
+    failed(`bot_server_permissions lookup failed for bot ${botId} in ${serverId}`, error.message)
     return null
   }
   return (data as InstallRow | null) ?? null
@@ -339,8 +379,12 @@ export async function loadEveryoneLayers(
   return layers
 }
 
-/** Null when a lookup fails or a stored mask does not parse. */
-export async function loadEveryoneLayer(serverId: string, channelId: string): Promise<EveryoneLayer | null> {
+/** Null when a lookup fails or a stored mask does not parse. `failed` is told of a failed lookup. */
+export async function loadEveryoneLayer(
+  serverId: string,
+  channelId: string,
+  failed: (what: string, detail?: string) => void = (what, detail) => console.error(`${what}:`, detail),
+): Promise<EveryoneLayer | null> {
   const { data: everyone, error } = await supabase
     .from('server_roles')
     .select('id, permissions')
@@ -348,7 +392,7 @@ export async function loadEveryoneLayer(serverId: string, channelId: string): Pr
     .eq('is_default', true)
     .maybeSingle()
   if (error) {
-    console.error(`@everyone lookup failed for ${serverId}:`, error.message)
+    failed(`@everyone lookup failed for ${serverId}`, error.message)
     return null
   }
   if (!everyone) return { permissions: 0n, allow: 0n, deny: 0n }
@@ -363,7 +407,7 @@ export async function loadEveryoneLayer(serverId: string, channelId: string): Pr
     .eq('role_id', everyone.id)
     .is('user_id', null)
   if (overrideError || !Array.isArray(overrides)) {
-    console.error(`@everyone override lookup failed for ${channelId}:`, overrideError?.message)
+    failed(`@everyone override lookup failed for ${channelId}`, overrideError?.message)
     return null
   }
 

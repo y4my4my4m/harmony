@@ -11,47 +11,55 @@
         {{ t('adminSignupProviders.switchOn') }}
       </p>
 
-      <fieldset
-        v-for="row in rows"
-        :key="row.id"
-        class="sp-provider"
-        :data-testid="`signup-provider-${row.id}`"
-      >
-        <legend class="sp-name">{{ row.name }}</legend>
-        <label class="sp-choice">
-          <input v-model="row.mode" type="radio" :name="`${uid}-${row.id}`" value="follow" data-testid="signup-provider-follow" />
-          <span>{{ t('adminSignupProviders.follow') }}</span>
-        </label>
-        <label class="sp-choice">
-          <input v-model="row.mode" type="radio" :name="`${uid}-${row.id}`" value="open" data-testid="signup-provider-open" />
-          <span>{{ t('adminSignupProviders.open') }}</span>
-        </label>
-        <label class="sp-choice">
-          <input v-model="row.mode" type="radio" :name="`${uid}-${row.id}`" value="domains" data-testid="signup-provider-domains" />
-          <span>{{ t('adminSignupProviders.domains') }}</span>
-        </label>
-        <p v-if="row.mode === 'open' && row.public" class="sp-hint sp-warn" data-testid="signup-provider-public">
-          {{ t('adminSignupProviders.publicOpen', { provider: row.name }) }}
-        </p>
-        <template v-if="row.mode === 'domains'">
-          <label class="sp-label" :for="`${uid}-${row.id}-domains`">
-            {{ t('adminSignupProviders.domainsLabel', { provider: row.name }) }}
-          </label>
-          <textarea
-            :id="`${uid}-${row.id}-domains`"
-            v-model="row.domains"
-            class="sp-input"
-            rows="3"
-            autocomplete="off"
-            autocapitalize="off"
-            spellcheck="false"
-            :aria-invalid="invalidRow === row.id ? 'true' : undefined"
-            :aria-describedby="`${uid}-${row.id}-domains-hint`"
-            data-testid="signup-provider-domain-list"
-          />
-          <span :id="`${uid}-${row.id}-domains-hint`" class="sp-hint">{{ t('adminSignupProviders.domainsHint') }}</span>
-        </template>
-      </fieldset>
+      <ul class="sp-list">
+        <li
+          v-for="row in rows"
+          :key="row.id"
+          class="sp-row"
+          :data-testid="`signup-provider-${row.id}`"
+        >
+          <div class="sp-row-main">
+            <label class="sp-name" :for="`${uid}-${row.id}-mode`">{{ row.name }}</label>
+            <select
+              :id="`${uid}-${row.id}-mode`"
+              v-model="row.mode"
+              class="sp-input sp-select"
+              :aria-describedby="`${uid}-${row.id}-effect`"
+              data-testid="signup-provider-mode"
+            >
+              <option value="follow">{{ t('adminSignupProviders.follow') }}</option>
+              <option value="open">{{ t('adminSignupProviders.open', { provider: row.name }) }}</option>
+              <option value="domains">{{ t('adminSignupProviders.domains') }}</option>
+            </select>
+          </div>
+          <p
+            :id="`${uid}-${row.id}-effect`"
+            class="sp-hint"
+            :class="{ 'sp-warn': row.mode === 'open' && row.public }"
+            data-testid="signup-provider-effect"
+          >
+            {{ effect(row) }}
+          </p>
+          <template v-if="row.mode === 'domains'">
+            <label class="sp-label" :for="`${uid}-${row.id}-domains`">
+              {{ t('adminSignupProviders.domainsLabel', { provider: row.name }) }}
+            </label>
+            <textarea
+              :id="`${uid}-${row.id}-domains`"
+              v-model="row.domains"
+              class="sp-input"
+              rows="3"
+              autocomplete="off"
+              autocapitalize="off"
+              spellcheck="false"
+              :aria-invalid="invalidRow === row.id ? 'true' : undefined"
+              :aria-describedby="`${uid}-${row.id}-domains-hint`"
+              data-testid="signup-provider-domain-list"
+            />
+            <span :id="`${uid}-${row.id}-domains-hint`" class="sp-hint">{{ t('adminSignupProviders.domainsHint') }}</span>
+          </template>
+        </li>
+      </ul>
 
       <p class="sp-error" role="alert" data-testid="signup-providers-error">{{ formError }}</p>
       <div>
@@ -71,6 +79,7 @@ import { useAuthStore } from '@/stores/auth'
 import {
   loadSignupProviders,
   saveSignupProviders,
+  type RegistrationPolicy,
   type SignupMode,
   type SignupProvider,
 } from '@/services/SignupProvidersService'
@@ -94,6 +103,7 @@ const uid = useId()
 const saved = ref<SignupProvider[]>([])
 const rows = ref<Row[]>([])
 const switchOn = ref(false)
+const registration = ref<RegistrationPolicy>(null)
 const loaded = ref(false)
 const loadError = ref('')
 const formError = ref('')
@@ -108,6 +118,17 @@ function toRows(providers: SignupProvider[]): Row[] {
     mode: p.signup.mode,
     domains: p.signup.domains.join('\n'),
   }))
+}
+
+/** What the row's choice does under the current registration policy; the domain list explains itself. */
+function effect(row: Row): string {
+  const provider = row.name
+  if (row.mode === 'open') return t('adminSignupProviders.openHint', { provider })
+  if (row.mode === 'domains') return ''
+  if (registration.value === 'open') return t('adminSignupProviders.followOpenHint', { provider })
+  if (registration.value === 'invite') return t('adminSignupProviders.followInviteHint', { provider })
+  if (registration.value === 'closed') return t('adminSignupProviders.followClosedHint', { provider })
+  return t('adminSignupProviders.followHint', { provider })
 }
 
 const changed = computed(() => JSON.stringify(rows.value) !== JSON.stringify(toRows(saved.value)))
@@ -157,6 +178,7 @@ onMounted(async () => {
     saved.value = result.providers
     rows.value = toRows(result.providers)
     switchOn.value = result.switchOn === true
+    registration.value = result.registration
     loaded.value = true
   } catch (error) {
     debug.error('Loading sign-in providers failed:', error)
@@ -208,33 +230,53 @@ onMounted(async () => {
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
-  max-width: 480px;
 }
 
-.sp-provider {
+.sp-list {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--border-primary);
+  border-radius: var(--radius-md);
+  background: var(--background-tertiary);
+}
+
+.sp-row {
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
-  margin: 0;
-  padding: var(--space-3);
-  border: 1px solid var(--border-primary);
-  border-radius: var(--radius-sm, 4px);
+  padding: var(--space-3) var(--space-4);
   min-width: 0;
 }
 
+.sp-row + .sp-row {
+  border-top: 1px solid var(--border-primary);
+}
+
+.sp-row-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-4);
+}
+
 .sp-name {
-  padding: 0 var(--space-1);
+  flex: 0 0 140px;
   font-size: var(--font-size-sm);
   font-weight: 600;
   color: var(--text-primary);
 }
 
-.sp-choice {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  font-size: var(--font-size-sm);
-  color: var(--text-primary);
+.sp-select {
+  flex: 1 1 260px;
+  max-width: 420px;
+  cursor: pointer;
+}
+
+.sp-hint:empty {
+  display: none;
 }
 
 .sp-label {
@@ -247,8 +289,8 @@ onMounted(async () => {
 .sp-input {
   width: 100%;
   min-width: 0;
-  background: var(--background-quinary);
-  border: 1px solid var(--background-quinary);
+  background: var(--background-secondary);
+  border: 1px solid var(--border-primary);
   border-radius: 4px;
   padding: 8px 10px;
   color: var(--text-primary);

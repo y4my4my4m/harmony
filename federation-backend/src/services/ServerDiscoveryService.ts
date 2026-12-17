@@ -14,6 +14,7 @@ import config from '../config/index.js';
 import { validateExternalHostname, safeFetch } from '../utils/ssrfProtection.js';
 import { discoveryLimiter } from '../middleware/rateLimit.js';
 import { sameOrigin, urlHost } from '../utils/apOrigin.js';
+import { isChatServerObject, isChatServerTypeName } from '../activitypub/chatServerType.js';
 import { clearJoinInFlight, markJoinInFlight } from '../activitypub/joinsInFlight.js';
 import { SignatureService } from '../activitypub/SignatureService.js';
 import { loadGroupAccess } from '../activitypub/groupAccess.js';
@@ -59,6 +60,8 @@ import {
   type PinsAdvert,
 } from '../activitypub/copyMirror.js';
 import { hostFlagsOf } from '../activitypub/channelFlags.js';
+import { HARMONY_DRIVE_LINKS } from '../activitypub/driveLinkFiles.js';
+import { applyForumToCopy, FORUM_CHANNEL_TYPE, HARMONY_FORUM, parseForum } from '../activitypub/forumFederation.js';
 import { CopyMirrorService } from './CopyMirrorService.js';
 import { groupIsPublic } from '../activitypub/serverDirectory.js';
 import { loadInvitePreview } from './invitePreview.js';
@@ -207,6 +210,8 @@ router.get(
             type = 'voice';
           } else if (c.type === 'harmony:Category' || c.type === 2 || c.channelType === 'category') {
             type = 'category';
+          } else if (c && typeof c === 'object' && c[HARMONY_FORUM] && typeof c[HARMONY_FORUM] === 'object') {
+            type = 'forum';
           }
           return {
             id: c.id,
@@ -1055,7 +1060,8 @@ export async function cacheChannelItems(
 
   // A bot, webhook or bridged message, by the Group with its author in harmony:author
   // (groupAuthor.ts): cached with no profile and no bot, its author in metadata. One in a
-  // thread unknown here is left out, as live delivery drops it: cached, it sat in the channel.
+  // thread unknown here is left out: cached with no thread, it is a message of the channel.
+  // Live delivery opens a stub thread for it (threadStubs.ts).
   const groupAuthoredItem = async (note: any, groupAuthor: GroupAuthor) => {
     const threadRef = typeof note['harmony:threadId'] === 'string' ? note['harmony:threadId'] : null;
     const thread = threadRef ? await resolveThreadInChannel(supabase, threadRef, channelId) : null;
@@ -1492,7 +1498,7 @@ export class ServerDiscoveryService {
       );
 
       const groupLink =
-        selfLinks.find((link: any) => link.properties?.[AS_TYPE] === 'Group') ||
+        selfLinks.find((link: any) => isChatServerTypeName(link.properties?.[AS_TYPE])) ||
         // Only accept an untyped link if it's unambiguous (no Person sibling).
         (selfLinks.length === 1 && !selfLinks[0].properties?.[AS_TYPE]
           ? selfLinks[0]
@@ -1536,8 +1542,8 @@ export class ServerDiscoveryService {
       let server = await fetchDocument(url);
       if (!server) return null;
 
-      if (server.type !== 'Group') {
-        logger.warn(`URL does not point to a Group: ${server.type}`);
+      if (!isChatServerObject(server)) {
+        logger.warn(`URL does not point to a chat server: ${server.type}`);
         return null;
       }
 
@@ -1554,7 +1560,7 @@ export class ServerDiscoveryService {
       if (server.id !== url) {
         const canonicalId = server.id;
         server = await fetchDocument(canonicalId);
-        if (server?.type !== 'Group' || server.id !== canonicalId || !sameOrigin(server.inbox, server.id)) {
+        if (!isChatServerObject(server) || server.id !== canonicalId || !sameOrigin(server.inbox, server.id)) {
           logger.warn(`Document at ${url} names Group ${canonicalId}, which does not confirm it`);
           return null;
         }
@@ -1681,6 +1687,7 @@ export class ServerDiscoveryService {
           attributedTo: remoteServer.attributedTo,
           accepts_reports: remoteServer['harmony:acceptsReports'] === true,
           message_polls: remoteServer['harmony:polls'] === true,
+          drive_links: remoteServer[HARMONY_DRIVE_LINKS] === true,
           fetched_at: new Date().toISOString(),
         },
       };
@@ -1946,6 +1953,7 @@ export class ServerDiscoveryService {
             attributedTo: remoteServer.attributedTo,
             accepts_reports: remoteServer['harmony:acceptsReports'] === true,
             message_polls: remoteServer['harmony:polls'] === true,
+            drive_links: remoteServer[HARMONY_DRIVE_LINKS] === true,
             synced_at: new Date().toISOString(),
           },
         })
@@ -2031,9 +2039,10 @@ export class ServerDiscoveryService {
       const categoryId = [c.categoryId, uuidOf(c.category)]
         .map(v => (typeof v === 'string' ? v.toLowerCase() : null))
         .find((v): v is string => v !== null && ownCategoryIds.has(v));
+      const forum = parseForum(c, serverApId);
       const fields: Record<string, unknown> = {
         name: c.name,
-        type: isVoice(c) ? 1 : 0,
+        type: forum ? FORUM_CHANNEL_TYPE : isVoice(c) ? 1 : 0,
         order: c.order ?? c.position ?? 0,
         category: categoryId ?? null,
         ap_id: c.id,
@@ -2049,9 +2058,11 @@ export class ServerDiscoveryService {
           continue;
         }
         await supabase.from('channels').update(fields).eq('id', existing.id);
+        if (forum) await applyForumToCopy(supabase, existing.id, serverId, forum);
       } else {
         const { error } = await supabase.from('channels').insert({ id, server_id: serverId, ...fields });
         if (error) logger.warn(`Could not create channel ${c.id}: ${error.message}`);
+        else if (forum) await applyForumToCopy(supabase, id, serverId, forum);
       }
     }
   }

@@ -3,15 +3,16 @@
  * members on other instances as the Group's Announce of it.
  *
  * Host. An activity the server inbox accepted from a member (Create, Update and Delete of a
- * channel message, a reaction, the Undo of a reaction) is wrapped unchanged,
+ * channel message, a reaction, the Undo of a reaction) is wrapped,
  *
  *   Announce { actor: <Group>, object: <activity>, to: <that instance's readers> }
  *
  * signed with the Group's key (ServerActor.ts), and delivered to every instance with readers
  * of the channel (federation_channel_recipients) except the sender's, at that instance's copy
- * of the server: <instance origin>/servers/<id>/inbox. Only Harmony keeps a copy: an instance
- * known to run other software is skipped. Harmony before 1.8.4 takes nothing on a copy's
- * inbox.
+ * of the server: <instance origin>/servers/<id>/inbox. The activity goes out as received,
+ * except a Note's `context` and harmony:serverId, which are the host's (relayedForm). Only
+ * Harmony keeps a copy: an instance known to run other software is skipped. Harmony before
+ * 1.8.4 takes nothing on a copy's inbox.
  *
  * Receiver. An Announce whose object is an embedded activity of RELAYED_TYPES is a relay of
  * the remote server whose Group is its actor (servers.ap_id, exact). The HTTP signature's key
@@ -22,9 +23,9 @@
  *   - the inner actor is a member: an accepted row of the copy, or an entry of the Group's
  *     members collection, read signed as a local member and then recorded in the copy. A ban
  *     on the copy refuses;
- *   - the target is in that server: a Note names it by harmony:serverId and a channel under
- *     the Group's id; an edit, delete, reaction or Undo names a message stored in one of the
- *     copy's channels;
+ *   - the target is in that server: a Note names the Group in `audience` (harmony:serverId
+ *     before 1.9.10) and a channel under the Group's id; an edit, delete, reaction or Undo
+ *     names a message stored in one of the copy's channels;
  *   - a Note is on its author's host, and an edit or Undo is by the author of what it
  *     changes. A delete is the Group's to vouch for: moderators delete others' messages.
  * The inner object is not fetched from its origin: an instance serves a channel message only
@@ -37,7 +38,9 @@ import { getSupabaseClient } from '../config/supabase.js';
 import { logger } from '../utils/logger.js';
 import { sameOrigin, sameUrl, urlHost } from '../utils/apOrigin.js';
 import { getChannelRecipientGroups, type RemoteMemberGroup } from '../utils/federationUtils.js';
+import { noteAudience } from './converters/fromActivityPub.js';
 import { DeliveryQueue } from './DeliveryQueue.js';
+import { groupUuid } from './groupId.js';
 import { instanceSoftware } from './instanceSoftware.js';
 import { SignatureService } from './SignatureService.js';
 
@@ -71,6 +74,22 @@ export function relayedActivity(announce: any): any | null {
 }
 
 /**
+ * True when `context` names a channel of `group`: a URL under the Group's id. Harmony before
+ * 1.9.10 on a member's instance mints the same path on its own host; the channel is then
+ * resolved in the copy (channelWriteAuthz.ts).
+ */
+function isChannelOfGroup(context: unknown, group: string, author: string): boolean {
+  if (typeof context !== 'string') return false;
+  if (context.startsWith(`${group}/channels/`)) return true;
+  if (!sameOrigin(context, author)) return false;
+  try {
+    return new URL(context).pathname.startsWith(`${new URL(group).pathname}/channels/`);
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Why the relay of `server`'s Group is refused, from the documents alone; null when it
  * passes. `ownHost` is this instance's host.
  */
@@ -93,12 +112,14 @@ export function relayRefusal(server: RelayServer, announce: any, ownHost: string
     case 'Create':
     case 'Update': {
       if (!object || typeof object !== 'object' || object.type !== 'Note') return `${inner.type} of no Note`;
-      // The Note names the server by its id on the Group's host, which a copy's id can differ from.
-      if (object['harmony:serverId'] !== (group.match(/\/servers\/([a-f0-9-]{36})$/i)?.[1] ?? server.id)) {
-        return 'Note names another server';
-      }
-      if (inner.type === 'Create'
-          && (typeof object.context !== 'string' || !object.context.startsWith(`${group}/channels/`))) {
+      // The Note names its server in `audience`, the Group's id. Harmony before 1.9.10 sends only
+      // harmony:serverId: the id on the Group's host, which a copy's id can differ from.
+      const audience = noteAudience(object);
+      const namesGroup = audience
+        ? sameUrl(audience, group)
+        : object['harmony:serverId'] === (groupUuid(group) ?? server.id);
+      if (!namesGroup) return 'Note names another server';
+      if (inner.type === 'Create' && !isChannelOfGroup(object.context, group, innerActor)) {
         return 'Note is not in a channel of the Group';
       }
       if (!sameOrigin(object.id, innerActor)) return 'Note is not on its author\'s host';
@@ -272,6 +293,23 @@ export function groupAnnounce(serverId: string, inner: any, to: string[]): Recor
   };
 }
 
+/**
+ * `inner` as the Group relays it. A Note names its channel and server by their ids on this
+ * host. Harmony before 1.9.10 on a member's instance mints both from its copy, and a receiver
+ * before 1.9.10 refuses a Create whose channel URL is off the Group's id. Any other activity
+ * is returned as received.
+ */
+export function relayedForm(serverId: string, channelId: string, inner: any): any {
+  const note = inner?.object;
+  if ((inner?.type !== 'Create' && inner?.type !== 'Update')
+      || !note || typeof note !== 'object' || Array.isArray(note) || note.type !== 'Note') {
+    return inner;
+  }
+  const channel = `https://${config.INSTANCE_DOMAIN}/servers/${serverId}/channels/${channelId}`;
+  if (note.context === channel && note['harmony:serverId'] === serverId) return inner;
+  return { ...inner, object: { ...note, context: channel, 'harmony:serverId': serverId } };
+}
+
 /** Inbox of an instance's copy of the server, on the origin of its shared inbox. */
 export function copyInboxUrl(group: RemoteMemberGroup, serverId: string): string | null {
   let origin: string | null = null;
@@ -297,6 +335,7 @@ export async function relayToChannelReaders(
 ): Promise<void> {
   const senderHost = urlHost(senderUrl);
   if (!senderHost) return;
+  const relayed = relayedForm(serverId, channelId, activity);
 
   for (const group of await getChannelRecipientGroups(channelId)) {
     const inbox = copyInboxUrl(group, serverId);
@@ -309,7 +348,7 @@ export async function relayToChannelReaders(
       continue;
     }
     try {
-      await DeliveryQueue.enqueue(groupAnnounce(serverId, activity, group.member_ap_ids), inbox, { serverId });
+      await DeliveryQueue.enqueue(groupAnnounce(serverId, relayed, group.member_ap_ids), inbox, { serverId });
       logger.info(`Relayed ${label} to ${group.instance} (${group.member_count} members)`);
     } catch (error) {
       logger.error(`Failed to relay ${label} to ${group.instance}:`, error);

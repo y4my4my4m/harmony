@@ -24,6 +24,7 @@ const handles: Array<{
   progress: (fraction: number) => void
 }> = []
 
+vi.mock('@/services/instanceCapabilities', () => ({ hasCapability: () => true }))
 vi.mock('@/composables/useViewport', () => ({
   useViewport: () => ({ isMobileViewport: ref(false), isTouchOnly: false }),
 }))

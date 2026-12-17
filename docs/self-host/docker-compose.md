@@ -174,7 +174,9 @@ Then choose one of:
   TLS through unmodified on 443 to Caddy's HTTPS port.
 - **The front proxy holds the public certificates.** It terminates TLS and
   talks to Caddy over HTTPS, with Caddy on its own certificate authority
-  (`HARMONY_TLS=internal`).
+  (`HARMONY_TLS=internal`). The installer's setup question has no entry for
+  this; `HARMONY_TLS=internal` answers it with `lan`, which takes Caddy's own
+  certificates and compares no record with the public IP.
 
 Caddy sets `X-Real-IP` and `Sb-Forwarded-For` to the client's address: the
 federation backend keys its rate limits on the first, the auth service its
@@ -192,7 +194,10 @@ checks.
   certificates; the installer and `harmony doctor` check the records
   against the server's own address.
 - Afterwards Cloudflare's proxy can front the domain and `db.` with SSL/TLS
-  mode **Full (strict)**. Leave `live.` DNS only.
+  mode **Full (strict)**; with internal TLS (`HARMONY_TLS=internal`), mode
+  **Full**, since Cloudflare does not trust Caddy's own CA. Leave `live.` DNS
+  only. **Flexible** connects to Caddy over HTTP, which Caddy redirects to
+  HTTPS: browsers report too many redirects, and `harmony doctor` names it.
 - Caddy trusts Cloudflare's published ranges, so `X-Real-IP` and
   `Sb-Forwarded-For` carry your users' addresses. The ranges are in
   `self-host/Caddyfile`.

@@ -507,6 +507,19 @@ describe('writes follow channel visibility and the channel\'s write bits', () =>
         expect(res.status).toBe(403)
         expect(contentWrites()).toEqual([])
       })
+
+      it('answers 503 and writes nothing while a read of the access check fails, and passes after it', async () => {
+        for (const table of ['channels', 'bot_server_permissions', 'server_roles', 'channel_permission_overrides']) {
+          seedWithBotMessages(install(write.flags))
+          db.failures[table] = { code: '57014', message: 'canceling statement due to statement timeout' }
+          const res = await write.run('public')
+          expect([table, res.status, res.body]).toEqual([table, 503, { error: 'Channel access unavailable' }])
+          expect(contentWrites()).toEqual([])
+
+          delete db.failures[table]
+          expect([table, (await write.run('public')).status]).toEqual([table, write.ok])
+        }
+      })
     })
   }
 
@@ -537,12 +550,16 @@ describe('writes follow channel visibility and the channel\'s write bits', () =>
     expect(contentWrites()).toEqual([])
   })
 
-  it('refuses writes when the visibility lookup fails', async () => {
+  it('keeps 403 for a channel that does not exist, and for an id that is no uuid (22P02)', async () => {
     seedWithBotMessages(install())
-    db.failures.channel_permission_overrides = { message: 'connection reset' }
-    const res = await supertest(app()).post(`/api/v1/channels/${PUBLIC_CHANNEL}/messages`).send({ content: 'hi' })
+    const send = (id: string) => supertest(app()).post(`/api/v1/channels/${id}/messages`).send({ content: 'hi' })
+    const missing = await send('00000000-0000-0000-0000-0000000000cf')
+    db.failures.channels = { code: '22P02', message: 'invalid input syntax for type uuid: "general"' }
+    const malformed = await send('general')
 
-    expect(res.status).toBe(403)
+    for (const res of [missing, malformed]) {
+      expect([res.status, res.body]).toEqual([403, { error: 'Missing permission: send_messages' }])
+    }
     expect(db.writesTo('messages')).toEqual([])
   })
 

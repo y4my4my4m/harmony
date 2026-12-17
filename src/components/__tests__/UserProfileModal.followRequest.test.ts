@@ -72,6 +72,7 @@ vi.mock('@/composables/useUserData', async () => {
       subscribeToProfilePresence: vi.fn(async () => 'ctx'),
       unsubscribeFromProfilePresence: vi.fn(async () => {}),
       getPresenceAwareStatus: () => ref('offline'),
+      isOnPhone: () => ref(false),
       getCurrentUser: ref({ id: 'me' }),
     }),
   }
@@ -99,6 +100,7 @@ vi.mock('@/components/messages/BridgeSourceBadge.vue', () => stub('BridgeSourceB
 vi.mock('@/components/activitypub/MovedAccountNotice.vue', () => stub('MovedAccountNotice'))
 
 import { supabase } from '@/supabase'
+vi.mock('@/stores/useInstanceSettings', () => ({ useInstanceSettingsStore: () => ({ canFollowRemoteUsers: true }) }))
 import UserProfileModal from '../UserProfileModal.vue'
 
 const TARGET = { id: 'target', username: 'locky', display_name: 'Locky', is_local: true }

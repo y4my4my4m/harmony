@@ -133,20 +133,6 @@
   </div>
 </template>
 
-<script lang="ts">
-const HLS_TYPE = 'application/vnd.apple.mpegurl';
-
-/**
- * HLS plays natively: WebKit. Chromium answers canPlayType 'maybe' for HLS and Chrome 155
- * fails the playlist (error 4); Firefox answers ''.
- */
-function nativeHls(): boolean {
-  if (typeof document === 'undefined' || typeof navigator === 'undefined') return false;
-  if (/Chrom(e|ium)\/\d/.test(navigator.userAgent)) return false;
-  return document.createElement('video').canPlayType(HLS_TYPE) !== '';
-}
-</script>
-
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue';
 import type { EmbedMediaItem } from '@/types';
@@ -156,6 +142,7 @@ import { useLightbox, type LightboxMedia } from '@/composables/useLightbox';
 import { useNativeVideoControls } from '@/composables/useVideoPlayerPreference';
 import { useT } from '@/composables/useT';
 import { safeHref } from '@/utils/sanitize';
+import { nativeHls } from '@/utils/nativeHls';
 import XPostFrame, { xPostEmbedUrl, xPostId } from './XPostFrame.vue';
 import { isWebKitEngine, useXVideoRelay } from '@/composables/useXVideoRelay';
 

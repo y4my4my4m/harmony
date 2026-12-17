@@ -105,11 +105,13 @@ describe('RemoteDirectory, All instances', () => {
     expect(names(wrapper)).toEqual(['late', ...servers(0, 39).map((s) => s.name)])
   })
 
-  it('stops reading again after three answers that still count pending instances', async () => {
+  it('reads again every 3 seconds for a minute while answers still count pending instances', async () => {
     listAdvertisedServers.mockResolvedValue(page(servers(0, 5), { pending: 1 }))
     await render()
     await vi.advanceTimersByTimeAsync(30_000)
-    expect(listAdvertisedServers).toHaveBeenCalledTimes(4)
+    expect(listAdvertisedServers).toHaveBeenCalledTimes(11)
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(listAdvertisedServers).toHaveBeenCalledTimes(21)
   })
 
   it('shows the error for a new filter whose read failed, not the servers of the one before', async () => {

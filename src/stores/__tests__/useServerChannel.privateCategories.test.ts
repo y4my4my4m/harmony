@@ -117,7 +117,8 @@ describe('useServerChannelStore private categories', () => {
         { target_type: 'role', role_id: 'role-everyone', user_id: null, allow_permissions: 0, deny_permissions: 4096, category_id: 'cat-staff' },
       ],
     })
-    vi.mocked(supabase.rpc).mockResolvedValue({ data: { synced_channel_ids: ['ch-1'] }, error: null } as any)
+    const answer = Promise.resolve({ data: { synced_channel_ids: ['ch-1'] }, error: null })
+    vi.mocked(supabase.rpc).mockReturnValue(Object.assign(answer, { setHeader: () => answer }) as any)
     const store = useServerChannelStore()
 
     const synced = await store.setCategoryPrivacy('cat-staff', 'srv-1', { isPrivate: true, roleIds: ['role-staff'], userIds: [] })

@@ -22,6 +22,7 @@
           alt=""
           :size="avatarSize"
           :status="userPresenceStatus"
+          :is-mobile="isOnPhone(user.id).value"
           :interactive="isInteractive"
         />
         <div v-if="hasStatusBadge" class="status-badge">
@@ -35,7 +36,7 @@
       <div class="name-section">
         <!-- The name button opens the profile for keyboard and screen readers; the
              card around it is a larger pointer target for the same action. -->
-        <h3 class="display-name" :style="{ color: user.color || undefined }">
+        <h3 class="display-name" :style="{ color: profileColor(user.color) ?? undefined }">
           <button
             v-if="isInteractive"
             type="button"
@@ -44,11 +45,11 @@
             @click.stop="handleClick"
           >
             <DisplayName v-if="user.id" :userId="user.id" :fallback="displayName" :truncate="true" />
-            <template v-else>{{ displayName }}</template>
+            <DisplayName v-else :fallback="displayName" />
           </button>
           <template v-else>
             <DisplayName v-if="user.id" :userId="user.id" :fallback="displayName" :truncate="true" />
-            <template v-else>{{ displayName }}</template>
+            <DisplayName v-else :fallback="displayName" />
           </template>
           <Icon v-if="isVerified" name="verified" class="verified-badge" />
           <SupporterBadge v-if="user.id" :user-id="user.id" />
@@ -78,7 +79,7 @@
           v-for="role in userRoles"
           :key="role.id"
           class="role-badge"
-          :style="{ backgroundColor: role.color, borderColor: role.color + '33' }"
+          :style="{ backgroundColor: roleColor(role.color) ?? undefined, borderColor: roleColorWithAlpha(role.color, '33') ?? undefined }"
         >
           {{ role.name }}
         </div>
@@ -219,6 +220,7 @@ import { getBannerUrl } from '@/utils/bannerUtils'
 import { formatHandle } from '@/utils/handles'
 import { profileHandleParam } from '@/utils/permalinks'
 import CopyHandleButton from './CopyHandleButton.vue'
+import { profileColor, roleColor, roleColorWithAlpha } from '@/utils/profileColor'
 
 const { t, locale } = useI18n()
 
@@ -255,7 +257,10 @@ const props = withDefaults(defineProps<Props>(), {
 const bannerFailed = ref(false)
 const hasBanner = computed(() => props.showBanner && !props.isCompact)
 const bannerSrc = computed(() => bannerFailed.value ? null : getBannerUrl(props.user.banner_url, { width: 480, height: 120 }))
-const bannerStyle = computed(() => (props.user.color ? { backgroundColor: props.user.color } : {}))
+const bannerStyle = computed(() => {
+  const colour = profileColor(props.user.color)
+  return colour ? { backgroundColor: colour } : {}
+})
 
 const emit = defineEmits<{
   click: [user: User | FederatedUser]
@@ -273,7 +278,7 @@ const emit = defineEmits<{
 const router = useRouter()
 const authStore = useAuthStore()
 const activityPubStore = useActivityPubStore()
-const { getPresenceAwareStatus } = useUserData()
+const { getPresenceAwareStatus, isOnPhone } = useUserData()
 const { toggleFollow, getLoadingState } = usePostInteractions()
 
 // ===== STATE =====

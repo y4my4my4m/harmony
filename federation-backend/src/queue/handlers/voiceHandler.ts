@@ -73,12 +73,7 @@ export async function handleVoiceJoinJob(data: FederationJobData): Promise<void>
         server.name
       );
 
-      await DeliveryQueue.enqueue(
-        joinActivity,
-        server.federation_inbox_url,
-        user.id,
-        10 // high priority
-      );
+      await DeliveryQueue.enqueue(joinActivity, server.federation_inbox_url, user.id, 9);
 
       await updateFederationStatus(channel_id, user_id, 'completed');
       logger.info(`Voice join federated to ${server.federation_inbox_url}`);
@@ -105,7 +100,7 @@ export async function handleVoiceJoinJob(data: FederationJobData): Promise<void>
 
       for (const group of remoteMemberGroups) {
         const inbox = group.shared_inbox || `https://${group.instance}/inbox`;
-        await DeliveryQueue.enqueue(joinActivity, inbox, user.id, 10);
+        await DeliveryQueue.enqueue(joinActivity, inbox, user.id, 9);
         logger.info(`Voice join queued for ${group.instance}`);
       }
 
@@ -166,12 +161,7 @@ export async function handleVoiceLeaveJob(data: FederationJobData): Promise<void
         server_id
       );
 
-      await DeliveryQueue.enqueue(
-        leaveActivity,
-        server.federation_inbox_url,
-        user.id,
-        10 // high priority
-      );
+      await DeliveryQueue.enqueue(leaveActivity, server.federation_inbox_url, user.id, 9);
 
       logger.info(`Voice leave federated to ${server.federation_inbox_url}`);
       return;
@@ -194,7 +184,7 @@ export async function handleVoiceLeaveJob(data: FederationJobData): Promise<void
 
       for (const group of remoteMemberGroups) {
         const inbox = group.shared_inbox || `https://${group.instance}/inbox`;
-        await DeliveryQueue.enqueue(leaveActivity, inbox, user.id, 10);
+        await DeliveryQueue.enqueue(leaveActivity, inbox, user.id, 9);
         logger.info(`Voice leave queued for ${group.instance}`);
       }
 

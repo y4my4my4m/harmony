@@ -44,6 +44,9 @@ const Confirm = defineComponent({
 })
 vi.mock('@/components/shared/UnifiedModal.vue', () => ({ default: Modal }))
 vi.mock('../DriveConfirmDialog.vue', () => ({ default: Confirm }))
+vi.mock('@/components/DisplayName.vue', () => ({
+  default: defineComponent({ name: 'DisplayName', props: ['userId', 'fallback'], setup: (p) => () => h('span', { class: 'display-name' }, p.fallback) }),
+}))
 
 const { default: DriveShareDialog } = await import('../DriveShareDialog.vue')
 

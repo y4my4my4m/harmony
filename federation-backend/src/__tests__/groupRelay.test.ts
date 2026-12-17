@@ -184,7 +184,7 @@ const { ActivityProcessor } = await import('../activitypub/ActivityProcessor.js'
 const { processServerInboxActivity } = await import('../activitypub/ServerInboxHandler.js')
 const { authorizeChannelWrite } = await import('../activitypub/channelWriteAuthz.js')
 const { DeliveryQueue } = await import('../activitypub/DeliveryQueue.js')
-const { relayRefusal, groupAnnounce, copyInboxUrl, __resetRelayMembershipCache } = await import('../activitypub/groupRelay.js')
+const { relayRefusal, relayedForm, groupAnnounce, copyInboxUrl, __resetRelayMembershipCache } = await import('../activitypub/groupRelay.js')
 const { handleChannelMessageUpdate } = await import('../listeners/ChannelMessageHandler.js')
 const { handleChannelReactionFederation } = await import('../listeners/ChannelReactionHandler.js')
 
@@ -360,6 +360,51 @@ describe('host: the Group relays a member\'s activity', () => {
       cc: [`${HOSTED_GROUP}/members`],
     })
     expect(sent[0].activity.id).toBe(groupAnnounce(S, activity, []).id)
+  })
+
+  // Harmony before 1.9.10 on a member's instance mints the channel URL on that instance, and a
+  // receiver before 1.9.10 takes a Create only with the channel under the Group's id.
+  it('relays a Note that names the channel on its author\'s host under the Group\'s id', async () => {
+    readers()
+    const activity = {
+      id: 'https://peer.test/activities/2',
+      type: 'Create',
+      actor: EVE,
+      object: {
+        type: 'Note', id: `https://peer.test/messages/${uuid(0xfb)}`, content: '<p>hello</p>',
+        context: `https://peer.test/servers/${S}/channels/${C}`, 'harmony:serverId': S,
+      },
+    }
+    await processServerInboxActivity(S, activity)
+    const sent = enqueued()
+    expect(sent.map((s) => s.inbox)).toEqual([`https://reader.test/servers/${S}/inbox`])
+    expect(sent[0].activity.object).toEqual({ ...activity, object: { ...activity.object, context: `${HOSTED_GROUP}/channels/${C}` } })
+    expect(sent[0].activity.id).toBe(groupAnnounce(S, activity, []).id)
+    expect(activity.object.context).toBe(`https://peer.test/servers/${S}/channels/${C}`)
+  })
+
+  it('writes the host\'s channel URL and server id into a relayed Note and leaves the rest as received', () => {
+    const channel = `${HOSTED_GROUP}/channels/${C}`
+    const noteOf = (extra: Row = {}) => ({ type: 'Note', id: EVE_NOTE, context: channel, 'harmony:serverId': S, ...extra })
+
+    const own = { id: 'a', type: 'Create', actor: EVE, object: noteOf() }
+    expect(relayedForm(S, C, own)).toBe(own)
+
+    // A copy stored under an id of its own sends that id.
+    const edit = { id: 'b', type: 'Update', actor: EVE, object: noteOf({ 'harmony:serverId': uuid(0xee) }) }
+    expect(relayedForm(S, C, edit)).toEqual({ ...edit, object: noteOf() })
+
+    const bare = { id: 'c', type: 'Update', actor: EVE, object: { type: 'Note', id: EVE_NOTE } }
+    expect(relayedForm(S, C, bare).object).toEqual({ type: 'Note', id: EVE_NOTE, context: channel, 'harmony:serverId': S })
+
+    for (const other of [
+      { id: 'd', type: 'Like', actor: EVE, object: EVE_NOTE },
+      { id: 'e', type: 'Delete', actor: EVE, object: EVE_NOTE },
+      { id: 'f', type: 'Undo', actor: EVE, object: { type: 'Like', actor: EVE, object: EVE_NOTE } },
+      { id: 'g', type: 'Create', actor: EVE, object: { type: 'Question', id: EVE_NOTE, context: 'https://peer.test/x' } },
+    ]) {
+      expect(relayedForm(S, C, other)).toBe(other)
+    }
   })
 
   it('relays an edit, a reaction, its Undo and a delete; the Undo removes the reaction here', async () => {

@@ -24,7 +24,10 @@
       <div v-if="tiles.length === 0 && localExhausted && remoteState !== 'importing'" class="media-state">
         <Icon name="image" :size="40" />
         <h3>{{ t('activitypub.noMediaYet') }}</h3>
-        <p>{{ isOwnProfile ? t('activitypub.noMediaOwn') : t('activitypub.noMediaOther', { name: displayName }) }}</p>
+        <p v-if="isOwnProfile">{{ t('activitypub.noMediaOwn') }}</p>
+        <i18n-t v-else keypath="activitypub.noMediaOther" scope="global" tag="p">
+          <template #name><DisplayName :user-id="authorId" :fallback="displayName" /></template>
+        </i18n-t>
       </div>
 
       <ul v-if="tiles.length > 0" class="media-grid" role="list">
@@ -166,6 +169,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch, type ComponentPublicInstance } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { RouterLink } from 'vue-router';
+import DisplayName from '@/components/DisplayName.vue';
 import Icon from '@/components/common/Icon.vue';
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue';
 import MediaLightbox from '@/components/common/MediaLightbox.vue';

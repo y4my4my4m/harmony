@@ -46,6 +46,8 @@ SELECT is((SELECT updated_at FROM public.threads WHERE id = '27900000-0000-0000-
 SELECT is((SELECT last_message_at FROM public.threads WHERE id = '27900000-0000-0000-0000-0000000000d2'),
           '2020-01-02T00:00:00Z'::timestamptz, 'a thread with a last message time keeps it');
 
+-- auto_archive_threads sweeps at most once a minute; pg_cron's thread-idle-sweep can run within that minute.
+DELETE FROM public.thread_idle_sweep;
 SELECT public.auto_archive_threads();
 SELECT is((SELECT archived FROM public.threads WHERE id = '27900000-0000-0000-0000-0000000000d1'), true,
           'auto_archive_threads archives the imported thread once its last message is past the window');

@@ -5,8 +5,13 @@
  * context-based subscriptions.
  *
  * Presence is kept in the database, keyed by the caller's profile: each tab
- * calls presence_heartbeat every HEARTBEAT_INTERVAL, and presence_offline once
- * when it goes Offline and when it closes. Others' presence comes from
+ * calls presence_heartbeat every HEARTBEAT_INTERVAL (every fifth while long idle,
+ * idleBeatHeld), and presence_offline once when it goes Offline, when it
+ * closes, and when long idle on an instance without presence-platforms
+ * (sendPresence). The status is the account's: a choice
+ * goes out once, through presence_set_status, and every tab takes the status the
+ * heartbeat answers and the one presence:update carries on its own user channel
+ * (`chosen`). Others' presence comes from
  * get_presence, which answers only for profiles sharing a server or a
  * conversation with the viewer, or that it follows, and changes arrive as
  * presence:update on server-presence:{serverId} and on the private user channel
@@ -18,7 +23,7 @@
 import { supabase, SUPABASE_URL, SUPABASE_ANON_KEY } from '@/supabase'
 import type { DirectoryMember } from '@/services/memberDirectoryService'
 import { UserStatus, type UserData, type UserContext, type CustomUserStatus, type DisplayNamePart } from '@/types'
-import { activityTracker } from '@/services/ActivityTracker'
+import { activityTracker, AWAY_AFTER_MS, type IdleChangeDetail } from '@/services/ActivityTracker'
 import { debug } from '@/utils/debug'
 import { userStorage } from '@/utils/userScopedStorage'
 import { loadEmojiData, isLoaded as unifiedEmojiLoaded } from '@/services/unifiedEmojiService'
@@ -36,25 +41,11 @@ import {
 } from '@/services/emojiShortcodeResolver'
 import { runtimeConfig } from '@/services/runtimeConfig'
 import { hasCapability } from '@/services/instanceCapabilities'
+import { presencePlatform } from '@/utils/platform'
 import { ChannelCloseBackoff, channelRetryDelay, isChannelRefusal } from '@/utils/realtimeRefusal'
 import { currentRealtimeToken, onMemberToken } from '@/services/realtimeMemberToken'
 
 const EMOJI_SHORTCODE_TEST_REGEX = createShortcodeRegex()
-
-/** Touch-enabled desktops/laptops with a mouse are NOT mobile. */
-function detectMobileDevice(): boolean {
-  if (typeof window === 'undefined' || typeof navigator === 'undefined') return false
-
-  const userAgent = navigator.userAgent || navigator.vendor || (window as any).opera || ''
-  const mobileRegex = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini|Mobile|mobile|CriOS/i
-  
-  const hasSmallScreen = window.innerWidth <= 768
-
-  // Touch-only: no mouse / fine pointer.
-  const isTouchOnlyDevice = 'ontouchstart' in window && !window.matchMedia('(pointer: fine)').matches
-  
-  return mobileRegex.test(userAgent) || hasSmallScreen || isTouchOnlyDevice
-}
 
 /**
  * Server member lists larger than this hydrate online members first and
@@ -62,12 +53,36 @@ function detectMobileDevice(): boolean {
  * this size.
  */
 const PROFILE_BACKFILL_CHUNK = 30
+// get_bot_authors reads the first 100 ids it is given.
+const BOT_AUTHORS_CHUNK = 100
+const BOT_RETRY_MS = 30_000
+
+/** A get_bot_authors row; get_bot_profile's answer carries the same fields. */
+export interface BotAuthorRow {
+  id: string
+  username: string
+  display_name: string | null
+  avatar_url: string | null
+}
 
 /** Profiles a server list loads before its first paint, on an instance without the member directory. */
 const FIRST_PAINT_PROFILES = 90
 
 /** get_presence answers at most this many profiles per call. */
 const PRESENCE_BATCH = 1000
+
+// A device idle this long after its last input beats every IDLE_BEAT_EVERY heartbeat intervals
+// (300 s); presence_state keeps an idle device live 390 s (20261205200001). Without
+// presence-platforms it ends its presence until input instead, as 1.9.9's ActivityTracker
+// OFFLINE_THRESHOLD did.
+const IDLE_SLOW_AFTER_MS = 15 * 60 * 1000
+const IDLE_BEAT_EVERY = 5
+// A presence request waits this long at most for the one in flight: a stalled connection does not
+// hold the tab's presence.
+const PRESENCE_WAIT_MS = 30 * 1000
+// presence_publish drops a change less than 1 s after the account's last one. An active heartbeat
+// this soon after an idle one goes again this much later.
+const IDLE_UNDO_MS = 1500
 
 interface PresenceRow {
   profile_id: string
@@ -122,15 +137,42 @@ class UserDataService extends EventTarget {
   // single id=in.(...) query instead of N separate requests.
   private userLoadQueue = new Set<string>()
   private userLoadBatchPromise: Promise<void> | null = null
+  // The running batch of each id it reads: a caller asking for one waits on it instead of
+  // queueing a second read. Renders ask on every recompute.
+  private loadsInFlight = new Map<string, Promise<void>>()
+  // Ids that load as bots (get_bot_authors) in the same batch, and the time, ms, before which a
+  // bot id that read no row or failed is not asked again.
+  private botIds = new Set<string>()
+  private botRetryAt = new Map<string, number>()
+  // Advances at cleanup. A read that began under an earlier value writes nothing: its rows and
+  // retry times are the signed-out account's.
+  private session = 0
 
   private heartbeatTimer: NodeJS.Timeout | null = null
+  // ms; the last heartbeat tick, or the timer's start.
+  private lastTickAt = 0
+  // The last tick sent no heartbeat after a resume in the background; coming into view sends it.
+  private beatOwed = false
   // presence_offline sent for this tab, or in flight: its device row is gone until the next heartbeat.
   private presenceOfflineSent = false
+  private deviceIdle = false
+  // ms; the last request sent while idle.
+  private idleSentAt = 0
+  // Heartbeat intervals since this tab's last presence_heartbeat that succeeded.
+  private intervalsSinceBeat = 0
   // Set by goOffline: nothing is published until cleanup.
   private presenceEnded = false
   private presencePublishes = new Set<Promise<void>>()
+  // The publish in flight, and the one waiting for it. Requests of one tab go out one at a time:
+  // two in flight land in either order, and the older one's idle flag could stand.
+  private presenceSending: Promise<void> | null = null
+  private presenceWaiting: Promise<void> | null = null
   // The status the last successful publish carried; null before the first.
   private lastPublishedStatus: UserStatus | null = null
+  // Status choices made in this tab, and those still on their way to the server. The account's
+  // status read before a choice of this tab settled is older than that choice.
+  private statusChoices = 0
+  private statusChoicesInFlight = 0
   private heartbeatFailures = 0
   private readonly MAX_HEARTBEAT_FAILURES = 3
   private customStatusExpiryTimer: ReturnType<typeof setTimeout> | null = null
@@ -296,86 +338,30 @@ class UserDataService extends EventTarget {
   }
   
   private setupActivityTracking(): void {
-    activityTracker.startTracking()
+    activityTracker.removeEventListener('idle-change', this.onIdleChange)
+    activityTracker.addEventListener('idle-change', this.onIdleChange)
+    activityTracker.startTracking({ hiddenIsIdle: presencePlatform() === 'mobile' })
+  }
 
-    activityTracker.addEventListener('activity-resumed', () => {
-      this.handleActivityResumed()
-    })
-    
-    activityTracker.addEventListener('status-should-change', (event: any) => {
-      this.handleAutomaticStatusChange(event.detail)
-    })
-    
-    debug.log('Activity tracking started')
+  private readonly onIdleChange = (event: Event) => {
+    void this.setDeviceIdle((event as CustomEvent<IdleChangeDetail>).detail.idle)
   }
-  
-  private async handleActivityResumed(): Promise<void> {
-    if (!this.currentUserId) return
-    
-    const userData = this.users.get(this.currentUserId)
-    if (!userData) return
-    
-    debug.log('Activity resumed, current status:', UserStatus[userData.status], 'wasManuallySet:', this.wasManuallySet, 'manualStatus:', this.manualStatus !== null ? UserStatus[this.manualStatus] : 'null')
-    
-    // A manually chosen status is restored, not necessarily Online.
-    if (this.wasManuallySet && this.manualStatus !== null) {
-      if (userData.status === this.manualStatus) {
-        debug.log('Already at manual status:', UserStatus[this.manualStatus])
-        activityTracker.resetStatusTracking()
-        return
-      }
-      
-      // Manual Invisible/Away/Busy survives an auto-Offline from inactivity.
-      if (this.manualStatus === UserStatus.Invisible) {
-        debug.log('Keeping manual Invisible status')
-        activityTracker.resetStatusTracking()
-        return
-      }
-      
-      debug.log('Restoring to manual status:', UserStatus[this.manualStatus])
-      try {
-        await this.updateCurrentUserStatus(this.manualStatus, false)
-        debug.log('Status restored to', UserStatus[this.manualStatus])
-      } catch (error) {
-        debug.error('Failed to restore manual status:', error)
-      }
-      activityTracker.resetStatusTracking()
-      return
-    }
-    
-    // No manual status set - restore to Online if auto-set to Away/Offline
-    if (userData.status === UserStatus.Away || userData.status === UserStatus.Offline) {
-      debug.log('User active again, restoring to Online (was auto-set to', UserStatus[userData.status], ')')
-      try {
-        await this.updateCurrentUserStatus(UserStatus.Online, false)
-        debug.log('Status restored to Online')
-      } catch (error) {
-        debug.error('Failed to restore status to Online:', error)
-      }
-    }
-    
-    activityTracker.resetStatusTracking()
+
+  /** This device's idle flag; the chosen status is unchanged. */
+  private async setDeviceIdle(idle: boolean): Promise<void> {
+    if (this.deviceIdle === idle) return
+    this.deviceIdle = idle
+    const self = this.currentUserId ? this.users.get(this.currentUserId) : undefined
+    if (!self) return
+    self.isIdle = idle
+    this.emitEvent('user-updated', { userId: self.id })
+    // Without presence-platforms a heartbeat carries no idle flag.
+    if (idle && !hasCapability('presence-platforms') && !this.legacyAway()) return
+    const undo = !idle && Date.now() - this.idleSentAt < IDLE_UNDO_MS
+    await this.publishPresence()
+    if (undo) setTimeout(() => { void this.publishPresence() }, IDLE_UNDO_MS)
   }
-  
-  /** Driven by inactivity. */
-  private async handleAutomaticStatusChange(detail: { status: UserStatus, reason: string, inactiveTime: number }): Promise<void> {
-    if (!this.currentUserId) return
-    
-    const userData = this.users.get(this.currentUserId)
-    if (!userData) return
-    
-    // Auto-change only from Online, or when going Offline. Manual Away/Busy
-    // is never overridden.
-    if (this.wasManuallySet && userData.status !== UserStatus.Online && detail.status !== UserStatus.Offline) {
-      debug.log('Skipping auto status change - user manually set to:', UserStatus[userData.status])
-      return
-    }
-    
-    debug.log(`Auto-changing status to ${UserStatus[detail.status]} due to ${detail.reason} (${Math.round(detail.inactiveTime / 60000)}min)`)
-    
-    await this.updateCurrentUserStatus(detail.status, false) // not manual
-  }
-  
+
   private async initializeCurrentUser(userId: string, username: string, avatarUrl?: string, existingProfile?: any): Promise<void> {
     try {
       let profile = existingProfile
@@ -398,8 +384,8 @@ class UserDataService extends EventTarget {
         // a manual choice only and answers for a profile with no presence yet.
         let finalStatus = UserStatus.Online // default for an active user
         const { data: ownPresence } = await supabase.rpc('get_presence', { p_profile_ids: [userId] })
-        const storedStatus: UserStatus | null | undefined =
-          ((ownPresence ?? []) as PresenceRow[]).find(r => r.profile_id === userId)?.status ?? profile.status
+        const ownStatus = ((ownPresence ?? []) as PresenceRow[]).find(r => r.profile_id === userId)?.status
+        const storedStatus: UserStatus | null | undefined = ownStatus ?? profile.status
 
         // The manual status flag survives tab close.
         const savedManualFlag = this.getManualStatusFlag()
@@ -408,8 +394,10 @@ class UserDataService extends EventTarget {
           this.manualStatus = savedManualFlag.manualStatus
         }
 
-        // Primary: Use database status if it exists and is valid
-        if (storedStatus !== null && storedStatus !== undefined) {
+        if (hasCapability('presence-platforms')) {
+          // The account's status, whichever device chose it; this device's idle is apart from it.
+          finalStatus = ownStatus ?? UserStatus.Online
+        } else if (storedStatus !== null && storedStatus !== undefined) {
           if (storedStatus === UserStatus.Away || storedStatus === UserStatus.Busy || storedStatus === UserStatus.Invisible) {
             if (this.wasManuallySet && this.manualStatus === storedStatus) {
               // User explicitly chose this status - preserve it
@@ -509,7 +497,7 @@ class UserDataService extends EventTarget {
           status: finalStatus,
           customStatus: customStatus,
           isOnline: true,
-          isMobile: detectMobileDevice(),
+          isMobile: presencePlatform() === 'mobile',
           lastSeen: new Date().toISOString(),
           lastHeartbeat: new Date().toISOString(),
           lastCacheUpdate: new Date().toISOString(),
@@ -539,7 +527,7 @@ class UserDataService extends EventTarget {
           status: initialStatus,
           customStatus: undefined,
           isOnline: true,
-          isMobile: detectMobileDevice(),
+          isMobile: presencePlatform() === 'mobile',
           isLocal: true,
           lastSeen: new Date().toISOString(),
           lastHeartbeat: new Date().toISOString(),
@@ -593,7 +581,11 @@ class UserDataService extends EventTarget {
     ]
     if (typeof document !== 'undefined') {
       const onVisible = () => {
-        if (document.visibilityState === 'visible') void this.refreshContextPresence(false)
+        if (document.visibilityState !== 'visible') return
+        // An idle device beats on ActivityTracker's idle-change.
+        if (this.beatOwed && !this.deviceIdle) void this.publishPresence()
+        this.beatOwed = false
+        void this.refreshContextPresence(false)
       }
       document.addEventListener('visibilitychange', onVisible)
       this.presenceOffs.push(() => document.removeEventListener('visibilitychange', onVisible))
@@ -602,12 +594,40 @@ class UserDataService extends EventTarget {
     await this.publishPresence()
   }
 
-  /** This tab's presence: the chosen status, or offline for UserStatus.Offline. */
+  /**
+   * This tab's presence: a heartbeat, or offline for UserStatus.Offline. A call while a publish is
+   * in flight waits for it, PRESENCE_WAIT_MS at most; calls made meanwhile share the waiting
+   * publish, which reads this tab's state when it is sent.
+   */
   private publishPresence(): Promise<void> {
     if (this.presenceEnded) return Promise.resolve()
-    const run = this.sendPresence()
+    if (this.presenceWaiting) return this.presenceWaiting
+    const ahead = this.presenceSending
+    const session = this.session
+    let run: Promise<void>
+    if (ahead) {
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const waited = Promise.race([
+        ahead.catch(() => {}),
+        new Promise<void>((resolve) => { timer = setTimeout(resolve, PRESENCE_WAIT_MS) }),
+      ])
+      run = waited.then(() => {
+        clearTimeout(timer)
+        if (this.presenceWaiting === run) this.presenceWaiting = null
+        if (this.presenceEnded || session !== this.session) return
+        this.presenceSending = run
+        return this.sendPresence()
+      })
+      this.presenceWaiting = run
+    } else {
+      run = this.sendPresence()
+      this.presenceSending = run
+    }
     this.presencePublishes.add(run)
-    return run.finally(() => this.presencePublishes.delete(run))
+    return run.finally(() => {
+      this.presencePublishes.delete(run)
+      if (this.presenceSending === run) this.presenceSending = null
+    })
   }
 
   private async sendPresence(): Promise<void> {
@@ -615,27 +635,43 @@ class UserDataService extends EventTarget {
     const userData = this.users.get(this.currentUserId)
     if (!userData) return
 
-    const offline = userData.status === UserStatus.Offline
+    const platforms = hasCapability('presence-platforms')
+    // An instance without presence-platforms keeps the status of the last heartbeat of any of the
+    // account's devices. 1.9.9's client there sends Away for an Online account from AWAY_AFTER_MS
+    // after its last input and ends its presence at IDLE_SLOW_AFTER_MS; so does this one, since
+    // two idle devices on different rules publish a change each minute.
+    const offline = userData.status === UserStatus.Offline || (!platforms && this.longIdle())
     if (offline && this.presenceOfflineSent) return
     this.presenceOfflineSent = offline
+    if (this.deviceIdle) this.idleSentAt = Date.now()
     const deviceId = getClientDeviceId()
-    const { error } = offline
+    const platform = presencePlatform()
+    // No status: a tab's cached status may be older than a choice made on another device. An
+    // instance without presence-platforms takes the three-argument call and the status in it.
+    const heartbeat = platforms
+      ? { p_device_id: deviceId, p_is_mobile: platform === 'mobile', p_platform: platform, p_idle: this.deviceIdle }
+      : { p_device_id: deviceId, p_is_mobile: platform === 'mobile',
+          p_status: userData.status === UserStatus.Online && this.legacyAway() ? UserStatus.Away : userData.status }
+    // An answer to a beat sent while a choice of this tab was on its way may predate it.
+    const settled = this.statusChoicesInFlight === 0
+    const choices = this.statusChoices
+    const { data, error } = offline
       ? await supabase.rpc('presence_offline', { p_device_id: deviceId })
-      : await supabase.rpc('presence_heartbeat', {
-          p_device_id: deviceId,
-          p_status: userData.status,
-          p_is_mobile: !!userData.isMobile,
-        })
+      : await supabase.rpc('presence_heartbeat', heartbeat)
     if (error) {
       debug.warn('Presence update failed:', error.message)
       if (offline) this.presenceOfflineSent = false
       return
     }
+    if (!offline) this.intervalsSinceBeat = 0
+    // presence_heartbeat answers the account's status.
+    if (!offline && platforms && settled && choices === this.statusChoices) this.adoptAccountStatus(data)
     // A change of status moves this user in lists ordered by presence; no broadcast of its
     // own reaches this client. Not the first publish: a list read before it already places
     // the caller by the status it chose.
-    const changed = this.lastPublishedStatus !== null && this.lastPublishedStatus !== userData.status
-    this.lastPublishedStatus = userData.status
+    const status = this.users.get(this.currentUserId)?.status ?? userData.status
+    const changed = this.lastPublishedStatus !== null && this.lastPublishedStatus !== status
+    this.lastPublishedStatus = status
     if (changed) this.emitEvent('presence-event', { userId: this.currentUserId, self: true })
   }
 
@@ -675,10 +711,33 @@ class UserDataService extends EventTarget {
     if (error) debug.warn('presence_offline failed:', error.message)
   }
 
+  /**
+   * The account's status as the server holds it, chosen on any of its devices. Not taken while
+   * a choice of this tab is on its way, nor into an Offline tab.
+   */
+  private adoptAccountStatus(status: unknown): void {
+    if (status !== UserStatus.Online && status !== UserStatus.Away
+        && status !== UserStatus.Busy && status !== UserStatus.Invisible) return
+    if (this.statusChoicesInFlight > 0 || !this.currentUserId) return
+    const self = this.users.get(this.currentUserId)
+    if (!self || self.status === status || self.status === UserStatus.Offline) return
+    self.status = status
+    self.lastCacheUpdate = new Date().toISOString()
+    this.lastPublishedStatus = status
+    this.emitEvent('status-changed', { userId: self.id, status })
+    this.emitEvent('user-updated', { userId: self.id })
+    this.emitEvent('presence-event', { userId: self.id, self: true })
+  }
+
   /** presence:update from server-presence or the user channel, or a get_presence row. */
   private applyPresenceUpdate(data: any): void {
     const userId = data?.user_id
-    if (typeof userId !== 'string' || userId === this.currentUserId) return
+    if (typeof userId !== 'string') return
+    // The account's own row on its user channel: `chosen` is the status picked on one of its devices.
+    if (userId === this.currentUserId) {
+      this.adoptAccountStatus(data.chosen)
+      return
+    }
     // Heard by the member directory, whose group counts move with members it has not loaded.
     this.emitEvent('presence-event', { userId, online: data.online === true })
     if (data.online === true) {
@@ -722,7 +781,15 @@ class UserDataService extends EventTarget {
   }
 
   async fetchPresence(userIds: string[]): Promise<void> {
-    this.applyPresenceRows(userIds, await this.fetchPresenceRows(userIds))
+    const session = this.session
+    const rows = await this.fetchPresenceRows(userIds)
+    if (session !== this.session) return
+    this.applyPresenceRows(userIds, rows)
+  }
+
+  /** The signed-in session's mark; a read begun under another mark is the signed-out account's. */
+  currentSession(): number {
+    return this.session
   }
 
   /**
@@ -787,16 +854,31 @@ class UserDataService extends EventTarget {
   }
 
   
+  /**
+   * A tick more than one HEARTBEAT_INTERVAL late ran in a page the OS suspended, possibly before
+   * visibilitychange: an idle device sends nothing then. Its idle heartbeat or presence_offline
+   * would publish just ahead of the active heartbeat that follows, which presence_publish's 1 s
+   * limit holds until presence_sweep. visibilitychange, input or the next tick decides, as
+   * ActivityTracker check does for a late check. A resumed page that is hidden and past its idle
+   * time (a phone woken for a push) sends nothing while ActivityTracker holds its idle check;
+   * coming into view sends the heartbeat.
+   */
   private startHeartbeat(): void {
     if (this.heartbeatTimer) clearInterval(this.heartbeatTimer)
+    this.lastTickAt = Date.now()
 
     this.heartbeatTimer = setInterval(async () => {
+      const now = Date.now()
+      const resumed = now - this.lastTickAt > 2 * this.HEARTBEAT_INTERVAL
+      this.lastTickAt = now
+      this.beatOwed = (resumed || this.beatOwed) && !this.deviceIdle
+        && typeof document !== 'undefined' && document.visibilityState === 'hidden' && activityTracker.isOverdue()
       if (this.currentUserId) {
         const userData = this.users.get(this.currentUserId)
-        if (userData) {
-          userData.lastHeartbeat = new Date().toISOString()
+        if (!this.idleBeatHeld() && !this.beatOwed && !(resumed && this.deviceIdle)) {
+          if (userData) userData.lastHeartbeat = new Date().toISOString()
+          await this.publishPresence()
         }
-        await this.publishPresence()
         if (typeof document === 'undefined' || document.visibilityState !== 'hidden') {
           await this.refreshContextPresence(false)
         }
@@ -804,6 +886,27 @@ class UserDataService extends EventTarget {
     }, this.HEARTBEAT_INTERVAL)
   }
   
+  /** Idle, and IDLE_SLOW_AFTER_MS or more since this device's last input. */
+  private longIdle(): boolean {
+    return this.deviceIdle && Date.now() - activityTracker.lastActivityAt() >= IDLE_SLOW_AFTER_MS
+  }
+
+  /** Idle on 1.9.9's rule: AWAY_AFTER_MS or more since this device's last input, hidden or not. */
+  private legacyAway(): boolean {
+    return this.deviceIdle && Date.now() - activityTracker.lastActivityAt() >= AWAY_AFTER_MS
+  }
+
+  /**
+   * Whether this interval's heartbeat waits: a long idle device beats every IDLE_BEAT_EVERY
+   * intervals, counted from its last heartbeat that succeeded. Without presence-platforms it sends
+   * presence_offline and nothing after it (sendPresence).
+   */
+  private idleBeatHeld(): boolean {
+    if (!hasCapability('presence-platforms') || !this.longIdle()) return false
+    this.intervalsSinceBeat++
+    return this.intervalsSinceBeat < IDLE_BEAT_EVERY
+  }
+
   private async handleConnectionLost(): Promise<void> {
     if (!this.currentUserId) return
     
@@ -850,7 +953,9 @@ class UserDataService extends EventTarget {
     }
     
     let release!: () => void
-    this.pendingSubscriptions.set(contextId, new Promise<void>(resolve => { release = resolve }))
+    const mine = new Promise<void>(resolve => { release = resolve })
+    this.pendingSubscriptions.set(contextId, mine)
+    const session = this.session
     
     try {
       debug.log(`Subscribing to ${type} context:`, contextId, `(${userIds.length} users)`)
@@ -874,6 +979,7 @@ class UserDataService extends EventTarget {
           // Small contexts (DMs, friends, small servers): load everyone.
           await this.loadUsersData(userIds)
         }
+        if (session !== this.session) return
 
         this.applyPresenceRows(userIds, presence)
       }
@@ -907,7 +1013,7 @@ class UserDataService extends EventTarget {
 
       debug.log(`Subscribed to ${type} context:`, contextId)
     } finally {
-      this.pendingSubscriptions.delete(contextId)
+      if (this.pendingSubscriptions.get(contextId) === mine) this.pendingSubscriptions.delete(contextId)
       release()
     }
   }
@@ -919,12 +1025,14 @@ class UserDataService extends EventTarget {
    * context is torn down mid-backfill.
    */
   private async backfillContextProfiles(contextId: string, userIds: string[], presence: Map<string, PresenceRow>): Promise<void> {
+    const session = this.session
+    const live = () => session === this.session && this.contexts.has(contextId)
     for (let i = 0; i < userIds.length; i += PROFILE_BACKFILL_CHUNK) {
-      if (!this.contexts.has(contextId)) return
+      if (!live()) return
       const chunk = userIds.slice(i, i + PROFILE_BACKFILL_CHUNK)
       try {
         const fetched = await this.loadUsersData(chunk)
-        if (!this.contexts.has(contextId)) return
+        if (!live()) return
         this.applyPresenceRows(chunk, presence)
         // A fully cached chunk is already in the list from the subscribe-time
         // notify; re-emitting re-sorts the member list once per chunk.
@@ -935,7 +1043,7 @@ class UserDataService extends EventTarget {
     }
     // The snapshot is as old as the backfill is long, and a broadcast for a profile not yet
     // cached changed nothing: presence is read again for the profiles loaded here.
-    if (this.contexts.has(contextId)) await this.fetchPresence(userIds)
+    if (live()) await this.fetchPresence(userIds)
     debug.log(`Profile backfill complete for context ${contextId} (${userIds.length} users)`)
   }
   
@@ -1143,7 +1251,7 @@ class UserDataService extends EventTarget {
       }
       if (updatedProfile.display_name !== undefined) {
         userData.displayName = updatedProfile.display_name
-        userData.displayNameParts = this.resolveDisplayNameParts(updatedProfile.display_name, userData.displayNameEmojis)
+        userData.displayNameParts = this.profileNameParts(userData)
       }
       if (updatedProfile.avatar_url !== undefined) {
         userData.avatarUrl = updatedProfile.avatar_url
@@ -1227,20 +1335,34 @@ class UserDataService extends EventTarget {
     // tick; unbatched that is an N+1 storm of id=in.(oneId) queries. Callers
     // in the same microtask window share one id=in.(...) request, and the
     // cache check above keeps already-loaded users out of the queue.
-    missingUserIds.forEach(id => this.userLoadQueue.add(id))
+    const waits: Promise<void>[] = []
+    const toQueue = missingUserIds.filter(id => {
+      const running = this.loadsInFlight.get(id)
+      if (running) waits.push(running)
+      return !running
+    })
 
-    if (!this.userLoadBatchPromise) {
-      this.userLoadBatchPromise = new Promise<void>((resolve) => {
-        queueMicrotask(() => {
-          const batchIds = Array.from(this.userLoadQueue)
-          this.userLoadQueue.clear()
-          this.userLoadBatchPromise = null
-          this.executeUserLoad(batchIds).finally(() => resolve())
+    if (toQueue.length > 0) {
+      toQueue.forEach(id => this.userLoadQueue.add(id))
+      if (!this.userLoadBatchPromise) {
+        this.userLoadBatchPromise = new Promise<void>((resolve) => {
+          queueMicrotask(() => {
+            const batchIds = Array.from(this.userLoadQueue)
+            this.userLoadQueue.clear()
+            this.userLoadBatchPromise = null
+            const run = this.executeUserLoad(batchIds)
+            batchIds.forEach(id => this.loadsInFlight.set(id, run))
+            run.finally(() => {
+              batchIds.forEach(id => { if (this.loadsInFlight.get(id) === run) this.loadsInFlight.delete(id) })
+              resolve()
+            })
+          })
         })
-      })
+      }
+      waits.push(this.userLoadBatchPromise)
     }
 
-    await this.userLoadBatchPromise
+    await Promise.all(waits)
     return true
   }
 
@@ -1253,35 +1375,21 @@ class UserDataService extends EventTarget {
 
     debug.log(`Loading user data for ${missingUserIds.length} users`)
 
-    const loadedIds: string[] = []
+    const botIds = missingUserIds.filter(id => this.botIds.has(id))
+    const profileIds = missingUserIds.filter(id => !this.botIds.has(id))
+    const session = this.session
 
     try {
-      // The microtask batch coalescer merges dozens of single-id callers into
-      // one id=in.(...) query. Requests are chunked so reverse proxies don't
-      // 502, which surfaces in the browser as a bogus CORS error.
-      for (let i = 0; i < missingUserIds.length; i += PROFILE_BACKFILL_CHUNK) {
-        const chunk = missingUserIds.slice(i, i + PROFILE_BACKFILL_CHUNK)
-        const { data: profiles, error } = await supabase
-          .from('profiles')
-          .select(profileBulkSelect())
-          .in('id', chunk)
-
-        if (error) {
-          debug.error('Failed to load user data chunk:', error)
-          continue
-        }
-
-        if (!profiles?.length) continue
-
-        profiles.forEach((profile: any) => {
-          this.users.set(profile.id, this.userFromProfile(profile))
-          loadedIds.push(profile.id)
-        })
-      }
+      const [profileLoaded, botLoaded] = await Promise.all([
+        this.loadProfileRows(profileIds),
+        this.loadBotRows(botIds),
+      ])
+      const loadedIds = [...profileLoaded, ...botLoaded]
 
       if (loadedIds.length > 0) {
         debug.log(`Loaded ${loadedIds.length} user profiles from database`)
-        await this.enrichDisplayNameEmojis(loadedIds)
+        await this.enrichDisplayNameEmojis(profileLoaded)
+        if (session !== this.session) return
         this.pruneUserCache()
         this.emitEvent('data-refreshed', { userIds: loadedIds })
       }
@@ -1290,27 +1398,191 @@ class UserDataService extends EventTarget {
     }
   }
 
+  /** profiles rows for these ids into the cache; returns the ids read. */
+  private async loadProfileRows(ids: string[]): Promise<string[]> {
+    const loaded: string[] = []
+    const session = this.session
+    // The microtask batch coalescer merges dozens of single-id callers into
+    // one id=in.(...) query. Requests are chunked so reverse proxies don't
+    // 502, which surfaces in the browser as a bogus CORS error.
+    for (let i = 0; i < ids.length; i += PROFILE_BACKFILL_CHUNK) {
+      const chunk = ids.slice(i, i + PROFILE_BACKFILL_CHUNK)
+      const { data: profiles, error } = await supabase
+        .from('profiles')
+        .select(profileBulkSelect())
+        .in('id', chunk)
+      if (session !== this.session) return []
+
+      if (error) {
+        debug.error('Failed to load user data chunk:', error)
+        continue
+      }
+
+      profiles?.forEach((profile: any) => {
+        this.users.set(profile.id, this.userFromProfile(profile))
+        loaded.push(profile.id)
+      })
+    }
+    return loaded
+  }
+
+  /**
+   * Bots for these ids into the cache: get_bot_authors, 100 ids per call. An instance without
+   * 'bot-authors' is read in the 1.9.9 client's order: the bots table (public and owned bots,
+   * inactive ones included), then get_bot_profile for the ids it left out (bots installed in a
+   * server of the caller; inactive bots and installations excluded). An id that reads no row is
+   * not asked again for CACHE_TTL, a failed one for BOT_RETRY_MS: every load re-renders the rows
+   * that asked.
+   */
+  private async loadBotRows(ids: string[]): Promise<string[]> {
+    if (ids.length === 0) return []
+    const session = this.session
+    const rows: BotAuthorRow[] = []
+    const failed = new Set<string>()
+    if (hasCapability('bot-authors')) {
+      for (let i = 0; i < ids.length; i += BOT_AUTHORS_CHUNK) {
+        const chunk = ids.slice(i, i + BOT_AUTHORS_CHUNK)
+        const { data, error } = await supabase.rpc('get_bot_authors', { p_bot_ids: chunk })
+        if (error) {
+          debug.error('Failed to load bot authors:', error)
+          chunk.forEach(id => failed.add(id))
+          continue
+        }
+        rows.push(...((data ?? []) as BotAuthorRow[]))
+      }
+    } else {
+      const unread: string[] = []
+      for (let i = 0; i < ids.length; i += PROFILE_BACKFILL_CHUNK) {
+        const chunk = ids.slice(i, i + PROFILE_BACKFILL_CHUNK)
+        // eslint-disable-next-line no-restricted-syntax -- the user cache's own bot read, on an instance without get_bot_authors
+        const { data, error } = await supabase
+          .from('bots')
+          .select('id, username, display_name, avatar_url')
+          .in('id', chunk)
+        if (error) {
+          debug.error('Failed to load bots:', error)
+          chunk.forEach(id => failed.add(id))
+          continue
+        }
+        const read = new Set(((data ?? []) as BotAuthorRow[]).map(row => row.id))
+        rows.push(...((data ?? []) as BotAuthorRow[]))
+        unread.push(...chunk.filter(id => !read.has(id)))
+      }
+      await Promise.all(unread.map(async (id) => {
+        const { data, error } = await supabase.rpc('get_bot_profile', { p_bot_id: id })
+        if (error) failed.add(id)
+        else if (data) rows.push(data as BotAuthorRow)
+      }))
+    }
+    if (session !== this.session) return []
+    const now = Date.now()
+    const found = new Set(rows.map(row => row.id))
+    for (const row of rows) this.users.set(row.id, this.userFromBot(row))
+    for (const id of ids) {
+      if (found.has(id)) this.botRetryAt.delete(id)
+      else this.botRetryAt.set(id, now + (failed.has(id) ? BOT_RETRY_MS : this.CACHE_TTL))
+    }
+    return [...found]
+  }
+
+  /** ms until a bot id that read no row, or failed, is asked again; 0 when it may be asked now. */
+  botRetryDelay(botId: string): number {
+    return Math.max(0, (this.botRetryAt.get(botId) ?? 0) - Date.now())
+  }
+
+  /** Cache entry for a bot: the user shape with isBot set, presence off. */
+  private userFromBot(row: BotAuthorRow): UserData {
+    const existing = this.users.get(row.id)
+    const now = new Date().toISOString()
+    const dn = row.display_name || row.username
+    return {
+      id: row.id,
+      username: row.username,
+      displayName: dn,
+      displayNameParts: this.resolveDisplayNameParts(dn),
+      avatarUrl: row.avatar_url || undefined,
+      domain: runtimeConfig.domain as string,
+      isLocal: true,
+      isBot: true,
+      status: UserStatus.Offline,
+      isOnline: false,
+      isMobile: false,
+      lastSeen: existing?.lastSeen ?? now,
+      lastHeartbeat: existing?.lastHeartbeat ?? now,
+      lastCacheUpdate: now,
+      createdAt: existing?.createdAt ?? now,
+      source: 'database',
+      lastAccess: ++this.accessClock,
+    }
+  }
+
+  /**
+   * Loads bots as message authors into this cache, batched with profile loads. A bot then reads
+   * through getUser, DisplayName and Avatar as any user does.
+   */
+  async ensureBotsLoaded(botIds: string[]): Promise<void> {
+    const now = Date.now()
+    const ids = botIds.filter(id => !(now < (this.botRetryAt.get(id) ?? 0)))
+    if (ids.length === 0) return
+    ids.forEach(id => this.botIds.add(id))
+    await this.loadUsersData(ids)
+  }
+
+  /**
+   * Caches bots another read answered with these columns; no request follows. `session`: the
+   * currentSession() the read began under; rows read under an ended session are dropped.
+   */
+  primeBots(rows: BotAuthorRow[], session = this.session): void {
+    if (session !== this.session) return
+    const ids: string[] = []
+    for (const row of rows) {
+      if (!row?.id || !row.username) continue
+      this.botIds.add(row.id)
+      this.botRetryAt.delete(row.id)
+      this.users.set(row.id, this.userFromBot(row))
+      ids.push(row.id)
+    }
+    if (ids.length === 0) return
+    this.pruneUserCache()
+    this.emitEvent('data-refreshed', { userIds: ids })
+  }
+
+  /** A bot's owner saved its name or avatar: the cached entry takes the new values at once. */
+  applyBotUpdate(update: { id: string; display_name?: string | null; avatar_url?: string | null }): void {
+    const existing = this.users.get(update.id)
+    if (!existing?.isBot) return
+    this.users.set(update.id, this.userFromBot({
+      id: update.id,
+      username: existing.username,
+      display_name: update.display_name !== undefined ? update.display_name : existing.displayName,
+      avatar_url: update.avatar_url !== undefined ? update.avatar_url : existing.avatarUrl ?? null,
+    }))
+    this.emitEvent('data-refreshed', { userIds: [update.id] })
+  }
+
   /** Cache entry for a profiles row; presence and pinned emojis carry over from the entry it replaces. */
   private userFromProfile(profile: any): UserData {
     const existing = this.users.get(profile.id)
     const dn = profile.display_name || profile.username || 'Unknown'
+    const isLocal: boolean = profile.is_local ?? (
+      !profile.domain ||
+      profile.domain === runtimeConfig.domain
+    )
     return {
       id: profile.id,
       username: profile.username || 'Unknown',
       handle: profile.web_handle ?? undefined,
       displayName: dn,
       displayNameEmojis: existing?.displayNameEmojis,
-      displayNameParts: this.resolveDisplayNameParts(dn, existing?.displayNameEmojis),
+      displayNameParts: this.resolveDisplayNameParts(dn, existing?.displayNameEmojis, { customEmoji: isLocal }),
       avatarUrl: profile.avatar_url,
       bannerUrl: profile.banner_url,
       bio: profile.bio,
       color: profile.color,
       domain: profile.domain || runtimeConfig.domain as string,
-      isLocal: profile.is_local ?? (
-        !profile.domain ||
-        profile.domain === runtimeConfig.domain
-      ),
-      status: profile.status ?? existing?.status ?? UserStatus.Offline,
+      isLocal,
+      // profiles.status is the user's manual choice; a cached entry holds presence, which wins.
+      status: existing ? existing.status : (profile.status ?? UserStatus.Offline),
       customStatus: this.parseCustomStatus(profile.custom_status),
       isOnline: existing?.isOnline ?? false,
       isMobile: existing?.isMobile ?? false,
@@ -1330,8 +1602,10 @@ class UserDataService extends EventTarget {
   /**
    * Caches members the directory answered: the profile columns of a bulk read with presence
    * as the caller sees it. No request follows unless a display name carries custom emoji.
+   * `session` as primeBots.
    */
-  async primeMembers(members: DirectoryMember[]): Promise<void> {
+  async primeMembers(members: DirectoryMember[], session = this.session): Promise<void> {
+    if (session !== this.session) return
     const ids: string[] = []
     for (const member of members) {
       if (!member?.id) continue
@@ -1359,6 +1633,7 @@ class UserDataService extends EventTarget {
     }
     if (ids.length === 0) return
     await this.enrichDisplayNameEmojis(ids)
+    if (session !== this.session) return
     this.pruneUserCache()
     this.emitEvent('data-refreshed', { userIds: ids })
   }
@@ -1383,9 +1658,10 @@ class UserDataService extends EventTarget {
    * member-list hydration.
    */
   private async enrichDisplayNameEmojis(userIds: string[]): Promise<void> {
+    const session = this.session
     const needEnrich = userIds.filter(id => {
       const u = this.users.get(id)
-      if (!u || u.displayNameEmojis?.length) return false
+      if (!u || u.isBot || u.displayNameEmojis?.length) return false
       if (typeof u.displayName !== 'string') return false
       EMOJI_SHORTCODE_TEST_REGEX.lastIndex = 0
       return EMOJI_SHORTCODE_TEST_REGEX.test(u.displayName)
@@ -1400,6 +1676,7 @@ class UserDataService extends EventTarget {
         .from('profiles')
         .select('id, federation_metadata')
         .in('id', chunk)
+      if (session !== this.session) return
 
       if (error || !data?.length) continue
 
@@ -1409,7 +1686,7 @@ class UserDataService extends EventTarget {
         const existing = this.users.get(row.id)
         if (!existing) continue
         existing.displayNameEmojis = dnEmojis
-        existing.displayNameParts = this.resolveDisplayNameParts(existing.displayName, dnEmojis)
+        existing.displayNameParts = this.profileNameParts(existing)
         enrichedIds.push(row.id)
       }
     }
@@ -1540,10 +1817,19 @@ class UserDataService extends EventTarget {
       }
     }
     
+    const previous = userData.status
     userData.status = status
     userData.lastCacheUpdate = new Date().toISOString()
     userData.lastHeartbeat = new Date().toISOString()
-    
+
+    // The account's status changes by this call alone (presence_set_status); heartbeats carry
+    // none. An instance without presence-platforms reads the status from the heartbeat.
+    const choice = isManual && status !== UserStatus.Offline && hasCapability('presence-platforms')
+    if (choice) {
+      this.statusChoices++
+      this.statusChoicesInFlight++
+    }
+
     try {
       // profiles.status is readable by anyone and push reads Busy from it: it
       // holds a manual choice only, Invisible as Online. Automatic changes and
@@ -1555,6 +1841,13 @@ class UserDataService extends EventTarget {
           .eq('id', this.currentUserId)
         if (error) {
           throw new Error(`Database update failed: ${error.message}`)
+        }
+      }
+
+      if (choice) {
+        const { error } = await supabase.rpc('presence_set_status', { p_status: status })
+        if (error) {
+          throw new Error(`Status update failed: ${error.message}`)
         }
       }
 
@@ -1574,7 +1867,16 @@ class UserDataService extends EventTarget {
     } catch (error) {
       debug.error('Failed to update status:', error)
       // NOTE: the local change is already applied; only the DB write failed.
+      // With presence-platforms the account kept its status: the change is undone, unless a
+      // later choice is on its way.
+      const self = this.users.get(this.currentUserId)
+      if (choice && self && self.status === status && this.statusChoicesInFlight === 1) {
+        self.status = previous
+        this.emitEvent('user-updated', { userId: self.id })
+      }
       throw error
+    } finally {
+      if (choice) this.statusChoicesInFlight--
     }
   }
 
@@ -1770,12 +2072,13 @@ class UserDataService extends EventTarget {
       .filter(Boolean) as UserData[]
   }
   
+  /** Every cached person; bots are authors only. */
   getAllUsers(): UserData[] {
-    return Array.from(this.users.values())
+    return Array.from(this.users.values()).filter(user => !user.isBot)
   }
   
   getOnlineUsers(): UserData[] {
-    return Array.from(this.users.values()).filter(user => user.isOnline)
+    return Array.from(this.users.values()).filter(user => user.isOnline && !user.isBot)
   }
   
   async unsubscribeFromContext(contextId: string): Promise<void> {
@@ -1844,9 +2147,16 @@ class UserDataService extends EventTarget {
   /**
    * Resolve display name shortcodes into structured parts.
    * Priority: pinnedEmojis (from federation_metadata) > emoji cache > unified emoji pack.
-   * Called once per profile load/update - not on every render.
+   * Called once per profile load/update - not on every render. `customEmoji: false` reads the
+   * unified pack alone: a name of unknown origin, whose shortcodes may name another instance's
+   * emoji, draws none of this instance's and looks none up.
    */
-  resolveDisplayNameParts(displayName: string | any[], pinnedEmojis?: Array<{ id: string; name: string; url: string }>): DisplayNamePart[] | undefined {
+  resolveDisplayNameParts(
+    displayName: string | any[],
+    pinnedEmojis?: Array<{ id: string; name: string; url: string }>,
+    options: { customEmoji?: boolean } = {},
+  ): DisplayNamePart[] | undefined {
+    const customEmoji = options.customEmoji !== false
     if (!displayName) return undefined
 
     if (typeof displayName !== 'string') {
@@ -1894,7 +2204,7 @@ class UserDataService extends EventTarget {
       if (pinned?.url) {
         emojiPart = { id: pinned.id || pinned.name || '', name: pinned.name, url: pinned.url }
       } else {
-        const fromCache = findCustomEmojiInCache(parsed.token) ?? getDbCachedEmoji(parsed.token)
+        const fromCache = customEmoji ? findCustomEmojiInCache(parsed.token) ?? getDbCachedEmoji(parsed.token) : null
         if (fromCache?.url) {
           emojiPart = { id: fromCache.id, name: fromCache.name, url: fromCache.url }
         } else {
@@ -1908,7 +2218,7 @@ class UserDataService extends EventTarget {
         parts.push({ type: 'text', text: match[0] })
         // Tokens already proven absent are not enqueued; otherwise
         // ensureCustomEmojisResolved → reResolveAllDisplayNames loops.
-        if (!parsed.isUuid && !isDbMissCached(parsed.token)) {
+        if (customEmoji && !parsed.isUuid && !isDbMissCached(parsed.token)) {
           pendingDbTokens.push(parsed.token)
         }
       }
@@ -1935,13 +2245,21 @@ class UserDataService extends EventTarget {
   }
 
   /**
+   * A cached profile's name parts. A remote profile's shortcodes draw the emoji its instance sent
+   * (display_name_emojis) and none of this instance's custom emoji.
+   */
+  private profileNameParts(user: UserData): DisplayNamePart[] | undefined {
+    return this.resolveDisplayNameParts(user.displayName, user.displayNameEmojis, { customEmoji: user.isLocal !== false })
+  }
+
+  /**
    * Re-resolve display name parts for all cached users.
    * Called when the emoji cache updates (emoji renamed/deleted/added).
    */
   reResolveAllDisplayNames(): void {
     let changed = false
     for (const [_userId, userData] of this.users) {
-      const newParts = this.resolveDisplayNameParts(userData.displayName, userData.displayNameEmojis)
+      const newParts = this.profileNameParts(userData)
       const hadParts = !!userData.displayNameParts
       const hasParts = !!newParts
       if (hadParts !== hasParts || JSON.stringify(userData.displayNameParts) !== JSON.stringify(newParts)) {
@@ -1964,7 +2282,11 @@ class UserDataService extends EventTarget {
   
   async cleanup(): Promise<void> {
     debug.log('Cleaning up User Data Service')
-    
+    this.session++
+    this.userLoadQueue.clear()
+    this.loadsInFlight.clear()
+    this.pendingSubscriptions.clear()
+
     if (this.heartbeatTimer) {
       clearInterval(this.heartbeatTimer)
       this.heartbeatTimer = null
@@ -1974,7 +2296,14 @@ class UserDataService extends EventTarget {
       this.statusExpirySweep = null
     }
     this.presenceOfflineSent = false
+    this.deviceIdle = false
+    this.beatOwed = false
+    this.intervalsSinceBeat = 0
+    activityTracker.removeEventListener('idle-change', this.onIdleChange)
+    activityTracker.stopTracking()
     this.presenceEnded = false
+    this.presenceSending = null
+    this.presenceWaiting = null
     this.lastPublishedStatus = null
 
     if (this.customStatusExpiryTimer) {
@@ -2011,6 +2340,9 @@ class UserDataService extends EventTarget {
     
     this.users.clear()
     this.contexts.clear()
+    // Which bots an account sees depends on its servers.
+    this.botIds.clear()
+    this.botRetryAt.clear()
     this.currentUserId = null
     this.initialized = false
     
@@ -2058,6 +2390,7 @@ class UserDataService extends EventTarget {
     const searchKey = domain ? `${username}@${domain}`.toLowerCase() : username.toLowerCase();
     
     for (const [userId, userData] of this.users.entries()) {
+      if (userData.isBot) continue
       if (!domain && userData.isLocal && userData.username.toLowerCase() === searchKey) {
         return userId;
       }

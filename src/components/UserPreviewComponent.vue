@@ -1,7 +1,7 @@
 <template>
   <div class="user-preview" ref="profileCard">
     <Avatar :src="user.avatar_url" size="lg" :alt="$t('user.avatarAlt')" class="preview-avatar" />
-    <h2>{{ user.display_name }}</h2>
+    <h2><DisplayName :user-id="user.id" :fallback="user.display_name" /></h2>
     <h4>{{ user.username }}</h4>
     <div class="user-preview-details">
       <div v-if="user.roles && user.roles.length > 0" class="role-pills">
@@ -24,11 +24,13 @@ import { defineComponent, ref, onMounted, onUnmounted } from 'vue';
 import type { PropType, Ref } from 'vue';
 import type { User } from '../types';
 import Avatar from '@/components/common/Avatar.vue';
+import DisplayName from '@/components/DisplayName.vue';
 
 export default defineComponent({
   name: 'UserPreviewComponent',
   components: {
-    Avatar
+    Avatar,
+    DisplayName
   },
   props: {
     user: {

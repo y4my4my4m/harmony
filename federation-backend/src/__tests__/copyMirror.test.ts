@@ -73,6 +73,15 @@ describe('roles', () => {
     expect(parsed[1]).toMatchObject({ position: 1_000_000, unicodeEmoji: null })
   })
 
+  it('carries a colour in the three hex forms server_role_color_checked stores, and no other', () => {
+    const colors = ['#F00', '#ff000080', '#Abcdef', '#1234', '#12345', '#1234567', 'f00', 'rgb(1,2,3)', '#ggg']
+    const coloured = colors.map((color, i) => ({ id: `${String(i).padStart(8, '0')}-0000-4000-8000-000000000000`, name: `r${i}`, color, position: -i }))
+    const sent = mirror.rolesToAp(GROUP, coloured)
+    expect(sent.map((r) => r.color)).toEqual(['#f00', '#ff000080', '#abcdef', null, null, null, null, null, null])
+    const read = mirror.parseGroupRoles(colors.map((color, i) => ({ id: `${GROUP}/roles/${coloured[i].id}`, name: `r${i}`, color })), GROUP)!
+    expect(read.map((r) => r.color)).toEqual(['#f00', '#ff000080', '#abcdef', null, null, null, null, null, null])
+  })
+
   it('reads at most 250 roles', () => {
     const many = Array.from({ length: 300 }, (_, i) => ({
       id: `${GROUP}/roles/${String(i).padStart(8, '0')}-0000-4000-8000-000000000000`, name: `r${i}`,

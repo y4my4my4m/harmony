@@ -59,9 +59,9 @@ SELECT is((SELECT name FROM public.threads WHERE id = 'f2491000-0000-0000-0000-0
 SELECT tests.clear_authentication();
 
 SELECT tests.authenticate_as('bbbbbbbb-0000-0000-0000-000000000002');
-SELECT lives_ok($q$UPDATE public.threads SET name = 'mine again', locked = false
-                    WHERE id = 'f2491000-0000-0000-0000-000000000001'$q$,
-  'the creator changes the same columns');
+SELECT throws_ok($q$UPDATE public.threads SET name = 'mine again', locked = false
+                     WHERE id = 'f2491000-0000-0000-0000-000000000001'$q$,
+  '42501', NULL, 'the creator does not unlock a thread (MANAGE_THREADS, 20261203100001)');
 SELECT throws_ok($q$UPDATE public.threads SET channel_id = 'f2490000-0000-0000-0000-000000000002'
                      WHERE id = 'f2491000-0000-0000-0000-000000000001'$q$,
   '42501', NULL, 'the creator cannot move a thread to another channel');

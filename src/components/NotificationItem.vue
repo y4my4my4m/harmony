@@ -34,7 +34,7 @@
                 :truncate="true"
                 class="actor"
               />
-              <span v-else class="actor">{{ actorName }}</span>
+              <DisplayName v-else :fallback="actorName" :truncate="true" class="actor" />
               <BridgeSourceBadge v-if="bridgeAuthor" :source="bridgeAuthor.platform" />
             </template>
             <template #emoji>
@@ -55,7 +55,7 @@
               :truncate="true"
               class="actor"
             />
-            <span v-else class="actor">{{ actorName }}</span>
+            <DisplayName v-else :fallback="actorName" :truncate="true" class="actor" />
             <BridgeSourceBadge v-if="bridgeAuthor" :source="bridgeAuthor.platform" />
             <span class="action">{{ actionText }}</span>
           </template>

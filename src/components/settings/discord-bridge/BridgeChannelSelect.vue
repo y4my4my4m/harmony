@@ -36,8 +36,9 @@ const { t } = useI18n()
 const isEncrypted = (channel: HarmonyChannelOption) => props.encryptedIds.includes(channel.id)
 
 function label(channel: HarmonyChannelOption): string {
-  if (!isEncrypted(channel)) return `#${channel.name}`
-  return t('discordBridge.pairs.optionWithIssue', { name: channel.name, issue: t('bridges.encrypted') })
+  const name = channel.forum ? t('discordBridge.pairs.forumName', { name: channel.name }) : channel.name
+  if (!isEncrypted(channel)) return `#${name}`
+  return t('discordBridge.pairs.optionWithIssue', { name, issue: t('bridges.encrypted') })
 }
 </script>
 

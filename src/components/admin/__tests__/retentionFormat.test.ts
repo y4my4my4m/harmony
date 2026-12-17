@@ -14,6 +14,8 @@ import {
 const cohort = (start: string, n: Partial<SignupCohort> = {}): SignupCohort => ({
   cohort_start: start,
   signups: 0,
+  suspended: 0,
+  not_suspended: 0,
   joined_server: 0,
   joined_other_server: 0,
   day1_eligible: 0,
@@ -29,6 +31,10 @@ const cohort = (start: string, n: Partial<SignupCohort> = {}): SignupCohort => (
   answered_24h: 0,
   has_push: 0,
   follows_anyone: 0,
+  joined_server_not_suspended: 0,
+  joined_other_server_not_suspended: 0,
+  has_push_not_suspended: 0,
+  follows_anyone_not_suspended: 0,
   ...n,
 })
 
@@ -115,6 +121,7 @@ describe('sumCohorts', () => {
     ])
     expect(total.signups).toBe(70)
     expect(total.wrote_day1).toBe(54)
+    expect(total.suspended).toBe(0)
     expect(rate(total.wrote_day1, total.day1_eligible)).toBeCloseTo(54 / 70, 6)
     expect('cohort_start' in total).toBe(false)
   })
@@ -139,6 +146,16 @@ describe('RETENTION_METRICS', () => {
     expect(byKey.wrote_day1).toBe('day1_eligible')
     expect(byKey.active_days8_30).toBe('days8_30_eligible')
     expect(byKey.answered_24h).toBe('first_message_eligible')
-    expect(byKey.has_push).toBe('signups')
+    expect(byKey.has_push_not_suspended).toBe('not_suspended')
+  })
+
+  it('divides current-state counts without suspended accounts by the accounts not suspended, never by signups', () => {
+    const byKey = Object.fromEntries(RETENTION_METRICS.map(m => [m.numerator, m.denominator]))
+    for (const key of ['joined_server', 'joined_other_server', 'has_push', 'follows_anyone']) {
+      expect(byKey[`${key}_not_suspended`]).toBe('not_suspended')
+      // The column of every account keeps its 1.9.9 meaning for 1.9.9 clients, which divide it by signups.
+      expect(byKey[key]).toBeUndefined()
+    }
+    expect(RETENTION_METRICS.some(m => m.denominator === 'signups')).toBe(false)
   })
 })

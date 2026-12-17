@@ -203,6 +203,22 @@ describe('ServerAdvancedSettings delete-server dialog', () => {
     expect(h.push).not.toHaveBeenCalled()
   })
 
+  it('accepts no empty name: the dialog of a server whose name is not loaded deletes nothing', async () => {
+    h.deleteServer.mockResolvedValue(true)
+    const wrapper = mountSettings()
+    await openDialog(wrapper)
+    await wrapper.setProps({ serverId: 'srv-2', serverName: '' })
+    const input = dialog()!.querySelector<HTMLInputElement>('input')!
+    const confirm = dialog()!.querySelector<HTMLElement>('[data-testid="delete-server-confirm"]')!
+    expect(input.value).toBe('')
+    expect(confirm.getAttribute('aria-disabled')).toBe('true')
+
+    confirm.click()
+    press(input, 'Enter')
+    await flushPromises()
+    expect(h.deleteServer).not.toHaveBeenCalled()
+  })
+
   it('drops the deleted server and replaces its settings with chat in a server that remains', async () => {
     h.deleteServer.mockResolvedValue(true)
     h.servers = [{ id: 'srv-1' }, { id: 'srv-2' }]

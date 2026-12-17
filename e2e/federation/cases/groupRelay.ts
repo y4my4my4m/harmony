@@ -259,7 +259,27 @@ async function hosting(
   eq((await row())?.is_deleted, true, 'the message is deleted here')
   await checkRelay(del, 'delete')
 
-  const relayedIds = new Set([createAct.id, updateAct.id, like.id, undo.id, del.id])
+  // Harmony before 1.9.10 on B mints the channel URL on B's host. The relay names the channel
+  // under the Group's id, which a receiver before 1.9.10 requires.
+  const mintedNote = {
+    type: 'Note', id: `${peer.base}/messages/${crypto.randomUUID()}`, attributedTo: peer.actorUrl, content: '<p>from an older B</p>',
+    context: `${peer.base}/servers/${ids.hostedServer}/channels/${ids.hostedChannel}`, 'harmony:serverId': ids.hostedServer,
+  }
+  const mintedAct = { id: `${peer.actorUrl}/activities/${crypto.randomUUID()}`, type: 'Create', object: mintedNote }
+  eq(await send(mintedAct), 202, 'a message naming the channel on B\'s host is taken (202)')
+  const mintedGot = await waitFor(relayOf(mintedAct.id))
+  assert(mintedGot, 'C receives it at its copy of the server')
+  if (mintedGot) {
+    const relayed = body(mintedGot).object
+    eq(relayed.object?.context, `${group}/channels/${ids.hostedChannel}`, 'naming the channel under the Group\'s id')
+    assert(JSON.stringify({ ...relayed, object: { ...relayed.object, context: mintedNote.context } })
+      === JSON.stringify({ '@context': AS, actor: peer.actorUrl, ...mintedAct }),
+      'and otherwise unchanged', JSON.stringify(relayed).slice(0, 300))
+    const refusal = await strictReceiverRefusal(mintedGot, localUrl, instanceDomain)
+    assert(refusal === null, 'a strict receiver verifies it as signed by the Group', refusal)
+  }
+
+  const relayedIds = new Set([createAct.id, updateAct.id, like.id, undo.id, del.id, mintedAct.id])
   const backToB = peer.captured.filter((x) => x.url === copyInbox && relayedIds.has(body(x).object?.id))
   eq(backToB.length, 0, 'B gets none of its own activities back')
   eq(d.captured.length, 0, 'D, known to run Mastodon, is sent nothing')
@@ -370,7 +390,48 @@ async function receiving(ctx: GroupRelayContext, b: Instance): Promise<void> {
     'the Group\'s relay is taken at the shared inbox too (202)')
   assert(await stored(viaShared.id as string), 'and its message is stored')
 
+  // The Note names its server by the Group's id in `audience`; harmony:serverId is not required.
+  const byAudience = noteBy(userB, { audience: peer.groupUrl, 'harmony:serverId': undefined })
+  eq(await asGroup(copyInbox(ids.remoteRef), announce(peer.groupUrl, createBy(userB, byAudience))), 202,
+    'a relayed Note naming the Group in audience alone is taken (202)')
+  assert(await stored(byAudience.id as string), 'and its message is stored')
+
+  // Harmony before 1.9.10 on B mints the channel URL on B's host.
+  const mintedOnB = noteBy(userB, { context: `${new URL(userB).origin}/servers/${ids.remoteRef}/channels/${ids.remoteChannel}` })
+  eq(await asGroup(copyInbox(ids.remoteRef), announce(peer.groupUrl, createBy(userB, mintedOnB))), 202,
+    'a relayed Note whose channel URL B minted on its own host is taken (202)')
+  assert(await stored(mintedOnB.id as string), 'and its message is stored')
+
+  // Sent from here: a local member's message in the copy names the Group as the Group's host
+  // does, so the relay of it passes the same check on a third instance.
+  const backend = (p: string): Promise<any> => import(pathToFileURL(path.join(ctx.backendRoot, 'src', p)).href)
+  const { handleChannelMessageFederation } = await backend('listeners/ChannelMessageHandler.ts')
+  const { relayRefusal } = await backend('activitypub/groupRelay.ts')
+  const sentId = crypto.randomUUID()
+  const sent = await db.from('messages').insert({
+    id: sentId, channel_id: ids.remoteChannel, user_id: ids.bob, content: [{ type: 'text', text: 'from a member instance' }],
+  })
+  assert(!sent.error, 'fx_bob posts in the copy', sent.error?.message)
+  await handleChannelMessageFederation({
+    message_id: sentId, channel_id: ids.remoteChannel, server_id: ids.remoteRef, channel_name: 'general', author_id: ids.bob,
+  })
+  const toHost = await waitFor(() => peer.captured.find((x) =>
+    x.url.endsWith(`/servers/${ids.remoteRef}/inbox`) && body(x).object?.id === `https://${instanceDomain}/messages/${sentId}`))
+  assert(toHost, 'fx_bob\'s message is delivered to the Group\'s inbox')
+  const sentCreate = toHost ? body(toHost) : {}
+  eq(sentCreate.object?.audience, peer.groupUrl, 'it names the Group in audience')
+  eq(sentCreate.object?.context, peer.channelUrl(ids.remoteChannel), 'and its channel under the Group\'s id')
+  eq(JSON.stringify(sentCreate.to), JSON.stringify([`${peer.groupUrl}/members`]), 'and is addressed to the Group\'s members')
+  eq(relayRefusal({ id: ids.remoteRef, ap_id: peer.groupUrl, is_local_server: false },
+    { type: 'Announce', actor: peer.groupUrl, object: sentCreate }, 'third.test'), null,
+    'a third instance takes the Group\'s relay of it')
+
   // Refused.
+  const otherAudience = noteBy(userB, { audience: group2 })
+  eq(await asGroup(copyInbox(ids.remoteRef), announce(peer.groupUrl, createBy(userB, otherAudience))), 202,
+    'a relayed Note whose audience is another Group is acknowledged (202)')
+  eq(await stored(otherAudience.id as string), null, 'and stores nothing')
+
   const forged = noteBy(userB)
   const forgedJson = announce(peer.groupUrl, createBy(userB, forged))
   const asUser = (url: string) => deliver(ctx.post, ctx.signedHeaders, url, forgedJson, peer.key.privateKey, `${peer.actorUrl}#main-key`)

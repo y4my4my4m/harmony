@@ -50,7 +50,7 @@
           <div 
             v-else-if="suggestion.isRole" 
             class="suggest-icon role-icon"
-            :style="{ backgroundColor: suggestion.roleColor || '#99AAB5' }"
+            :style="{ backgroundColor: roleColor(suggestion.roleColor) ?? '#99AAB5' }"
           >
             <Icon name="shield" :size="14" aria-hidden="true" />
           </div>
@@ -76,6 +76,7 @@
               <div class="suggest-command-block">
                 <div class="suggest-command-top">
                   <span class="suggest-name command-name">
+                    <!-- eslint-disable-next-line vue/no-restricted-syntax -- a command, not a person's name -->
                     {{ suggestion.display_name || `/${suggestion.name}` }}
                   </span>
                   <span v-if="suggestion.commandParams?.length" class="suggest-command-params">
@@ -85,7 +86,7 @@
                       class="suggest-param-tag"
                     >{{ param.name }}</span>
                   </span>
-                  <span v-if="suggestion.isBotCommand" class="suggest-command-bot">{{ suggestion.botName }}</span>
+                  <span v-if="suggestion.isBotCommand" class="suggest-command-bot"><DisplayName :fallback="suggestion.botName" /></span>
                 </div>
                 <span v-if="suggestion.description" class="suggest-command-description">
                   {{ suggestion.description }}
@@ -94,10 +95,11 @@
             </template>
             <template v-else>
               <div class="suggest-name-row">
-                <span v-if="suggestion.isRole" class="suggest-name role-name" :style="{ color: suggestion.roleColor || '#99AAB5' }">
+                <span v-if="suggestion.isRole" class="suggest-name role-name" :style="{ color: roleColor(suggestion.roleColor) ?? '#99AAB5' }">
+                  <!-- eslint-disable-next-line vue/no-restricted-syntax -- a role, not a person's name -->
                   @{{ (suggestion.display_name || suggestion.name || '').replace(/^@/, '') }}
                 </span>
-                <span v-else-if="suggestion.isBridged" class="suggest-name">{{ suggestion.display_name || suggestion.username }}</span>
+                <DisplayName v-else-if="suggestion.isBridged" class="suggest-name" :fallback="suggestion.display_name || suggestion.username" :truncate="true" />
                 <DisplayName v-else-if="!suggestion.emoji && suggestion.id" class="suggest-name" :userId="suggestion.id" :fallback="suggestion.display_name || suggestion.name" :truncate="true" />
                 <span class="suggest-name" v-else>:{{ suggestion.emoji.name || suggestion.name }}:</span>
                 <span v-if="suggestion.isRole" class="bridge-badge role-badge" aria-hidden="true">
@@ -122,6 +124,7 @@ import { useI18n } from 'vue-i18n';
 import Avatar from '@/components/common/Avatar.vue';
 import Icon from '@/components/common/Icon.vue';
 import DisplayName from '@/components/DisplayName.vue';
+import { roleColor } from '@/utils/profileColor';
 import BridgeSourceBadge from '@/components/messages/BridgeSourceBadge.vue';
 import { bridgePlatformLabel } from '@/utils/messageAuthor';
 import { usePortalTarget } from '@/composables/usePortalTarget';

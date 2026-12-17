@@ -24,7 +24,11 @@ vi.mock('@/services/AdminService', async (importOriginal) => {
     },
   }
 })
-vi.mock('vue-router', () => ({ useRouter: () => ({ push: vi.fn() }) }))
+const routeState = vi.hoisted(() => ({ query: {} as Record<string, string | undefined>, replace: [] as unknown[] }))
+vi.mock('vue-router', () => ({
+  useRouter: () => ({ push: vi.fn(), replace: vi.fn(async (to: unknown) => { routeState.replace.push(to) }) }),
+  useRoute: () => routeState,
+}))
 vi.mock('vue-toastification', () => ({ useToast: () => ({ success: vi.fn(), error: vi.fn() }) }))
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ session: { user: { id: 'admin-auth' } } }) }))
 vi.mock('@/stores/useProfile', () => ({ useProfileStore: () => ({ profile: { id: 'admin', is_admin: true } }) }))
@@ -70,6 +74,32 @@ beforeEach(() => {
   getAdminInstanceStats.mockImplementation(async () => mapInstanceStats({ ...SNAPSHOT }, 5))
   getUsers.mockReset()
   getUsers.mockImplementation(async () => ({ users: [{ ...MEMBER }], total: 1 }))
+  routeState.query = {}
+  routeState.replace = []
+})
+
+describe('UserManagement filter in the address', () => {
+  it('opens on the filter ?filter= names and drops it for All', async () => {
+    routeState.query = { tab: 'users', filter: 'local' }
+    const w = mount(UserManagement, { global: { plugins: [i18n] } })
+    await flushPromises()
+    expect(w.find('[data-testid="user-filter-local"]').attributes('aria-pressed')).toBe('true')
+    expect(getUsers.mock.calls[0][2]).toMatchObject({ filter: 'local' })
+    expect(routeState.replace).toEqual([])
+
+    await w.find('[data-testid="user-filter-all"]').trigger('click')
+    await flushPromises()
+    expect(routeState.replace).toEqual([{ query: { tab: 'users', filter: undefined } }])
+    expect(getUsers.mock.calls.at(-1)?.[2]).toMatchObject({ filter: 'all' })
+  })
+
+  it('reads an unknown ?filter= as All', async () => {
+    routeState.query = { tab: 'users', filter: 'everyone' }
+    const w = mount(UserManagement, { global: { plugins: [i18n] } })
+    await flushPromises()
+    expect(w.find('[data-testid="user-filter-all"]').attributes('aria-pressed')).toBe('true')
+    expect(getUsers.mock.calls[0][2]).toMatchObject({ filter: 'all' })
+  })
 })
 
 describe('UserManagement counts', () => {

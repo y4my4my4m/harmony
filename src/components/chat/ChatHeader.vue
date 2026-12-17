@@ -16,7 +16,8 @@
       
       <div class="channel-info">
         <div class="channel-icon">
-          <svg viewBox="0 0 24 24" class="hash-icon">
+          <Icon v-if="isForum" name="forum" :size="20" class="hash-icon" aria-hidden="true" />
+          <svg v-else viewBox="0 0 24 24" class="hash-icon">
             <path d="M5.41 21L6.12 17H2.12L2.47 15H6.47L7.53 9H3.53L3.88 7H7.88L8.59 3H10.59L9.88 7H15.88L16.59 3H18.59L17.88 7H21.88L21.53 9H17.53L16.47 15H20.47L20.12 17H16.12L15.41 21H13.41L14.12 17H8.12L7.41 21H5.41M9.53 9L8.47 15H14.47L15.53 9H9.53Z" fill="currentColor"/>
           </svg>
         </div>
@@ -29,7 +30,7 @@
             :title="$t(lockKey)"
             :aria-label="$t(lockKey)"
           ><Icon name="lock" :size="14" /></span>
-          <template v-if="channel.description">
+          <template v-if="channel.description && !isForum">
             <span class="channel-sep" aria-hidden="true">•</span>
             <span class="channel-description">{{ channel.description }}</span>
           </template>
@@ -39,6 +40,7 @@
 
     <div class="header-actions">
       <button 
+        v-if="!isForum"
         type="button"
         class="action-btn pinned-btn"
         :class="{ 'has-pins': pinnedCount > 0 }"
@@ -51,6 +53,7 @@
       </button>
       
       <button 
+        v-if="!isForum"
         type="button"
         class="action-btn threads-btn"
         @click="handleThreadsClick"
@@ -128,7 +131,7 @@
         >
           <!-- Mobile: pinned/threads buttons are hidden from the header
                and exposed here instead. -->
-          <template v-if="isMobile">
+          <template v-if="isMobile && !isForum">
             <button type="button" role="menuitem" class="chat-menu-item context-menu-item" @click="handleMenuPinned">
               <Icon name="pin" :size="16" aria-hidden="true" />
               <span>{{ t('message.pinned') }}<template v-if="pinnedCount > 0"> ({{ pinnedCount }})</template></span>
@@ -216,6 +219,7 @@ import { useServerPermissions } from '@/composables/useServerPermissions'
 import { useChannelEncryptionStore } from '@/stores/useChannelEncryption'
 import { usePlayTogetherStore } from '@/stores/playTogether'
 import { hasCapability } from '@/services/instanceCapabilities'
+import { isForumChannel } from '@/utils/forumChannel'
 
 // Props
 interface Props {
@@ -226,6 +230,8 @@ interface Props {
 }
 
 const props = defineProps<Props>()
+// A forum lists posts: no pinned messages or threads list of its own.
+const isForum = computed(() => isForumChannel(props.channel))
 
 const playTogether = usePlayTogetherStore()
 // Text channels, as + beside the message box offers them: a copy's channel starts on its

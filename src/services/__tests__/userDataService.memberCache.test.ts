@@ -46,7 +46,9 @@ vi.mock('@/services/UserEventChannel', () => ({ userEventChannel: { on: () => ()
 vi.mock('@/services/RealtimeApiService', () => ({
   realtimeApiService: { startHeartbeat: vi.fn(), updateStatus: vi.fn(), goOffline: vi.fn(async () => {}), cleanup: vi.fn() },
 }))
-vi.mock('@/services/ActivityTracker', () => ({ activityTracker: new EventTarget() }))
+vi.mock('@/services/ActivityTracker', () => ({
+  activityTracker: Object.assign(new EventTarget(), { startTracking: () => {}, stopTracking: () => {} }),
+}))
 vi.mock('@/services/unifiedEmojiService', () => ({ loadEmojiData: vi.fn(), isLoaded: { value: true } }))
 vi.mock('@/utils/clientDeviceId', () => ({ getClientDeviceId: () => 'tab-1' }))
 vi.mock('@/utils/debug', () => ({ debug: { log: vi.fn(), warn: vi.fn(), error: vi.fn() } }))

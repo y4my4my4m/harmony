@@ -18,17 +18,19 @@
         <span class="typing-username">
           <DisplayName :user-id="typingUsers[0].user_id" />
         </span>
-        <span class="typing-suffix">{{ t('message.typing.two', { name2: getUserDisplayName(typingUsers[1].user_id).value }) }}</span>
+        <i18n-t keypath="message.typing.two" scope="global" tag="span" class="typing-suffix">
+          <template #name2><DisplayName :user-id="typingUsers[1].user_id" /></template>
+        </i18n-t>
       </template>
       <!-- Three users: first name via DisplayName, rest in i18n -->
       <template v-else-if="typingUsers.length === 3">
         <span class="typing-username">
           <DisplayName :user-id="typingUsers[0].user_id" />
         </span>
-        <span class="typing-suffix">{{ t('message.typing.three', { 
-          name2: getUserDisplayName(typingUsers[1].user_id).value, 
-          name3: getUserDisplayName(typingUsers[2].user_id).value 
-        }) }}</span>
+        <i18n-t keypath="message.typing.three" scope="global" tag="span" class="typing-suffix">
+          <template #name2><DisplayName :user-id="typingUsers[1].user_id" /></template>
+          <template #name3><DisplayName :user-id="typingUsers[2].user_id" /></template>
+        </i18n-t>
       </template>
       <!-- Many users (4+): "Many users are typing..." -->
       <template v-else>

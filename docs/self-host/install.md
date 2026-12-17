@@ -13,8 +13,8 @@ lists what the server needs.
 
 ## Create the DNS records {#dns}
 
-At your DNS provider, create these records with your server's public IPv4
-address (shown in your provider's dashboard, or by `curl -4 ifconfig.me` on
+For a server reached at its own public address, create these records at your
+DNS provider with that IPv4 address (shown in your provider's dashboard, or by `curl -4 ifconfig.me` on
 the server). The examples use `chat.example.com` as the domain:
 
 | Type | Name | Value | For |
@@ -31,8 +31,11 @@ the server). The examples use `chat.example.com` as the domain:
   Let's Encrypt tries IPv6 first, so an AAAA record that points elsewhere, or
   exists while the server has no public IPv6, makes certificate issuance fail.
 - With Cloudflare, set the records to **DNS only** (grey cloud) while the
-  certificates are issued. Behind a Cloudflare Tunnel the records are
-  different: see [Behind a Cloudflare Tunnel](#cloudflare-tunnel).
+  certificates are issued.
+- Behind a Cloudflare Tunnel the records are the tunnel's public hostnames,
+  which the installer lists: see [Behind a Cloudflare Tunnel](#cloudflare-tunnel).
+  On a network of its own, the names resolve on that network: see
+  [Install on a LAN](#install-on-a-lan).
 - DNS changes take minutes to an hour to propagate. The installer checks the
   A records and shows what is still missing.
 
@@ -74,8 +77,11 @@ In order:
 6. **Checks the ports**: 80/tcp and 443/tcp, plus 7881/tcp and 7882/udp with
    voice on, must be free. Ports Harmony's own containers already hold do not
    count.
-7. **Checks DNS**: each name must have an A record pointing at the server's
-   public IPv4 address. See [When DNS is not ready](#when-dns-is-not-ready).
+7. **Checks DNS** as the setup kind expects it: with its own public IP, an A
+   record pointing at the server's public IPv4 address for each name (see
+   [When DNS is not ready](#when-dns-is-not-ready)); behind a Cloudflare
+   Tunnel, the tunnel's records, followed by the public hostname each name
+   needs; on a LAN, what the server resolves.
 8. **Shows the settings** and asks to confirm.
 9. **Writes the configuration** with `configure.sh`: the `.env` files,
    `livekit.yaml`, and the Supabase stack in `self-host/supabase/`, with
@@ -91,13 +97,16 @@ In order:
 13. **Applies the registration policy.**
 14. **Links the `harmony` command** to `/usr/local/bin/harmony` (as root,
     unless that path holds something other than a link).
-15. **Prints a summary**, then runs `harmony doctor`.
+15. **Prints a summary**, then runs `harmony doctor`. Behind a tunnel the
+    summary repeats the public hostnames; on a LAN it says where Caddy's root
+    certificate is.
 
 ## The questions
 
 | Question | Meaning | Default |
 |---|---|---|
 | Domain for your instance | The domain from the DNS records, such as `chat.example.com`. Handles look like `@you@chat.example.com`, and other servers keep it in your ids: choose it once | the current one on a re-run |
+| How will people reach this server? | `1` its own public IP: a VPS, or ports 80 and 443 forwarded at home; Caddy obtains Let's Encrypt certificates. `2` a [Cloudflare Tunnel](#cloudflare-tunnel), no open ports; Caddy uses its own certificates. `3` this network only, a [LAN install](#install-on-a-lan); devices trust Caddy's own certificate. Stored as `SETUP` in `self-host/.env` (`public`, `tunnel` or `lan`) | the current answer on a re-run; otherwise what the domain's DNS and this server suggest: `2` for a CNAME to `<tunnel id>.cfargotunnel.com` set to DNS only, or for a tunnel connector on this server (`cloudflared` run with its `tunnel` command, in a container or as a service; a DNS-over-HTTPS proxy is none) while the domain has no record or only Cloudflare's addresses; `3` for private addresses only; `1` otherwise. A proxied record answers with Cloudflare's addresses whatever it points at: without a connector here it reads as `1`, a proxy in front of this server |
 | Admin email | Your login. Also the contact Let's Encrypt and push services see | the current one on a re-run |
 | Admin username | Your handle: 3 to 24 characters of `a-z`, `0-9` and `_`, not a [reserved name](/use/getting-started#set-up-your-profile). Not asked when an admin exists | the email's local part, reduced to those characters; `owner` when that leaves fewer than 3 or a reserved name |
 | Admin password | 8 characters or more, asked twice. Not asked when an admin exists | Enter generates one, shown once after the summary |
@@ -109,31 +118,46 @@ In order:
 | Set up email (SMTP) now? | Then: SMTP server, SMTP port, SMTP username, SMTP password, sender address. Without it, accounts work but nobody can reset a forgotten password; see [Email](/self-host/email) | `n`; port `587`, sender `noreply@` your domain |
 | Registration | `open`: anyone can sign up. `invite`: only people you invite. `closed`: no new accounts | `open` |
 
-On a re-run, every default is the current configuration. The installer
-does not ask about TLS: it uses Let's Encrypt unless you choose a LAN
-install at the DNS step or set `HARMONY_TLS=internal`.
+On a re-run, every default is the current configuration. An instance
+installed before the setup question existed has no `SETUP`. `harmony update`
+asks nothing: it writes `SETUP=public` with Let's Encrypt, and leaves `SETUP`
+out with Caddy's own certificates, which read as `2` when a tunnel connector
+runs on this server or the domain is a tunnel record set to DNS only, else `3`.
+`harmony update` leaves `CADDY_TLS` as written, an absent one included
+(Docker Compose then passes `internal`); only a blank `CADDY_TLS=` beside
+`SETUP=public` gets the admin email, and one that holds the previous admin
+email gets the new one. A `CADDY_TLS` set by hand that
+contradicts `SETUP` stays, and the next `harmony update` follows it:
+`internal` beside `SETUP=public` keeps Caddy's own certificates and removes
+`SETUP`; an email beside `SETUP=tunnel` or `SETUP=lan` keeps Let's Encrypt
+and writes `SETUP=public`. A certificate and key pair of your own
+(`CADDY_TLS=CERT KEY`) stays whatever the answer; `HARMONY_TLS=acme harmony config`
+(or `internal`) replaces it.
+
+A reverse proxy of your own in front of Caddy is not an answer here: see
+[Put Caddy behind another reverse proxy](/self-host/docker-compose#behind-another-reverse-proxy).
 
 ## When DNS is not ready
 
-When a name has no A record or points elsewhere, the installer lists the
-records to create and offers:
+With its own public IP (answer `1`), when a name has no A record or points
+elsewhere, the installer lists the records to create and offers:
 
 ```text
    1) I've created the records, check again (DNS can take a few minutes)
-   2) LAN server, or behind a Cloudflare Tunnel: use Caddy's own certificates (no Let's Encrypt)
+   2) Change how people reach this server: a Cloudflare Tunnel, or this network only
    3) Continue anyway; certificates follow once DNS is right
    4) Quit
 ```
 
 Option 3 installs anyway; Caddy obtains the certificates once the records
 point at the server, and `harmony doctor` shows when they do. Without a
-terminal, the installer continues as with option 3. Option 2 switches to
-Caddy's own certificates: a [LAN install](#install-on-a-lan) or one
-[behind a Cloudflare Tunnel](#cloudflare-tunnel).
+terminal, the installer continues as with option 3. Option 2 asks the setup
+question again, offering `3` when the domain resolves to private addresses
+only, else `2`, and checks DNS as the new answer expects: [behind a Cloudflare Tunnel](#cloudflare-tunnel)
+or [on a LAN](#install-on-a-lan).
 
-With `HARMONY_TLS=internal` a name pointing at another address is no error:
-the installer marks it as a local address, or a proxy or tunnel in front of
-the server, and continues.
+Behind a tunnel or on a LAN the installer does not stop at the DNS step: it
+lists what each name resolves to and continues.
 
 ## After the installer finishes
 
@@ -306,7 +330,8 @@ Answers:
 | `HARMONY_SMTP_PORT` | SMTP port | `587` |
 | `HARMONY_SMTP_USER`, `HARMONY_SMTP_PASS` | SMTP login | empty |
 | `HARMONY_SMTP_SENDER` | From address | `noreply@` the domain |
-| `HARMONY_TLS` | `acme` (Let's Encrypt) or `internal` (Caddy's own CA) | `acme` |
+| `HARMONY_SETUP` | `public`, `tunnel` or `lan`: the answer to [How will people reach this server?](#the-questions) | the current answer; otherwise what the domain's DNS and this server suggest, as the question's default: a Cloudflare-proxied A record without a tunnel connector here is `public` |
+| `HARMONY_TLS` | `acme` or `internal`, the answer before `HARMONY_SETUP`: `acme` answers `public`; `internal` keeps a current `tunnel` or `lan`, and is otherwise `tunnel` when a tunnel connector runs on this server or the domain is a tunnel record set to DNS only, else `lan`. `HARMONY_SETUP` wins over it | unset |
 | `HARMONY_DB_DOMAIN` | Name of the API: sign-in, data, uploads, the live connection | `db.` the domain |
 | `HARMONY_LIVEKIT_DOMAIN` | Name of voice and video signalling | `live.` the domain |
 
@@ -349,10 +374,12 @@ that are not ready.
 
 ## Install on a LAN
 
-For a server on your home network without public DNS, choose **2** at the
-DNS step or set `HARMONY_TLS=internal`. Caddy then signs certificates with its
-own certificate authority instead of Let's Encrypt (`CADDY_TLS=internal` in
-`self-host/.env`).
+For a server on your home network without public DNS, answer **3** to
+*How will people reach this server?*, or set `HARMONY_SETUP=lan`. Caddy then
+signs certificates with its own certificate authority instead of Let's
+Encrypt (`SETUP=lan` and `CADDY_TLS=internal` in `self-host/.env`). The
+installer lists what each name resolves to on the server and does not stop
+for missing records; its summary prints the command below.
 
 - Each device resolves the three names to the server: a local DNS server,
   your router's DNS, or `/etc/hosts` entries.
@@ -375,11 +402,37 @@ own certificate authority instead of Let's Encrypt (`CADDY_TLS=internal` in
 
 A server without a public address can be reached through a Cloudflare Tunnel
 (`cloudflared`). Cloudflare then holds the public certificates and the
-server uses Caddy's own ones: install with `HARMONY_TLS=internal`.
+server uses Caddy's own ones: answer **2** to *How will people reach this
+server?*, or set `HARMONY_SETUP=tunnel` (`SETUP=tunnel` and
+`CADDY_TLS=internal` in `self-host/.env`). The installer then:
 
-- Route **every** name through the tunnel: `chat.example.com` and
-  `db.chat.example.com`. The app calls the API name for sign-in, data,
-  uploads and the live connection (`wss://db.chat.example.com/realtime/v1/websocket`).
+- proposes API and voice names one level below the Cloudflare zone, such as
+  `db-chat.example.com` and `live-chat.example.com`, before it writes any
+  configuration and before their records exist (see the free certificate
+  below). `HARMONY_DB_DOMAIN` and `HARMONY_LIVEKIT_DOMAIN` keep the names
+  they give;
+- lists what each name resolves to, and names any that bypass the tunnel: an
+  A record to this server, or any other address that is not Cloudflare's. It
+  does not compare the records with the server's public IP;
+- prints the public hostname each name needs, in this form, and again in its
+  summary:
+
+  ```text
+        chat.example.com          https://localhost:443, Origin Server Name chat.example.com, No TLS Verify on
+        db-chat.example.com       https://localhost:443, Origin Server Name db-chat.example.com, No TLS Verify on
+  ```
+
+  The port is `HARMONY_HTTPS_PORT`. When a cloudflared container runs on a
+  Docker network of its own, the service is `https://host.docker.internal:443`,
+  and when that container lacks `--add-host=host.docker.internal:host-gateway`
+  the installer says so, with how to give it that name while the tunnel runs.
+
+The rules behind those lines:
+
+- Route **every** name through the tunnel: `chat.example.com`,
+  `db-chat.example.com`, and with voice `live-chat.example.com`. The app
+  calls the API name for sign-in, data, uploads and the live connection
+  (`wss://db-chat.example.com/realtime/v1/websocket`).
 - Cloudflare's free edge certificate (Universal SSL) covers `example.com` and
   `*.example.com`, one level deep. A proxied `db.chat.example.com` or
   `live.chat.example.com` has no certificate: browsers fail the handshake
@@ -392,25 +445,39 @@ server uses Caddy's own ones: install with `HARMONY_TLS=internal`.
 - Each name is a CNAME to `<tunnel id>.cfargotunnel.com` set to **Proxied**
   (orange cloud). A tunnel record set to DNS only resolves to
   `fd10:aec2:5dae::`, which nothing can reach: the site may load while
-  sign-in, messages and live updates hang. `harmony doctor` reports it.
+  sign-in, messages and live updates hang. `harmony doctor` reports it, and
+  warns about a name that resolves to any address outside Cloudflare's, this
+  server's included: an A record in place of the tunnel's.
 - Point each public hostname at `https://localhost:443`, the port being
   `HARMONY_HTTPS_PORT` (default 443), and set its **Origin Server Name** to
   that same hostname. cloudflared otherwise sends `localhost` as the TLS
   server name, for which Caddy has no site and no certificate: the handshake
   fails, **No TLS Verify** or not. Caddy's certificates are signed by its own
   CA, so also turn **No TLS Verify** on, or give cloudflared Caddy's root
-  certificate as its CA pool (`caPool`).
+  certificate as its CA pool (`caPool`). A hostname routed to
+  `http://localhost:80` loops: Caddy redirects HTTP to HTTPS, and browsers
+  report too many redirects.
 - When cloudflared runs in its own container, `localhost` is that container.
-  Point the hostnames at the server's address instead, as the container
-  reaches it (for example `host.docker.internal`, with
-  `--add-host=host.docker.internal:host-gateway`), and keep
-  `HARMONY_HTTPS_PORT` bound to an address that container can reach.
-- Every request then arrives over the tunnel's connection, and the Caddyfile
-  names no trusted proxies, so Caddy takes that connection's address as every
-  visitor's and forwards it as `X-Real-IP` and `X-Forwarded-For`. The
-  federation backend and the bot gateway key their rate limits on it: all
-  visitors share one limit. Logs behind Caddy show that one address for
-  everyone.
+  Point the hostnames at `https://host.docker.internal:443` instead, and keep
+  `HARMONY_HTTPS_PORT` bound to an address that container can reach. Docker
+  on Linux resolves `host.docker.internal` in a container only when it starts
+  with `--add-host=host.docker.internal:host-gateway` (docker compose:
+  `extra_hosts: ["host.docker.internal:host-gateway"]`); the `docker run`
+  command Cloudflare's dashboard gives has none, and without it every name
+  routed there answers 502. Docker sets extra hosts when it creates a
+  container. In docker compose, add the `extra_hosts` line to its service and
+  run `docker compose up -d`. Started by `docker run`, start a second
+  connector of the same tunnel with the flag
+  (`docker run -d --restart unless-stopped --add-host=host.docker.internal:host-gateway cloudflare/cloudflared tunnel run --token <tunnel token>`;
+  a tunnel run from a credentials file takes the first container's image,
+  arguments and mounts instead), and once Cloudflare Zero Trust lists it,
+  `docker rm -f` the first. When Cloudflare answers 502, `harmony doctor`
+  names a running connector that lacks the flag.
+- Every request then arrives from cloudflared, on a private address the
+  Caddyfile trusts as a proxy, carrying the visitor's address in
+  `X-Forwarded-For`. Caddy forwards that address as `X-Real-IP`: the rate
+  limits of the federation backend and the bot gateway, and the logs behind
+  Caddy, keep each visitor's own address.
 - Voice and video run through LiveKit in two parts. Signaling is a WebSocket to
   `wss://live.chat.example.com`, which the tunnel carries like the other names. Media
   goes from each browser straight to the address LiveKit advertises, on 7882/udp
@@ -419,6 +486,7 @@ server uses Caddy's own ones: install with `HARMONY_TLS=internal`.
   to the server and set `rtc.node_ip` in `self-host/livekit.yaml` to that
   address (or `use_external_ip: true`). Without one (CGNAT), media needs a TURN
   relay it can reach, listed under `rtc.turn_servers`. Otherwise leave voice off.
+  With voice on, the installer says so at its DNS step and in its summary.
 
 ## Re-run the installer
 

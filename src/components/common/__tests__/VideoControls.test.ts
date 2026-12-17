@@ -40,6 +40,42 @@ const seek = (frame: HTMLElement) => frame.querySelector<HTMLElement>('[data-tes
 
 beforeEach(() => localStorage.clear())
 
+describe('VideoControls with a stated duration', () => {
+  // Firefox reads a fragmented MP4 (a PeerTube HLS file) with duration Infinity.
+  const mountWithStated = async (own: number, stated?: number) => {
+    const StatedHost = defineComponent({
+      setup: () => () => h('div', { class: 'frame' }, [h('video', { src: 'clip.mp4' }), h(VideoControls, { statedDuration: stated })]),
+    })
+    const wrapper = mount(StatedHost, { attachTo: document.body })
+    const frame = wrapper.element as HTMLElement
+    const video = stubMedia(frame.querySelector('video')!, own)
+    video.dispatchEvent(new Event('loadedmetadata'))
+    await nextTick()
+    return { frame, video }
+  }
+
+  it('uses the stated length when the file states none, and seeks within it', async () => {
+    const { frame, video } = await mountWithStated(Infinity, 113)
+    expect(seek(frame).getAttribute('aria-valuemax')).toBe('113')
+    seek(frame).dispatchEvent(new KeyboardEvent('keydown', { key: '5', bubbles: true }))
+    expect(video.currentTime).toBe(56.5)
+    seek(frame).dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true }))
+    expect(video.currentTime).toBe(113)
+  })
+
+  it("prefers the file's own duration", async () => {
+    const { frame } = await mountWithStated(60, 113)
+    expect(seek(frame).getAttribute('aria-valuemax')).toBe('60')
+  })
+
+  it('has no length without either', async () => {
+    const { frame, video } = await mountWithStated(Infinity)
+    expect(seek(frame).getAttribute('aria-valuemax')).toBe('0')
+    seek(frame).dispatchEvent(new KeyboardEvent('keydown', { key: '5', bubbles: true }))
+    expect(video.currentTime).toBe(0)
+  })
+})
+
 describe('VideoControls', () => {
   it("takes over the host's video and drops its native controls", async () => {
     const { frame, video } = await mountPlayer()

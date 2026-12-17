@@ -17,6 +17,7 @@ import { discoveryLimiter, reactionsLimiter, repliesLimiter, repliesStatusLimite
 import { actorOwnsKeys, fetchActorById, fetchAuthoritativeDocument, readApDocument, sameOrigin, urlHost, type FetchedDocument } from '../utils/apOrigin.js';
 import { BlockedInstancesCache } from '../services/BlockedInstancesCache.js';
 import { crawlReplies, DEFAULT_REPLY_CRAWL, replyCrawlInterval, storeReplies, type ReplyCrawl, type ReplyStore } from './repliesCollection.js';
+import { upgradeStoredVideo } from './backfillPostContent.js';
 import { noteDocumentSoftware } from './instanceSoftware.js';
 import { confirmActorAcct, parseAcct, resolveActorUrl, sameAcct, withCanonicalAcct, type WebFingerCache } from './webfingerClient.js';
 import { actorTombstone, deletedActorByProfile, deletedActorByUsername } from './deletedActors.js';
@@ -1548,6 +1549,11 @@ async function _fetchRemotePostReactionsImpl(
     }
 
     const post = await postResponse.json();
+    // A Video stored before 1.9.10 gets its player here: this read runs whenever a remote
+    // post is shown.
+    if (postId && await upgradeStoredVideo(supabase, postId, { doc: post, finalUrl: postResponse.url || postApId })) {
+      logger.info(`Stored Video ${postApId} rewritten with its playable attachment`);
+    }
     // A Harmony Note carries its reaction counts (postReactionCounts.ts); its likes collection
     // lists favourites only.
     const noteReactions = remoteReactionsFromNote(post);

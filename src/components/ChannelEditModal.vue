@@ -73,14 +73,17 @@
                 type="text"
                 class="form-input"
                 @input="onNameInput"
-                @keydown.enter="saveChanges"
+                @keydown.enter="onNameEnter"
+                @compositionstart="nameIme.compositionStart()"
+                @compositionend="nameIme.compositionEnd($event)"
+                @blur="nameIme.reset()"
                 ref="nameInput"
               />
               <div class="character-count" aria-hidden="true">{{ nameLength(editedName) }}/{{ NAME_MAX_LENGTH }}</div>
             </div>
 
             <div class="form-group">
-              <label for="channel-description">{{ t('channel.edit.description') }}</label>
+              <label for="channel-description">{{ isForum ? t('forum.guidelines.label') : t('channel.edit.description') }}</label>
               <textarea
                 id="channel-description"
                 v-model="editedDescription"
@@ -92,7 +95,7 @@
               <div class="character-count" aria-hidden="true">{{ (editedDescription || '').length }}/1024</div>
             </div>
 
-            <div v-if="channel?.type === 0" class="form-group">
+            <div v-if="channel?.type === 0 || isForum" class="form-group">
               <label for="channel-slowmode">{{ t('channel.edit.slowmode') }}</label>
               <div class="slowmode-control">
                 <input
@@ -119,10 +122,11 @@
               <label>{{ t('channel.channelType') }}</label>
               <div class="channel-type-display">
                 <div class="channel-type-icon" aria-hidden="true">
-                  <HashTagIcon v-if="channel?.type === 0" />
+                  <Icon v-if="isForum" name="forum" :size="20" />
+                  <HashTagIcon v-else-if="channel?.type === 0" />
                   <SpeakerIcon v-else />
                 </div>
-                <span>{{ channel?.type === 0 ? t('channel.edit.textChannel') : t('channel.edit.voiceChannel') }}</span>
+                <span>{{ isForum ? t('channel.edit.forumChannel') : channel?.type === 0 ? t('channel.edit.textChannel') : t('channel.edit.voiceChannel') }}</span>
               </div>
               <div class="form-hint">{{ t('channel.edit.typeHint') }}</div>
             </div>
@@ -166,7 +170,7 @@
                       :checked="getPermState(role.id, Permission.VIEW_CHANNEL) === 'allow'"
                       @change="setRoleCanView(role.id, ($event.target as HTMLInputElement).checked)"
                     />
-                    <span class="role-color-dot" :style="{ background: role.color || '#99aab5' }" aria-hidden="true"></span>
+                    <span class="role-color-dot" :style="{ background: roleColor(role.color) ?? '#99aab5' }" aria-hidden="true"></span>
                     <span>{{ role.name }}</span>
                   </label>
                   <span v-if="assignableRoles.length === 0" class="private-desc">{{ t('channel.private.noRoles') }}</span>
@@ -188,8 +192,16 @@
 
           <!-- Webhooks tab -->
           <template v-else-if="activeTab === 'webhooks'">
-            <ChannelWebhooksSection v-if="channel" :channel-id="channel.id" />
+            <ChannelWebhooksSection v-if="channel" :channel-id="channel.id" :forum="isForum" />
           </template>
+
+          <!-- Forum tab -->
+          <ForumSettingsSection
+            v-if="channel && forumTabOpened"
+            v-show="activeTab === 'forum'"
+            ref="forumSection"
+            :channel-id="channel.id"
+          />
         </div>
 
         <div class="modal-footer">
@@ -230,6 +242,10 @@ import { useToast } from 'vue-toastification'
 import { debug } from '@/utils/debug'
 import { useServerChannelStore } from '@/stores/useServerChannel'
 import HashTagIcon from '@/components/icons/HashTag.vue'
+import ForumSettingsSection from '@/components/forum/ForumSettingsSection.vue'
+import { isForumChannel } from '@/utils/forumChannel'
+import { roleColor } from '@/utils/profileColor'
+import { createImeKeyFilter } from '@/utils/editorShortcuts'
 import SpeakerIcon from '@/components/icons/Speaker.vue'
 import Icon from '@/components/common/Icon.vue'
 import ToggleSwitch from '@/components/common/ToggleSwitch.vue'
@@ -277,6 +293,12 @@ const a11yId = uid('channel-edit')
 const dialogEl = ref<HTMLElement | null>(null)
 const tablistEl = ref<HTMLElement | null>(null)
 
+const isForum = computed(() => isForumChannel(props.channel))
+const isLocalServer = computed(() => {
+  const server = serverChannelStore.servers.find((s) => s.id === props.channel?.server_id)
+  return server?.is_local_server !== false
+})
+
 const canManageEncryption = computed(() =>
   isCurrentUserServerOwner.value
   || canManageChannels.value
@@ -284,7 +306,7 @@ const canManageEncryption = computed(() =>
 
 // The webhook RPCs re-check, channel overrides included.
 const canManageChannelWebhooks = computed(() =>
-  props.channel?.type === 0 && (canManageEncryption.value || canManageWebhooks.value))
+  (props.channel?.type === 0 || isForum.value) && (canManageEncryption.value || canManageWebhooks.value))
 
 const editedName = ref('')
 const editedDescription = ref('')
@@ -296,22 +318,37 @@ const editedSlowmode = computed(() => SLOWMODE_STEPS[slowmodeIndex.value] ?? 0)
 const slowmodeLabel = computed(() => formatSlowmode(t, editedSlowmode.value, 'short'))
 const slowmodeSpoken = computed(() => formatSlowmode(t, editedSlowmode.value, 'long'))
 
+// The channel as this dialog last saved it while open; the parent's object predates the save.
+// `updated` carries it as the dialog closes, after any discard prompt.
+const savedChannel = ref<Channel | null>(null)
+const shownChannel = computed(() => savedChannel.value ?? props.channel)
+
 // The name follows its type's rule (utils/channelName.ts) as it is typed. A name left untouched
 // is saved as it is.
 // The cap counts code points, as char_length does; maxlength would count UTF-16 units.
+// Text of an open composition stays as typed: writing the field cancels the composition. The
+// input event v-model dispatches at compositionend carries no isComposing and formats the
+// committed text.
 const onNameInput = (event: Event) => {
+  if ((event as InputEvent).isComposing) return
   editedName.value = clipName(formatChannelNameFor(props.channel?.type, editedName.value))
   const input = event.target as HTMLInputElement
   if (input.value !== editedName.value) input.value = editedName.value
 }
 const nameToSave = computed(() => {
-  if (editedName.value.trim() === (props.channel?.name ?? '').trim()) return editedName.value.trim()
+  if (editedName.value.trim() === (shownChannel.value?.name ?? '').trim()) return editedName.value.trim()
   return finalizeChannelNameFor(props.channel?.type, editedName.value)
 })
 
 const isValidName = computed(() => {
   return nameToSave.value.length > 0 && nameLength(nameToSave.value) <= NAME_MAX_LENGTH
 })
+
+// Enter that commits an input method's conversion stays in the field (ImeKeyFilter).
+const nameIme = createImeKeyFilter()
+const onNameEnter = (event: KeyboardEvent) => {
+  if (!nameIme.isImeKey(event)) void saveChanges()
+}
 
 // General-tab values as loaded, for the unsaved-changes check.
 const savedGeneral = ref({ name: '', description: '', slowmodeIndex: 0 })
@@ -321,6 +358,7 @@ const generalDirty = computed(() =>
   || slowmodeIndex.value !== savedGeneral.value.slowmodeIndex)
 
 const closeModal = () => {
+  if (savedChannel.value) emit('updated', savedChannel.value)
   emit('close')
 }
 
@@ -328,7 +366,7 @@ const closeModal = () => {
 let closePrompt: Promise<void> | null = null
 function requestClose() {
   if (closePrompt) return
-  if (!generalDirty.value && !permissionsDirty.value) {
+  if (!generalDirty.value && !permissionsDirty.value && !forumDirty.value) {
     closeModal()
     return
   }
@@ -362,15 +400,16 @@ const { titleId } = useDialog({
 })
 
 const saveChanges = async () => {
-  if (!props.channel || !isValidName.value || isLoading.value) return
+  const channel = shownChannel.value
+  if (!channel || !isValidName.value || isLoading.value) return
   
   const trimmedName = nameToSave.value
   const trimmedDescription = editedDescription.value?.trim() || null
-  const currentSlowmode = props.channel.slowmode_seconds ?? 0
+  const currentSlowmode = channel.slowmode_seconds ?? 0
   const slowmodeChanged = editedSlowmode.value !== currentSlowmode
 
-  if (trimmedName === props.channel.name && trimmedDescription === props.channel.description && !slowmodeChanged) {
-    closeModal()
+  if (trimmedName === channel.name && trimmedDescription === channel.description && !slowmodeChanged) {
+    closeAfterSave(channel)
     return
   }
   
@@ -378,7 +417,7 @@ const saveChanges = async () => {
   
   try {
     await serverChannelStore.updateChannel({
-      id: props.channel.id,
+      id: channel.id,
       name: trimmedName,
       // null clears the stored description.
       description: trimmedDescription,
@@ -386,13 +425,13 @@ const saveChanges = async () => {
     })
     
     const updatedChannel = { 
-      ...props.channel, 
+      ...channel,
       name: trimmedName, 
       description: trimmedDescription,
       slowmode_seconds: editedSlowmode.value
     } as any
-    emit('updated', updatedChannel)
-    closeModal()
+    savedChannel.value = updatedChannel
+    closeAfterSave(updatedChannel)
   } catch (error: any) {
     debug.error('Failed to update channel:', error)
     const toast = useToast()
@@ -400,6 +439,13 @@ const saveChanges = async () => {
   } finally {
     isLoading.value = false
   }
+}
+
+// General as saved is clean; unsaved Permissions or Forum edits ask before the dialog closes
+// over them, and Cancel keeps it open with them.
+function closeAfterSave(saved: Channel) {
+  resetGeneral(saved)
+  requestClose()
 }
 
 function resetGeneral(channel: Channel) {
@@ -412,12 +458,14 @@ function resetGeneral(channel: Channel) {
 
 // Watch for channel changes to reset form
 watch(() => props.channel, (newChannel) => {
+  savedChannel.value = null
   if (newChannel) resetGeneral(newChannel)
 }, { immediate: true })
 
 // Reopening starts from the saved values: discarded edits do not come back.
 watch(() => props.show, (isVisible) => {
   if (isVisible) {
+    savedChannel.value = null
     if (props.channel) resetGeneral(props.channel)
     nextTick(() => {
       nameInput.value?.focus()
@@ -428,18 +476,31 @@ watch(() => props.show, (isVisible) => {
 
 // Tabs + Permissions tab state
 
-type ChannelEditTab = 'general' | 'permissions' | 'webhooks'
+type ChannelEditTab = 'general' | 'forum' | 'permissions' | 'webhooks'
 
 // A webhook manager without Manage Channels sees the Webhooks tab alone.
 const tabs = computed(() => {
   const list: Array<{ id: ChannelEditTab; label: string }> = []
   if (canManageEncryption.value || !canManageChannelWebhooks.value) {
-    list.push({ id: 'general', label: t('channel.edit.tabs.general') }, { id: 'permissions', label: t('channel.permissions') })
+    list.push({ id: 'general', label: t('channel.edit.tabs.general') })
+    // forum_manager_server: Manage Channels on a server hosted here.
+    if (isForum.value && isLocalServer.value) list.push({ id: 'forum', label: t('forum.settings.tab') })
+    list.push({ id: 'permissions', label: t('channel.permissions') })
   }
   if (canManageChannelWebhooks.value) list.push({ id: 'webhooks', label: t('webhooks.tab') })
   return list
 })
 const activeTab = ref<ChannelEditTab>('general')
+
+// The Forum tab's section stays mounted from its first visit until the dialog closes or shows
+// another channel; requestClose reads its draft.
+const forumSection = ref<InstanceType<typeof ForumSettingsSection> | null>(null)
+const forumTabOpened = ref(false)
+const forumDirty = computed(() => !!forumSection.value?.dirty)
+watch([() => props.show, () => props.channel?.id, activeTab], ([visible, channelId], before) => {
+  if (!visible || channelId !== before?.[1]) forumTabOpened.value = false
+  if (visible && activeTab.value === 'forum') forumTabOpened.value = true
+}, { immediate: true })
 
 const { onKeydown: onTabsKeydown } = useRovingTabindex(tablistEl, {
   itemSelector: '[role="tab"]',
@@ -494,8 +555,13 @@ function setRoleCanView(roleId: string, canView: boolean) {
   setPermState(roleId, Permission.VIEW_CHANNEL, canView ? 'allow' : 'inherit')
 }
 
+// Compared per permission: a key setPermState deletes and sets again moves to the end of its map.
 const dirtyRoleIds = computed(() => new Set(serverRoles.value
-  .filter(role => JSON.stringify(initialPermState.value[role.id] ?? {}) !== JSON.stringify(workingPermState.value[role.id] ?? {}))
+  .filter(({ id }) => {
+    const before = initialPermState.value[id] ?? {}
+    const after = workingPermState.value[id] ?? {}
+    return (Object.keys({ ...before, ...after }) as Permission[]).some(perm => before[perm] !== after[perm])
+  })
   .map(role => role.id)))
 
 function resetRole(roleId: string) {
@@ -504,9 +570,7 @@ function resetRole(roleId: string) {
   )
 }
 
-const permissionsDirty = computed(() => {
-  return JSON.stringify(initialPermState.value) !== JSON.stringify(workingPermState.value)
-})
+const permissionsDirty = computed(() => dirtyRoleIds.value.size > 0)
 
 function getPermState(roleId: string, perm: Permission): TriState {
   return workingPermState.value[roleId]?.[perm] ?? 'inherit'

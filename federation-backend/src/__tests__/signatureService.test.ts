@@ -271,6 +271,53 @@ describe('SignatureService', () => {
     })
   })
 
+  describe('signRequest with no stored key', () => {
+    it('a first signing that loses the race signs with the stored key and publishes its public key', async () => {
+      const winner = await SignatureService.generateKeyPair()
+      const { getSupabaseClient } = await import('../config/supabase.js')
+      const keyReads = [{ data: null, error: { message: 'no rows' } }, { data: { private_key: winner.privateKey }, error: null }]
+      const upserts: Array<{ row: any; options: any }> = []
+      const published: string[] = []
+      const chain = (single: () => Promise<any>) => {
+        const mock: any = {}
+        mock.select = vi.fn(() => mock)
+        mock.eq = vi.fn(() => mock)
+        mock.single = vi.fn(single)
+        return mock
+      }
+      ;(getSupabaseClient as any).mockReturnValue({
+        from: vi.fn((table: string) => {
+          if (table === 'profiles') {
+            const mock = chain(async () => ({ data: { username: 'alice', domain: 'harmony.test' }, error: null }))
+            mock.update = vi.fn((row: any) => {
+              published.push(row.public_key)
+              return { eq: vi.fn(async () => ({ error: null })) }
+            })
+            return mock
+          }
+          if (table === 'user_private_keys') {
+            const mock = chain(async () => keyReads.shift())
+            mock.upsert = vi.fn(async (row: any, options: any) => {
+              upserts.push({ row, options })
+              return { error: null }
+            })
+            return mock
+          }
+          return chain(async () => ({ data: null, error: null }))
+        }),
+      })
+
+      const result = await SignatureService.signRequest('https://remote.server/inbox', 'POST', { type: 'Note' }, 'user-123')
+
+      expect(upserts).toHaveLength(1)
+      expect(upserts[0].options).toEqual({ onConflict: 'user_id', ignoreDuplicates: true })
+      expect(published).toEqual([winner.publicKey])
+      const signature = SignatureService.parseSignatureHeader(result.headers.Signature).signature
+      const signed = `(request-target): post /inbox\nhost: remote.server\ndate: ${result.headers.Date}\ndigest: ${result.headers.Digest}`
+      expect(crypto.createVerify('RSA-SHA256').update(signed).verify(winner.publicKey, signature, 'base64')).toBe(true)
+    })
+  })
+
   describe('parseSignatureHeader', () => {
     it('parses a standard Mastodon-style header', () => {
       const parts = SignatureService.parseSignatureHeader(

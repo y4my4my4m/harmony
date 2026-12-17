@@ -210,3 +210,17 @@ test('a failed outbox import is sent again before the error shows', async ({ pag
     expect(imports()).toBe(3)
   })
 })
+
+test('a reader who scrolls to the end of a remote profile sees the error after three requests', async ({ page }) => {
+  test.setTimeout(180_000)
+  await signIn(page, viewer)
+  const imports = await answerOutboxImports(page, [503])
+  await openRemoteProfile(page, remy, remoteLabel(1), REMOTE_POSTS)
+
+  await profileScroller(page).evaluate((el) => el.scrollTo({ top: el.scrollHeight, behavior: 'instant' }))
+  const footer = page.getByTestId('feed-footer')
+  await expect(footer).toContainText(LOAD_FAILED, { timeout: 15000 })
+  await expect(footer.getByRole('button', { name: 'Retry' })).toBeVisible()
+  await page.waitForTimeout(3000)
+  expect(imports()).toBe(3)
+})

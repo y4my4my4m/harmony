@@ -119,13 +119,17 @@ function createMemberDirectory() {
     retryTimer = null
   }
 
-  async function cache(id: string, members: DirectoryMember[]): Promise<void> {
-    await userDataService.primeMembers(members)
+  // session: userDataService.currentSession() when the read began. Members read under a session
+  // that has ended since are the signed-out account's view and are not kept.
+  async function cache(id: string, members: DirectoryMember[], session: number): Promise<boolean> {
+    await userDataService.primeMembers(members, session)
+    if (session !== userDataService.currentSession()) return false
     useServerRolesStore().setMemberRoles(id, members)
+    return true
   }
 
-  async function adopt(id: string, page: MemberListPage, mine: number): Promise<void> {
-    await cache(id, page.members)
+  async function adopt(id: string, page: MemberListPage, mine: number, session: number): Promise<void> {
+    if (!(await cache(id, page.members, session))) return
     if (mine !== token) return
     total.value = page.total
     failures = 0
@@ -174,6 +178,7 @@ function createMemberDirectory() {
     const { hasCapability } = await import('@/services/instanceCapabilities')
     if (mine !== token) return
     if (hasCapability('member-directory') && memberDirectoryAvailable()) {
+      const session = userDataService.currentSession()
       let page: MemberListPage | null
       try {
         page = await readHead(id)
@@ -184,7 +189,7 @@ function createMemberDirectory() {
       }
       if (mine !== token) return
       if (page) {
-        await adopt(id, page, mine)
+        await adopt(id, page, mine, session)
         return
       }
     }
@@ -265,11 +270,12 @@ function createMemberDirectory() {
     if (!id || mode.value === 'legacy' || mode.value === 'idle') return
     const mine = ++token
     inflight.clear()
+    const session = userDataService.currentSession()
     try {
       const page = await readHead(id)
       if (mine !== token || !page) return
       query.value = ''
-      await adopt(id, page, mine)
+      await adopt(id, page, mine, session)
     } catch (error) {
       debug.warn('Member directory re-read failed:', error)
     }
@@ -282,6 +288,7 @@ function createMemberDirectory() {
     if (!id || mode.value !== 'windowed' || inflight.has(offset)) return
     const mine = token
     const asked = query.value
+    const session = userDataService.currentSession()
     inflight.add(offset)
     let failed = false
     try {
@@ -291,7 +298,7 @@ function createMemberDirectory() {
         void reopen()
         return
       }
-      await cache(id, page.members)
+      if (!(await cache(id, page.members, session))) return
       if (mine !== token || asked !== query.value) return
       model.apply(page)
       model.trim(padded())
@@ -387,8 +394,9 @@ function createMemberDirectory() {
    * without the member directory.
    */
   async function searchMembers(id: string, text: string, limit = 20): Promise<DirectoryMember[] | null> {
+    const session = userDataService.currentSession()
     const found = await searchServerMembers(id, text, limit)
-    if (found && found.length > 0) await cache(id, found)
+    if (found && found.length > 0 && !(await cache(id, found, session))) return []
     return found
   }
 

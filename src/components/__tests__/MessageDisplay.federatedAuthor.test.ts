@@ -54,6 +54,10 @@ vi.mock('@/stores/useServerChannel', () => ({
   useServerChannelStore: () => loose({ currentServerId: null, currentServer: null, channels: [], servers: [] }),
 }))
 vi.mock('@/stores/useServerRoles', () => ({ useServerRolesStore: () => loose({ getUserRoleColor: () => null }) }))
+vi.mock('@/stores/useBotInteractions', () => ({
+  useBotInteractionsStore: () => ({ rowsFor: () => [], listen: () => {}, resync: async () => {}, noteMessage: () => {}, dismiss: () => {} }),
+  interactionTime: () => 0,
+}))
 vi.mock('@/stores/useChat', () => ({
   useChatStore: () => loose({ hasNewerMessages: false, allMessagesLoaded: true, loadingOlderMessages: false }),
 }))
@@ -156,6 +160,7 @@ vi.mock('@tanstack/vue-virtual', async () => {
 
 import MessageDisplay from '../MessageDisplay.vue'
 import { toReactionUser } from '@/utils/reactionUsers'
+import { DisplayNameStub } from '../../../tests/helpers/displayNameStub'
 
 const at = (minutes: number) => new Date(Date.UTC(2026, 9, 23, 9, minutes))
 
@@ -179,7 +184,7 @@ afterEach(() => {
 async function mountList(messages: Message[], props: Record<string, unknown> = { channelId: 'chan-1' }) {
   wrapper = shallowMount(MessageDisplay, {
     props: { messages, currentUserId: 'me', ...props },
-    global: { mocks: { $t: (key: string) => key }, stubs: { FederatedUserBadge: false } },
+    global: { mocks: { $t: (key: string) => key }, stubs: { FederatedUserBadge: false, DisplayName: DisplayNameStub } },
     attachTo: document.body,
   })
   await flushPromises()

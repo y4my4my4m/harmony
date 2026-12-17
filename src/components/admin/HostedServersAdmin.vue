@@ -75,8 +75,7 @@
               <span>
                 {{ t('hostStaff.owner') }}:
                 <template v-if="server.owner_id">
-                  {{ server.owner_display_name || server.owner_username }}
-                  <span class="hosted-handle">@{{ server.owner_username }}</span>
+                  <DisplayName :user-id="server.owner_id" :fallback="server.owner_display_name || server.owner_username || ''" /> <span class="hosted-handle">@{{ server.owner_username }}</span>
                   <CopyIdButton :id="server.owner_id" kind="user" :target="`@${server.owner_username}`" />
                 </template>
                 <template v-else>{{ t('hostStaff.noOwner') }}</template>
@@ -156,6 +155,7 @@
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useToast } from 'vue-toastification'
 import Icon from '@/components/common/Icon.vue'
+import DisplayName from '@/components/DisplayName.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import CopyIdButton from './CopyIdButton.vue'
@@ -367,7 +367,9 @@ onMounted(() => { void load() })
   flex: 1 1 240px;
 }
 
-.hosted-search :deep(svg) {
+/* The Icon wrapper is positioned, not its svg (which also carries .icon): a wrapper left in the
+   flow offsets the input, and a positioned svg inside a positioned wrapper doubles the offset. */
+.hosted-search > :deep(.icon) {
   position: absolute;
   left: 12px;
   color: var(--text-muted);
@@ -375,7 +377,7 @@ onMounted(() => { void load() })
 }
 
 .hosted-search .cyber-input {
-  padding-left: 36px;
+  padding: 8px 12px 8px 36px;
 }
 
 /* Focused after a view change, by script only. */

@@ -55,6 +55,9 @@ export const config = {
   port: parseInt(process.env.PORT || '3002'),
   nodeEnv: process.env.NODE_ENV || 'development',
   instanceDomain: process.env.INSTANCE_DOMAIN || 'localhost:3000',
+  // Names the feed positions this gateway saves (bot_gateway_feeds): a gateway resumes from the
+  // positions saved under its name.
+  gatewayId: (process.env.BOT_GATEWAY_ID || '').trim() || 'default',
   trustProxy: parseTrustProxy(process.env.TRUST_PROXY),
   bridge: {
     // Unset values are empty strings: response URLs never fall back to a localhost default.

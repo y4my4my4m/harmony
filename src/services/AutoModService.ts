@@ -506,6 +506,17 @@ export function notifyModerationRejection(error: unknown): boolean {
 }
 
 /**
+ * A rename automod_thread_name_guard refused: the row came back under its old name, and the
+ * caller's latest block in the channel is an edit. Shows the block notice; false otherwise.
+ */
+export async function notifyBlockedRename(channelId: string | null | undefined): Promise<boolean> {
+  const rejection = await blockedMessageRejection(channelId)
+  if ((rejection.details as AutoModBlockNotice | null)?.event_type !== 'edit') return false
+  useToast().error(rejection.message)
+  return true
+}
+
+/**
  * The rejection for a channel write that came back with zero rows. The trigger
  * records the block before dropping the row; the notice names the rule type and
  * the server's custom message.

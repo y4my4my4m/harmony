@@ -11,6 +11,7 @@ import { useVisualTheme } from '@/composables/useVisualTheme'
 import type { VisualThemeSettings } from '@/composables/useVisualTheme.types'
 import { UserStatus, type DisplayNamePart } from '@/types'
 import { getAvatarUrl } from '@/utils/avatarUtils'
+import { profileColor } from '@/utils/profileColor'
 import { debug } from '@/utils/debug'
 
 /** Name colour for users without a profile or role colour. A theme token,
@@ -171,7 +172,7 @@ export function useUserData() {
     forceUpdate.value // Force reactivity
     if (!userId) return DEFAULT_USER_COLOR
     const user = userDataService.getUser(userId)
-    return user?.color || DEFAULT_USER_COLOR
+    return profileColor(user?.color) ?? DEFAULT_USER_COLOR
   })
   
   const isUserOnline = (userId: string) => computed(() => {
@@ -409,7 +410,7 @@ export function useUserData() {
     
     switch (user.status) {
       case UserStatus.Online:
-        return 'online'
+        return user.isIdle ? 'away' : 'online'
       case UserStatus.Away:
         return 'away'
       case UserStatus.Busy:
@@ -418,6 +419,12 @@ export function useUserData() {
         // Present with unknown status.
         return 'online'
     }
+  })
+
+  /** Present from phones only (published_mobile); Avatar draws the phone beside online alone. */
+  const isOnPhone = (userId: string) => computed(() => {
+    forceUpdate.value
+    return userDataService.getUser(userId)?.isMobile === true
   })
 
   const unsubscribeFromProfilePresence = async (userId: string) => {
@@ -524,6 +531,7 @@ export function useUserData() {
     subscribeToProfilePresence,
     subscribeToFriendsPresence,
     getPresenceAwareStatus,
+    isOnPhone,
     refreshGlobalPresence: async () => {
       bindServiceListeners()
       return await userDataService.refreshGlobalPresence()

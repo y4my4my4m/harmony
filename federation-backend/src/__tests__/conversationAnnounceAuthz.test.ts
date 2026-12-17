@@ -365,4 +365,21 @@ describe('Update Group', () => {
     await update(`https://remote.test/servers/${R}`)
     expect(tables.servers[0].name).toBe('renamed')
   })
+
+  // chatServerType.ts: an Organization with a Harmony chat marker is a server, not an account.
+  it('reads a server typed Organization', async () => {
+    await P.processUpdate({
+      type: 'Update', actor: `https://remote.test/servers/${R}`,
+      object: { type: 'Organization', id: `https://remote.test/servers/${R}`, name: 'as organization', 'harmony:ChatServer': true },
+    })
+    expect(tables.servers[0].name).toBe('as organization')
+  })
+
+  it('holds a server typed Organization to the same signer rule', async () => {
+    await P.processUpdate({
+      type: 'Update', actor: DAVE,
+      object: { type: 'Organization', id: `https://remote.test/servers/${R}`, name: 'hijacked', 'harmony:ChatServer': true },
+    })
+    expect(tables.servers[0].name).not.toBe('hijacked')
+  })
 })

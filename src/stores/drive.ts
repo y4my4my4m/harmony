@@ -62,6 +62,8 @@ export const useDriveStore = defineStore('drive', () => {
   const layout = ref<DriveLayout>(storedLayout())
   const selected = ref<Set<string>>(new Set())
   let loadSeq = 0
+  // Advances at reset (sign-out). A folder or tree read begun under an earlier value writes nothing.
+  let generation = 0
 
   const files = computed(() => entries.value.map((e) => e.file))
   const folderById = computed(() => new Map(folders.value.map((f) => [f.id, f])))
@@ -133,11 +135,15 @@ export const useDriveStore = defineStore('drive', () => {
   }
 
   async function loadFolders(): Promise<void> {
-    folders.value = await listDriveFolders()
+    const began = generation
+    const next = await listDriveFolders()
+    if (began === generation) folders.value = next
   }
 
   async function loadTree(): Promise<void> {
-    tree.value = await getDriveContextTree()
+    const began = generation
+    const next = await getDriveContextTree()
+    if (began === generation) tree.value = next
   }
 
   async function refreshAll(): Promise<void> {
@@ -245,7 +251,12 @@ export const useDriveStore = defineStore('drive', () => {
     })
   }
 
+  /** Sign-out: nothing of the account's Drive stays; reads under way write nothing. */
   function reset(): void {
+    loadSeq++
+    generation++
+    loading.value = false
+    error.value = null
     location.value = { view: 'folder', id: null }
     entries.value = []
     total.value = 0

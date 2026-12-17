@@ -67,6 +67,8 @@ services:
       APP_URL: ${E2E_PAIR_APP_URL:-http://localhost:5173}
       CORS_ORIGIN: ${E2E_PAIR_APP_URL:-http://localhost:5173}
       REDIS_URL: redis://127.0.0.1:9
+      # Set when E2E_PAIR_JOBS=1: the backend runs the instance's federation jobs.
+      E2E_JOB_DATABASE_URL: ${E2E_PAIR_JOB_DATABASE_URL:-}
       REQUIRE_VALID_SIGNATURES: "true"
       LOG_LEVEL: ${E2E_PAIR_LOG_LEVEL:-warn}
 

@@ -69,6 +69,16 @@ function fakeSupabase() {
         const granted = grants[`${args.p_user_id}:${args.p_channel_id}`]?.has(args.p_permission) ?? false
         return Promise.resolve({ data: granted, error: null })
       }
+      // As channel_send_permission (20261203100001).
+      if (fn === 'channel_send_permission') {
+        const t = (tables.threads ?? []).find((r) => r.id === args.p_thread_id)
+        const c = t ? (tables.channels ?? []).find((r) => r.id === t.channel_id) : null
+        const needed = !args.p_thread_id ? 'SEND_MESSAGES'
+          : t?.locked === true ? 'MANAGE_THREADS'
+            : Number(c?.type) === 15 && t?.created_by === args.p_user_id && !t?.message_count ? 'SEND_MESSAGES'
+              : 'SEND_MESSAGES_IN_THREADS'
+        return Promise.resolve({ data: needed, error: null })
+      }
       if (fn === 'federation_channel_recipients') {
         return Promise.resolve({ data: channelReaders[args.p_channel_id] ?? [], error: null })
       }
@@ -97,13 +107,15 @@ function fakeSupabase() {
         select(s?: string) { selectStr = s ?? '*'; return builder },
         delete() { op = 'delete'; return builder },
         update(p: Row) { op = 'update'; patch = p; return builder },
+        setHeader() { return builder },
         insert(row: Row) {
           const stored = { id: `row-${nextId++}`, ...row }
           ;(tables[table] ??= []).push(stored)
           const res = { data: stored, error: null }
           // PostgREST: insert().select() resolves to an array; .single() to the row.
           const rows = { data: [stored], error: null }
-          return {
+          const inserted: any = {
+            setHeader() { return inserted },
             select: () => ({
               single: () => Promise.resolve(res),
               maybeSingle: () => Promise.resolve(res),
@@ -111,6 +123,7 @@ function fakeSupabase() {
             }),
             then: (resolve: any) => resolve(res),
           }
+          return inserted
         },
         upsert(row: Row) {
           ;(tables[table] ??= []).push({ id: `row-${nextId++}`, ...row })
@@ -264,10 +277,10 @@ describe('authorizeChannelWrite', () => {
     expect((await authorizeChannelWrite(sb, { actorUrl: EVE, serverId: S1, channelId: C1, kind: 'message' })).ok).toBe(true)
   })
 
-  it('refuses a member whose ban lookup fails', async () => {
+  it('refuses a member whose ban lookup fails, as undecided', async () => {
     tables.server_bans = undefined
     const r = await authorizeChannelWrite(sb, { actorUrl: EVE, serverId: S1, channelId: C1, kind: 'message' })
-    expect(r).toEqual({ ok: false, reason: 'ban lookup failed' })
+    expect(r).toEqual({ ok: false, reason: 'ban lookup failed', temporary: true })
   })
 
   it('refuses a channel of another server', async () => {
@@ -374,6 +387,21 @@ describe('shared inbox: channel messages', () => {
     await P.processCreate(note(STRAY, R, CR))
     expect(newMessages()).toHaveLength(0)
   })
+
+  // harmony:serverId is the id on the Group's host; a copy stored under another id is found by
+  // the Group in `audience`.
+  it('places a message in the copy of the Group its audience names', async () => {
+    const hostId = '00000000-0000-4000-8000-00000000aaaa'
+    const group = `https://remote.test/servers/${hostId}`
+    tables.servers!.find((s) => s.id === R)!.ap_id = group
+    const context = `${group}/channels/${CR}`
+
+    await P.processCreate(note(HOSTU, hostId, CR, { context }))
+    expect(newMessages()).toHaveLength(0)
+
+    await P.processCreate(note(HOSTU, hostId, CR, { context, audience: group }))
+    expect(newMessages().map((m) => m.channel_id)).toEqual([CR])
+  })
 })
 
 describe('shared inbox: bot, webhook and bridged messages on a copy', () => {
@@ -425,15 +453,17 @@ describe('shared inbox: bot, webhook and bridged messages on a copy', () => {
     expect(newMessages()).toHaveLength(0)
   })
 
-  it('takes a thread of the channel, and drops a message naming one it lacks or one elsewhere', async () => {
+  it('takes a thread of the channel, opens a stub for one it lacks, and drops a message naming one elsewhere', async () => {
     const MIRROR_THREAD = '00000000-0000-4000-8000-0000000000e4'
+    const ABSENT = '00000000-0000-4000-8000-00000000dead'
     tables.threads!.push({ id: MIRROR_THREAD, channel_id: CR, ap_id: `https://remote.test/threads/${MIRROR_THREAD}`, created_by: 'hostu', name: 'builds' })
     await P.processCreate(authored(GROUP_R, webhook, { 'harmony:threadId': `https://remote.test/threads/${MIRROR_THREAD}` }))
     expect(newMessages()).toHaveLength(1)
     expect(newMessages()[0].thread_id).toBe(MIRROR_THREAD)
-    await P.processCreate(authored(GROUP_R, webhook, { 'harmony:threadId': 'https://remote.test/threads/00000000-0000-4000-8000-00000000dead' }))
+    await P.processCreate(authored(GROUP_R, webhook, { 'harmony:threadId': `https://remote.test/threads/${ABSENT}` }))
     await P.processCreate(authored(GROUP_R, webhook, { 'harmony:threadId': `https://peer.test/threads/${T1}` }))
-    expect(newMessages()).toHaveLength(1)
+    expect(newMessages().filter((m) => !m.is_system).map((m) => m.thread_id)).toEqual([MIRROR_THREAD, ABSENT])
+    expect(tables.threads!.find((t) => t.id === ABSENT)).toMatchObject({ channel_id: CR, federation_status: 'stub', created_by: null })
   })
 
   it('drops an icon that is not https', async () => {
@@ -648,6 +678,21 @@ describe('ATTACH_FILES on inbound uploads', () => {
   it('takes a linked GIF without ATTACH_FILES', async () => {
     await create(raw(gif))
     expect(newMessages()).toHaveLength(1)
+  })
+
+  it('takes the file of the sender\'s Drive link without ATTACH_FILES, as a link; not an upload calling itself one', async () => {
+    const drive = (driveUrl: string, path = 'u/00000000-0000-4000-8000-0000000000d1') => ({
+      type: 'file', fileType: 'image', fileName: 'notes.png', driveUrl,
+      url: `https://peer.test/api/federation/media/${path}/notes.png?to=harmony.test&sig=d`,
+    })
+    await create(raw(drive('https://peer.test/d/AbCdEfGhIjKlMnOpQrSt')))
+    await create(raw(drive(`https://peer.test/drive/file/00000000-0000-4000-8000-0000000000d2`)))
+    expect(newMessages()).toHaveLength(2)
+
+    await create(raw(drive('https://elsewhere.test/d/AbCdEfGhIjKlMnOpQrSt')))
+    await create(raw(drive('https://peer.test/d/AbCdEfGhIjKlMnOpQrSt', `c/${C1}/00000000-0000-4000-8000-0000000000d3`)))
+    await create(raw(drive('https://peer.test/files/AbCdEfGhIjKlMnOpQrSt')))
+    expect(newMessages()).toHaveLength(2)
   })
 
   it('counts every attachment of a Note without Harmony content', async () => {
@@ -1005,5 +1050,182 @@ describe('system notices from the Group', () => {
     await P.processChannelMessage(relayed, relayed.object, { groupUrl: GROUP })
     await P.processCreate(join(GROUP, CR, { 'harmony:system': { type: 'automod_alert' } }))
     expect(newMessages()).toEqual([])
+  })
+})
+
+describe('forum posts', () => {
+  const F = '00000000-0000-4000-8000-0000000000c5'
+  const FR = '00000000-0000-4000-8000-0000000000c6'
+  const TAG = '00000000-0000-4000-8000-0000000000b1'
+  const MOD_TAG = '00000000-0000-4000-8000-0000000000b2'
+  const TAG_R = '00000000-0000-4000-8000-0000000000b3'
+  const POST = '00000000-0000-4000-8000-0000000000e5'
+  const POST_R = '00000000-0000-4000-8000-0000000000e6'
+  const PINNED_R = '00000000-0000-4000-8000-0000000000e7'
+  const GROUP_R = `https://remote.test/servers/${R}`
+  const thread = (id: string) => tables.threads!.find((t) => t.id === id)!
+
+  beforeEach(() => {
+    tables.channels!.push(
+      { id: F, server_id: S1, name: 'help', type: 15, ap_id: null },
+      { id: FR, server_id: R, name: 'help', type: 15, ap_id: `${GROUP_R}/channels/${FR}` },
+    )
+    tables.forum_tags = [
+      { id: TAG, channel_id: F, name: 'question', moderated: false },
+      { id: MOD_TAG, channel_id: F, name: 'solved', moderated: true },
+      { id: TAG_R, channel_id: FR, name: 'bug', moderated: false },
+    ]
+    tables.forum_settings = [{ channel_id: F, require_tag: false }, { channel_id: FR, require_tag: false }]
+    // A post opens with SEND_MESSAGES; this member holds neither thread permission.
+    grant('eve', F, ['VIEW_CHANNEL', 'SEND_MESSAGES'])
+  })
+
+  const activity = (type: string, actor: string, object: Row) => ({
+    '@context': 'https://www.w3.org/ns/activitystreams',
+    id: `${new URL(actor).origin}/activities/${++seq}`,
+    type,
+    actor,
+    published: FRESH,
+    object: { type: 'ChatThread', published: FRESH, ...object },
+  } as any)
+
+  const post = (actor: string, id: string, extra: Row = {}) => handleThreadActivity(activity('Create', actor, {
+    id,
+    name: 'How do I export?',
+    context: `https://harmony.test/servers/${S1}/channels/${F}`,
+    attributedTo: actor,
+    'harmony:standalone': true,
+    messageCount: 3,
+    ...extra,
+  }))
+
+  // A post opens with its first message (threadStubs.ts): the message's stub, which the Create names.
+  const firstMessage = () => {
+    tables.threads!.push({
+      id: POST, channel_id: F, ap_id: `https://peer.test/threads/${POST}`, created_by: 'eve', name: 'first message',
+      federation_status: 'stub', message_count: 1,
+    })
+    tables.messages!.push({ id: 'starter', channel_id: F, thread_id: POST, user_id: 'eve', content: [{ type: 'text', text: 'first message' }], metadata: {} })
+  }
+
+  it('opens a post with SEND_MESSAGES alone, with its tags, counting its own messages', async () => {
+    const alone = await post(EVE, `https://peer.test/threads/${POST}`, { 'harmony:appliedTags': [TAG, 'nope', TAG] })
+    expect(alone).toEqual({ success: true, pending: true })
+    expect(tables.threads!.some((t) => t.id === POST)).toBe(false)
+
+    firstMessage()
+    const r = await post(EVE, `https://peer.test/threads/${POST}`, { 'harmony:appliedTags': [TAG, 'nope', TAG] })
+    expect(r.success).toBe(true)
+    expect(thread(POST)).toMatchObject({
+      channel_id: F, created_by: 'eve', name: 'How do I export?', federation_status: 'synced', applied_tags: [TAG], message_count: 1, pinned: false, locked: false,
+    })
+  })
+
+  it('refuses a moderated tag from a member without MANAGE_THREADS', async () => {
+    const r = await post(EVE, `https://peer.test/threads/${POST}`, { 'harmony:appliedTags': [MOD_TAG] })
+    expect(r.success).toBe(false)
+    expect(tables.threads!.some((t) => t.id === POST)).toBe(false)
+    expect(newMessages()).toEqual([])
+  })
+
+  it('takes a moderated tag, the pin and the lock from a member holding MANAGE_THREADS', async () => {
+    grant('eve', F, ['VIEW_CHANNEL', 'SEND_MESSAGES', 'MANAGE_THREADS'])
+    firstMessage()
+    const r = await post(EVE, `https://peer.test/threads/${POST}`, {
+      'harmony:appliedTags': [MOD_TAG], 'harmony:pinned': true, locked: true,
+    })
+    expect(r.success).toBe(true)
+    expect(thread(POST)).toMatchObject({ applied_tags: [MOD_TAG], pinned: true, locked: true })
+  })
+
+  it('refuses an untagged post in a forum that requires a tag', async () => {
+    tables.forum_settings![0].require_tag = true
+    expect((await post(EVE, `https://peer.test/threads/${POST}`)).success).toBe(false)
+    expect((await post(EVE, `https://peer.test/threads/${POST}`, { 'harmony:appliedTags': [TAG] })).success).toBe(true)
+  })
+
+  it('refuses a top-level message in a forum', async () => {
+    const r = await authorizeChannelWrite(fakeSupabase() as any, { actorUrl: EVE, serverId: S1, channelId: F, kind: 'message' })
+    expect(r).toEqual({ ok: false, reason: 'a forum takes posts, not messages' })
+  })
+
+  it('asks channel_send_permission for a message in a post', async () => {
+    tables.threads!.push({ id: POST, channel_id: F, ap_id: `https://peer.test/threads/${POST}`, created_by: 'eve', name: 'p', message_count: 0 })
+    const sb = fakeSupabase() as any
+    const reply = () => authorizeChannelWrite(sb, { actorUrl: EVE, serverId: S1, channelId: F, kind: 'thread_message', threadId: POST })
+    expect((await reply()).ok).toBe(true)
+    // The creator's first message is in the post: the next one is a reply.
+    tables.messages!.push({ id: 'starter', channel_id: F, thread_id: POST, user_id: 'eve', content: [], metadata: {} })
+    thread(POST).message_count = 1
+    expect(await reply()).toEqual({ ok: false, reason: 'missing permission for thread_message' })
+    thread(POST).locked = true
+    grant('eve', F, ['VIEW_CHANNEL', 'SEND_MESSAGES', 'SEND_MESSAGES_IN_THREADS'])
+    expect((await reply()).ok).toBe(false)
+    grant('eve', F, ['VIEW_CHANNEL', 'MANAGE_THREADS'])
+    expect((await reply()).ok).toBe(true)
+  })
+
+  it('takes a creator\'s rename, keeps the host\'s lock, pin and tags when a moderated tag would change', async () => {
+    tables.threads!.push({
+      id: POST, channel_id: F, ap_id: `https://peer.test/threads/${POST}`, created_by: 'eve', name: 'p',
+      applied_tags: [MOD_TAG], pinned: false, locked: false,
+    })
+    const r = await handleThreadActivity(activity('Update', EVE, {
+      id: `https://peer.test/threads/${POST}`, name: 'renamed', locked: true,
+      'harmony:pinned': true, 'harmony:appliedTags': [TAG],
+    }))
+    expect(r.success).toBe(true)
+    expect(thread(POST)).toMatchObject({ name: 'renamed', locked: false, pinned: false, applied_tags: [MOD_TAG] })
+  })
+
+  it('refuses a creator\'s change to a locked post', async () => {
+    tables.threads!.push({
+      id: POST, channel_id: F, ap_id: `https://peer.test/threads/${POST}`, created_by: 'eve', name: 'p', locked: true,
+    })
+    const r = await handleThreadActivity(activity('Update', EVE, { id: `https://peer.test/threads/${POST}`, name: 'renamed' }))
+    expect(r.success).toBe(false)
+    expect(thread(POST).name).toBe('p')
+  })
+
+  it('applies the Group\'s change to a post of its copy: lock, pin, tags', async () => {
+    tables.threads!.push(
+      { id: POST_R, channel_id: FR, ap_id: `https://peer.test/threads/${POST_R}`, created_by: 'stray', name: 'p', pinned: false },
+      { id: PINNED_R, channel_id: FR, ap_id: `https://remote.test/threads/${PINNED_R}`, created_by: 'hostu', name: 'q', pinned: true },
+    )
+    const r = await handleThreadActivity(activity('Update', GROUP_R, {
+      id: `https://peer.test/threads/${POST_R}`, name: 'p', locked: true,
+      'harmony:pinned': true, 'harmony:appliedTags': [TAG_R],
+    }))
+    expect(r.success).toBe(true)
+    expect(thread(POST_R)).toMatchObject({ locked: true, pinned: true, applied_tags: [TAG_R] })
+    expect(thread(PINNED_R).pinned).toBe(false)
+  })
+
+  it('opens a post another copy opened, relayed by the Group, for its creator', async () => {
+    const r = await handleThreadActivity(activity('Create', GROUP_R, {
+      id: `https://peer.test/threads/${POST_R}`,
+      name: 'from elsewhere',
+      context: `${GROUP_R}/channels/${FR}`,
+      attributedTo: STRAY,
+      'harmony:standalone': true,
+      'harmony:appliedTags': [TAG_R],
+    }))
+    expect(r.success).toBe(true)
+    expect(thread(POST_R)).toMatchObject({
+      channel_id: FR, created_by: 'stray', ap_id: `https://peer.test/threads/${POST_R}`, applied_tags: [TAG_R],
+    })
+  })
+
+  it('refuses a thread Create or Update signed by a Group with no copy here', async () => {
+    const stranger = 'https://elsewhere.test/servers/00000000-0000-4000-8000-0000000000ff'
+    const created = await handleThreadActivity(activity('Create', stranger, {
+      id: `https://peer.test/threads/${POST_R}`, name: 'x', context: `${GROUP_R}/channels/${FR}`, attributedTo: STRAY,
+      'harmony:standalone': true,
+    }))
+    expect(created.success).toBe(false)
+    tables.threads!.push({ id: POST, channel_id: C1, ap_id: `https://peer.test/threads/${POST}`, created_by: 'eve', name: 'p' })
+    const updated = await handleThreadActivity(activity('Update', GROUP_R, { id: `https://peer.test/threads/${POST}`, name: 'taken' }))
+    expect(updated.success).toBe(false)
+    expect(thread(POST).name).toBe('p')
   })
 })

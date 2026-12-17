@@ -121,12 +121,18 @@ describe('parseServerTemplate', () => {
     expect(errorOf(doc).detail).toBe('channels[2] has more than one override for role "r1"')
   })
 
-  it('refuses masks outside bits 0 to 31', () => {
-    for (const permissions of ['4294967296', '-1', '1.5', 'abc', 2 ** 40]) {
+  it('refuses masks outside bits 0 to 32', () => {
+    for (const permissions of ['8589934592', '-1', '1.5', 'abc', 2 ** 40]) {
       const doc = exported()
       doc.roles![1].permissions = permissions
-      expect(errorOf(doc).detail).toBe('roles[1].permissions is a permission mask of bits 0 to 31')
+      expect(errorOf(doc).detail).toBe('roles[1].permissions is a permission mask of bits 0 to 32')
     }
+  })
+
+  it('accepts MANAGE_THREADS, bit 32', () => {
+    const doc = exported()
+    doc.roles![1].permissions = '4294967296'
+    expect(parse(doc).ok).toBe(true)
   })
 
   it('accepts USE_SOUNDBOARD, bit 30', () => {
@@ -150,9 +156,34 @@ describe('parseServerTemplate', () => {
     blank.channels![0].name = '   '
     expect(errorOf(blank).detail).toBe('channels[0].name must not be blank')
 
-    const forum = exported()
-    forum.channels![0].type = 2
-    expect(errorOf(forum).detail).toBe('channels[0].type is an integer from 0 to 1')
+    const stage = exported()
+    stage.channels![0].type = 2
+    expect(errorOf(stage).detail).toBe('channels[0].type is 0, 1 or 15')
+  })
+
+  it('accepts a forum with its settings and tags, and refuses a malformed one', () => {
+    const doc = exported()
+    doc.channels![0].type = 15
+    doc.channels![0].forum = {
+      sort: 'creation', layout: 'gallery', require_tag: true, default_reaction: '👍',
+      tags: [{ name: 'question', emoji: '❓' }, { name: 'solved', moderated: true }],
+    }
+    expect(parse(doc).ok).toBe(true)
+
+    const sort = exported()
+    sort.channels![0].type = 15
+    sort.channels![0].forum = { sort: 'hot' as 'activity' }
+    expect(errorOf(sort).detail).toBe('channels[0].forum.sort is activity or creation')
+
+    const twins = exported()
+    twins.channels![0].type = 15
+    twins.channels![0].forum = { tags: [{ name: 'Bug' }, { name: 'bug ' }] }
+    expect(errorOf(twins).detail).toBe('channels[0].forum.tags has two tags named "bug"')
+
+    const emoji = exported()
+    emoji.channels![0].type = 15
+    emoji.channels![0].forum = { tags: [{ name: 'x', emoji: 'two words' }] }
+    expect(errorOf(emoji).detail).toBe('channels[0].forum.tags[0].emoji is one emoji')
   })
 
   it('refuses a category id discovery does not know', () => {
@@ -209,13 +240,51 @@ describe('withServerFields', () => {
 
 describe('templateRejection', () => {
   it('reads the reason from a validation error', () => {
-    expect(templateRejection({ message: 'TEMPLATE_INVALID: channels[0].type is an integer from 0 to 1', code: '22023' }))
-      .toBe('channels[0].type is an integer from 0 to 1')
+    expect(templateRejection({ message: 'TEMPLATE_INVALID: channels[0].type is 0, 1 or 15', code: '22023' }))
+      .toBe('channels[0].type is 0, 1 or 15')
     expect(templateRejection(new Error('AUTOMOD_INVALID_RULE: unknown rule type bogus'))).toBe('unknown rule type bogus')
   })
 
   it('is null for other failures', () => {
     expect(templateRejection({ message: 'Not authenticated' })).toBeNull()
     expect(templateRejection(null)).toBeNull()
+  })
+})
+
+describe('permission masks from bit 32 up', () => {
+  it('reads permissions_high, allow_high and deny_high as masks', () => {
+    const doc = exported()
+    doc.roles![3].permissions_high = '4294967296'
+    doc.channels![2].overrides![1].allow_high = 4294967296
+    doc.channels![2].overrides![1].deny_high = '0'
+    expect(parse(doc).ok).toBe(true)
+  })
+
+  it('refuses a malformed one', () => {
+    const doc = exported()
+    doc.roles![3].permissions_high = '-1'
+    expect(errorOf(doc).detail).toBe('roles[3].permissions_high is a permission mask')
+    const big = exported()
+    big.channels![2].overrides![0].deny_high = '9223372036854775808'
+    expect(errorOf(big).detail).toBe('channels[2].overrides[0].deny_high is a permission mask')
+  })
+})
+
+describe('forums on an instance without them', () => {
+  const withForum = () => {
+    const doc = exported()
+    doc.channels!.push({ ref: 'ch5', name: 'help', type: 15, forum: { tags: [{ name: 'question' }] } })
+    return doc
+  }
+
+  it('refuses a template holding a forum', () => {
+    const result = parseServerTemplate(JSON.stringify(withForum()), { forums: false })
+    expect(result.ok || result.error.code).toBe('forumsUnsupported')
+  })
+
+  it('takes one without forums, and forums where the instance has them', () => {
+    expect(parseServerTemplate(JSON.stringify(exported()), { forums: false }).ok).toBe(true)
+    expect(parseServerTemplate(JSON.stringify(withForum()), { forums: true }).ok).toBe(true)
+    expect(parse(withForum()).ok).toBe(true)
   })
 })

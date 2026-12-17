@@ -272,7 +272,12 @@ test('a channel created in a private category is private', async ({ page, browse
   await page.locator('.context-menu .context-menu-item').filter({ hasText: 'Create channel' }).click()
   const modal = page.getByRole('dialog', { name: 'Create channel' })
   await expect(modal).toBeVisible({ timeout: 15000 })
-  await expect(modal).toContainText('Vault is private: this channel starts with its permissions.')
+  // The category is named under the title; its private note sits with the Private channel toggle.
+  await expect(modal).toHaveAccessibleDescription('In Vault')
+  await expect(modal.getByTestId('create-channel-private-category'))
+    .toHaveText('Vault is private: this channel starts with its permissions.')
+  await expect(modal.locator('.encryption-option').filter({ has: page.getByTestId('create-channel-private-category') }))
+    .toContainText('Private channel')
   await modal.locator('input.modern-input').fill('vault-notes')
   const created = page.waitForResponse((r) => r.url().includes('/rpc/create_channel'))
   await modal.locator('button').filter({ hasText: 'Create channel' }).click()

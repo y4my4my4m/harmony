@@ -61,6 +61,7 @@ vi.mock('@/services/memberDirectoryService', () => ({
 vi.mock('@/services/userDataService', () => ({
   userDataService: {
     addEventListener: (type: string, fn: EventListener) => h.events.addEventListener(type, fn),
+    currentSession: () => 0,
     primeMembers: vi.fn(async (members: Array<{ id: string }>) => { h.primed.push(members.map(m => m.id)) }),
     subscribeToContext: vi.fn(async (id: string, _type: string, ids: string[], options: any) => { h.contexts.set(id, { ids, options }) }),
     unsubscribeFromContext: vi.fn(async (id: string) => {

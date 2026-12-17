@@ -9,6 +9,7 @@ import { createPinia, setActivePinia } from 'pinia'
 const stored: Record<string, string> = {}
 vi.mock('@/utils/userScopedStorage', () => ({
   userStorage: {
+    getCurrentUser: () => 'account-a',
     getItem: (key: string) => stored[key] ?? null,
     setItem: (key: string, value: string) => { stored[key] = value },
   },

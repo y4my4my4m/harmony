@@ -72,7 +72,7 @@
                   </svg>
                 </span>
                 <span class="drag-handle-spacer" v-else aria-hidden="true"></span>
-                <span class="role-color" :style="{ background: role.color || '#99AAB5' }" aria-hidden="true"></span>
+                <span class="role-color" :style="{ background: roleColor(role.color) ?? '#99AAB5' }" aria-hidden="true"></span>
                 <span class="role-pill-name">{{ role.name }}</span>
                 <span v-if="role.is_admin" class="role-badge admin">{{ t('server.roleManagement.badgeAdmin') }}</span>
                 <span v-else-if="role.is_default" class="role-badge default">{{ t('server.roleManagement.badgeDefault') }}</span>
@@ -99,7 +99,7 @@
           <!-- Editor header -->
           <header class="editor-head">
             <div class="editor-title">
-              <span class="role-color" :style="{ background: selectedRole.color || '#99AAB5' }" aria-hidden="true"></span>
+              <span class="role-color" :style="{ background: roleColor(selectedRole.color) ?? '#99AAB5' }" aria-hidden="true"></span>
               <h3 :id="`${a11yId}-editor-title`">{{ selectedRole.name }}</h3>
               <span v-if="selectedRole.is_admin" class="role-badge admin">{{ t('server.roleManagement.badgeAdmin') }}</span>
               <span v-else-if="selectedRole.is_default" class="role-badge default">{{ t('server.roleManagement.badgeDefault') }}</span>
@@ -447,6 +447,7 @@
 
 <script setup lang="ts">
 import { ref, computed, watch, onMounted, onActivated, onDeactivated, onBeforeUnmount, nextTick } from 'vue'
+import { hasCapability } from '@/services/instanceCapabilities'
 import { useI18n } from 'vue-i18n'
 import draggable from 'vuedraggable'
 import { supabase } from '@/supabase'
@@ -472,6 +473,7 @@ import { useToast } from 'vue-toastification'
 import { useProfileStore } from '@/stores/useProfile'
 
 import { uid, focusElement, focusProgrammatically } from '@/utils/a11y/focus'
+import { roleColor } from '@/utils/profileColor'
 
 // Ids pairing controls with their labels, tabs with their panel.
 const a11yId = uid('role-management')
@@ -627,7 +629,7 @@ const PERMISSION_SECTIONS: Array<{ id: string; keys: string[] }> = [
   },
   {
     id: 'threads',
-    keys: ['CREATE_PUBLIC_THREADS', 'CREATE_PRIVATE_THREADS', 'SEND_MESSAGES_IN_THREADS'],
+    keys: ['CREATE_PUBLIC_THREADS', 'CREATE_PRIVATE_THREADS', 'SEND_MESSAGES_IN_THREADS', 'MANAGE_THREADS'],
   },
   {
     id: 'voice',
@@ -639,11 +641,12 @@ const PERMISSION_SECTIONS: Array<{ id: string; keys: string[] }> = [
   },
 ]
 
+// An instance before 1.9.10 has no MANAGE_THREADS: Manage Channels moderates threads there.
 const permissionSections = computed(() =>
   PERMISSION_SECTIONS.map(section => ({
     id: section.id,
     title: t(`server.roleManagement.sections.${section.id}`),
-    permissions: section.keys.map(key => ({
+    permissions: section.keys.filter(key => key !== 'MANAGE_THREADS' || hasCapability('forum-channels')).map(key => ({
       key,
       label: t(`server.roleManagement.perms.${key}.label`),
       description: t(`server.roleManagement.perms.${key}.description`),
@@ -710,7 +713,7 @@ const hasChanges = computed(() => {
 
 const formOf = (role: ServerRole): RoleForm => ({
   name: role.name,
-  color: role.color || '#99AAB5',
+  color: roleColor(role.color) ?? '#99AAB5',
   hoist: role.hoist || false,
   mentionable: role.mentionable || false,
   permissions: ensurePermissionsArray(role.permissions),
@@ -719,13 +722,16 @@ const formOf = (role: ServerRole): RoleForm => ({
   selfAssignNote: role.self_assign_note ?? '',
 })
 
+// The picker's colours are lower case; a stored one keeps its case.
+const sameColor = (a: string, b: string) => a.toLowerCase() === b.toLowerCase()
+
 const copyForm = (form: RoleForm): RoleForm => ({ ...form, permissions: [...form.permissions] })
 
 function formDiffers(form: RoleForm, role: ServerRole): boolean {
   const currentPerms = ensurePermissionsArray(role.permissions)
   return (
     form.name !== role.name ||
-    form.color !== (role.color || '#99AAB5') ||
+    !sameColor(form.color, roleColor(role.color) ?? '#99AAB5') ||
     form.hoist !== role.hoist ||
     form.mentionable !== role.mentionable ||
     form.selfAssignable !== (role.self_assignable === true) ||
@@ -779,7 +785,7 @@ function rebaseForm(form: RoleForm, before: ServerRole, after: ServerRole): Role
     JSON.stringify([...form.permissions].sort()) !== JSON.stringify([...was.permissions].sort())
   return {
     name: form.name === was.name ? now.name : form.name,
-    color: form.color === was.color ? now.color : form.color,
+    color: sameColor(form.color, was.color) ? now.color : form.color,
     hoist: form.hoist === was.hoist ? now.hoist : form.hoist,
     mentionable: form.mentionable === was.mentionable ? now.mentionable : form.mentionable,
     permissions: permissionsEdited ? [...form.permissions] : now.permissions,
@@ -985,9 +991,12 @@ const saveRole = async () => {
   
   saving.value = true
   try {
+    // The colour is sent only when picked: a stored colour roleColor refuses draws as the
+    // default here and stays stored.
+    const picked = !sameColor(editForm.value.color, formOf(role).color)
     const updated = await roleService.updateRole(role.id, {
       name: editForm.value.name,
-      color: editForm.value.color,
+      ...(picked ? { color: editForm.value.color } : {}),
       hoist: editForm.value.hoist,
       mentionable: editForm.value.mentionable,
       permissions: permissionsArrayToObject(editForm.value.permissions),

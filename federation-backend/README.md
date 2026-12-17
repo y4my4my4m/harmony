@@ -37,7 +37,7 @@ npm run dev             # unified, tsx watch
 | `npm start`, `npm run start:server`, `npm run start:worker` | Run `dist/index.js` |
 | `npm run type-check` | `tsc --noEmit` |
 | `npm test` | Vitest |
-| `npm run backfill-posts` | Re-fetch remote posts or their link previews (`--dry-run`, `--limit N`, `--link-previews-only`) |
+| `npm run backfill-posts` | Re-fetch remote posts (content and media) or their link previews (`--dry-run`, `--limit N`, `--link-previews-only`) |
 
 `src/config/index.ts` validates the environment at start and stops on an invalid value, naming it. `env.template` documents the variables; the [configuration reference](../docs/self-host/configuration.md) lists every one the code reads. `.env` is ignored by git.
 

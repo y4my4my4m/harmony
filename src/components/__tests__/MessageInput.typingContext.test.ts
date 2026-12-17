@@ -14,6 +14,7 @@ const THREAD = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
 
 const typing = vi.hoisted(() => ({ context: null as null | (() => unknown) }))
 
+vi.mock('@/services/instanceCapabilities', () => ({ hasCapability: () => true }))
 vi.mock('@/composables/useViewport', () => ({
   useViewport: () => ({ isMobileViewport: ref(false), isTouchOnly: false }),
 }))

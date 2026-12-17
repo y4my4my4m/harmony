@@ -62,7 +62,7 @@
                   @click="selectMember(m)"
                 >
                   <Avatar :src="m.avatar_url" size="xs" />
-                  <span>{{ m.display_name || m.username }}</span>
+                  <span><DisplayName :user-id="m.id" :fallback="m.display_name || m.username" /></span>
                   <span class="member-option-username">@{{ m.username }}</span>
                 </li>
               </ul>
@@ -79,7 +79,7 @@
               size="sm"
             />
             <div class="user-info">
-              <span class="user-display-name">{{ targetDisplayName }}</span>
+              <span class="user-display-name"><DisplayName :user-id="targetUser.id" :fallback="targetDisplayName" /></span>
               <span class="user-username">@{{ targetUser.username }}</span>
             </div>
             <button
@@ -151,6 +151,7 @@ import { getUserIdsForServer, getProfiles } from '@/services/usersService'
 import { memberDirectory } from '@/services/memberDirectory'
 import { useProfileStore } from '@/stores/useProfile'
 import Avatar from '@/components/common/Avatar.vue'
+import DisplayName from '@/components/DisplayName.vue'
 import { useT } from '@/composables/useT'
 import { useDialog } from '@/composables/useDialog'
 import { useAnnouncer } from '@/composables/useAnnouncer'
