@@ -20,6 +20,7 @@ import { asyncHandler } from '../middleware/errorHandler.js';
 import { logger } from '../utils/logger.js';
 import config from '../config/index.js';
 import { SignatureService } from './SignatureService.js';
+import { DeliveryQueue } from './DeliveryQueue.js';
 import { activityIdHeldByAnother, activityIdIsStorable } from './inboxClaim.js';
 import { clientIp, inboxLimiter, instanceInboxLimit, signerInstanceKey } from '../middleware/rateLimit.js';
 import { getFullEmojiUrl, getFullServerBannerUrl, getFullServerIconUrl } from '../utils/urlUtils.js';
@@ -1169,6 +1170,7 @@ router.post(
     if (!(await instanceInboxLimit(res, signerInstanceKey(verifiedSigner, clientIp(req))))) {
       return;
     }
+    DeliveryQueue.noteSignedRequest(verifiedSigner);
 
     // Store + claim for idempotency, same machinery as the user inbox: a
     // redelivered activity must not run its side effects twice. Activities

@@ -8,7 +8,7 @@ CREATE TEMP TABLE internal_fn AS
 SELECT p.oid::regprocedure AS fn, p.proname
   FROM pg_proc p
  WHERE p.pronamespace = 'public'::regnamespace
-   AND p.proname IN ('queue_federation_job', 'cleanup_dead_endpoint_users', 'log_admin_action',
+   AND p.proname IN ('queue_federation_job', 'federation_domain_answered', 'log_admin_action',
                      'create_default_server_structure', 'bump_server_channel_epochs',
                      'fetch_link_preview', 'purge_stale_invites');
 

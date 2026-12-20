@@ -6,7 +6,7 @@
 
 BEGIN;
 SET LOCAL search_path = tests, public;
-SELECT plan(26);
+SELECT plan(24);
 
 -- is_author_suspended --------------------------------------------------------
 -- profiles.is_suspended is nullable and NULL for every row created before the
@@ -197,34 +197,6 @@ SELECT isnt_empty(
 SELECT is_empty(
     $q$SELECT topic, event FROM realtime.messages WHERE private IS DISTINCT FROM true$q$,
     'every broadcast this schema emits is private, never public');
-
--- cleanup_dead_endpoint_users -------------------------------------------------
--- Reached from trigger_cleanup_dead_endpoint when an endpoint flips to dead,
--- not from an operator's session. The two bodies differ only in a RAISE NOTICE,
--- so no assertion separates them; what is pinned here is that the routine
--- deletes follows in both directions and clears the endpoint columns, since it
--- destroys rows and nothing else records what it removed.
-INSERT INTO public.profiles (id, username, is_local, domain, inbox_url, shared_inbox_url)
-VALUES ('eeee0000-0000-0000-0000-0000000000e1', 'deadremote', false, 'dead.example',
-        'https://dead.example/inbox', 'https://dead.example/inbox');
-INSERT INTO public.profiles (id, username, is_local)
-VALUES ('eeee0000-0000-0000-0000-0000000000e2', 'livelocal', true);
-
-INSERT INTO public.follows (follower_id, following_id, status)
-VALUES ('eeee0000-0000-0000-0000-0000000000e2', 'eeee0000-0000-0000-0000-0000000000e1', 'accepted'),
-       ('eeee0000-0000-0000-0000-0000000000e1', 'eeee0000-0000-0000-0000-0000000000e2', 'accepted');
-
-SELECT public.cleanup_dead_endpoint_users('https://dead.example/inbox');
-
-SELECT is_empty(
-    $q$SELECT follower_id, following_id FROM public.follows
-        WHERE follower_id = 'eeee0000-0000-0000-0000-0000000000e1'
-           OR following_id = 'eeee0000-0000-0000-0000-0000000000e1'$q$,
-    'cleanup_dead_endpoint_users removes follows in both directions');
-
-SELECT is((SELECT inbox_url IS NULL AND shared_inbox_url IS NULL
-             FROM public.profiles WHERE id = 'eeee0000-0000-0000-0000-0000000000e1'), true,
-          'cleanup_dead_endpoint_users clears the dead endpoint columns');
 
 -- handle_post_reply_notifications and the mention handlers --------------------
 -- The actor object in a notification payload comes from notification_actor_json

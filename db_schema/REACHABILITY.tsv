@@ -351,7 +351,6 @@ claim_following_import_batch	definer	jsonb	service_role	client	rpc in federation
 claim_outgoing_webhook_delivery	definer	TABLE(delivery_id uuid, webhook_id uuid, url text, secret text, event text, payload jsonb, attempts integer, created_at timestamp with time zone, defer_ms integer)	service_role	client	rpc in federation-backend/src/services/OutgoingWebhookSender.ts
 claim_session_share	definer	boolean	anon+authenticated+service_role	client	rpc in src/services/encryption/MegolmMessageEncryptionService.ts
 clamp_profile_moderation_on_insert	invoker	trigger	anon+authenticated+service_role	trigger	trigger public.profiles BEFORE INSERT (a_clamp_profile_moderation_on_insert_trigger)
-cleanup_dead_endpoint_users	definer	void	service_role	trigger	called by trigger_cleanup_dead_endpoint
 cleanup_expired_statuses	definer	integer	service_role	service key	nothing references it
 cleanup_expired_voice_calls	invoker	void	service_role	cron	cron * * * * * (expire-federated-voice-calls)
 cleanup_inactive_hashtags	definer	integer	service_role	service key	called by run_trending_maintenance
@@ -601,6 +600,7 @@ federate_server_encryption	definer	trigger	service_role	trigger	trigger public.s
 federation_category_recipients	definer	TABLE(instance text, member_ap_ids text[], member_count integer, shared_inbox text)	service_role	client	rpc in federation-backend/src/utils/federationUtils.ts
 federation_channel_recipients	definer	TABLE(instance text, member_ap_ids text[], member_count integer, shared_inbox text)	service_role	client	rpc in federation-backend/src/utils/federationUtils.ts
 federation_conversation_access	definer	boolean	service_role	client	named in federation-backend/src/__tests__/messageObjectAccess.test.ts, federation-backend/src/activitypub/postAccess.ts
+federation_domain_answered	definer	integer	service_role	client	rpc in federation-backend/src/activitypub/DeliveryQueue.ts
 federation_drive_link_files	definer	TABLE(link_token text, file_id uuid, path text, name text, mime_type text, size_bytes bigint, server_share boolean)	service_role	client	rpc in federation-backend/src/activitypub/driveLinkFiles.ts
 federation_due_deliveries	invoker	SETOF federation_delivery_queue	service_role	client	rpc in federation-backend/src/activitypub/DeliveryQueue.ts
 federation_group_access	definer	TABLE(is_public boolean, member_id uuid, everyone_channel_ids uuid[], member_channel_ids uuid[])	service_role	client	rpc in federation-backend/src/activitypub/groupAccess.ts
@@ -1326,7 +1326,6 @@ track_thread_idle_close	invoker	trigger	service_role	trigger	trigger public.thre
 track_unread_mute	definer	trigger	service_role	trigger	trigger public.notification_channels AFTER INSERT/DELETE/UPDATE (trg_track_unread_mute)
 trg_conversation_epoch_bump	definer	trigger	anon+authenticated+service_role	trigger	trigger public.conversation_participants AFTER INSERT/DELETE/UPDATE (trg_conversation_epoch_bump)
 trg_server_epoch_bump	definer	trigger	anon+authenticated+service_role	trigger	trigger public.user_servers AFTER INSERT/DELETE (trg_server_epoch_bump)
-trigger_cleanup_dead_endpoint	definer	trigger	anon+authenticated+service_role	trigger	trigger public.federation_endpoint_health AFTER UPDATE (federation_endpoint_health_cleanup_trigger)
 trigger_create_default_server_structure	definer	trigger	anon+authenticated+service_role	trigger	trigger public.servers AFTER INSERT (auto_create_default_server_structure)
 trigger_domain_suspension_removals	definer	trigger	service_role	trigger	trigger public.federated_instances AFTER INSERT/UPDATE (z_federated_instances_suspension_removals)
 trigger_extract_post_hashtags	definer	trigger	anon+authenticated+service_role	trigger	trigger public.posts AFTER INSERT (extract_hashtags_on_post_insert)

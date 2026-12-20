@@ -75,6 +75,8 @@ const PRUNE_BATCHES = 50;
  * after which update_endpoint_health marks a failing endpoint dead.
  */
 export const DELIVERY_MAX_ATTEMPTS = 17;
+/** Age of the failing-domain list past which a signed request reads it again (noteSignedRequest). */
+export const FAILING_DOMAINS_READ_MS = 10_000;
 const RETRY_BASE_MS = 5 * 60 * 1000;
 const RETRY_CAP_MS = 12 * 60 * 60 * 1000;
 
@@ -506,6 +508,57 @@ export class DeliveryQueue {
     if (error) {
       logger.warn(`Failed to update endpoint health for ${endpointUrl}:`, error);
     }
+  }
+
+  /** Domains with a failing or dead endpoint, as last read. */
+  private static failingDomains = new Set<string>();
+  private static failingDomainsReadAt = Number.NEGATIVE_INFINITY;
+  private static failingDomainsRead: Promise<void> | null = null;
+
+  /**
+   * A request signed by `signerUrl` arrived, so its domain answers: its failing and dead endpoints
+   * are cleared (federation_domain_answered). Mirrors Mastodon's
+   * DeliveryFailureTracker.track_inverse_success!, keyed on the signer's domain where Mastodon keys
+   * on its inbox and shared inbox. Writes only for a domain read as failing.
+   */
+  static noteSignedRequest(signerUrl: string | null | undefined): void {
+    const domain = signerUrl ? parseInboxDomain(signerUrl) : null;
+    if (!domain) return;
+    void this.domainAnswered(domain).catch((error) => {
+      logger.warn(`Endpoint health of ${domain} not cleared: ${error instanceof Error ? error.message : error}`);
+    });
+  }
+
+  /** Endpoints of `domain` cleared; 0 when the domain was not read as failing. */
+  static async domainAnswered(domain: string): Promise<number> {
+    await this.readFailingDomains();
+    if (!this.failingDomains.delete(domain)) return 0;
+    const { data, error } = await getSupabaseClient().rpc('federation_domain_answered', { p_domain: domain });
+    if (error) {
+      this.failingDomains.add(domain);
+      throw new Error(error.message);
+    }
+    const cleared = typeof data === 'number' ? data : 0;
+    if (cleared > 0) logger.info(`${domain} signed a request: ${cleared} failing endpoint(s) cleared`);
+    return cleared;
+  }
+
+  /** At most one read per FAILING_DOMAINS_READ_MS, a failed one included. */
+  private static readFailingDomains(): Promise<void> {
+    if (this.failingDomainsRead) return this.failingDomainsRead;
+    if (Date.now() - this.failingDomainsReadAt < FAILING_DOMAINS_READ_MS) return Promise.resolve();
+    this.failingDomainsReadAt = Date.now();
+    this.failingDomainsRead = (async () => {
+      const { data, error } = await getSupabaseClient()
+        .from('federation_endpoint_health')
+        .select('domain')
+        .or('is_dead.eq.true,first_failure_at.not.is.null');
+      if (error) throw new Error(error.message);
+      this.failingDomains = new Set((data ?? []).map((row: { domain: string }) => row.domain));
+    })().finally(() => {
+      this.failingDomainsRead = null;
+    });
+    return this.failingDomainsRead;
   }
 
   /**
