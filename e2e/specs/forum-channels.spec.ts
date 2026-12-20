@@ -110,6 +110,12 @@ test('the owner creates a forum and gives it tags', async ({ page }) => {
   await test.step('Create Channel offers Forum', async () => {
     const modal = await openCreateChannel(page)
     await modal.locator('input.modern-input').fill('ideas')
+    // Each type's icon sits on a filled tile of its own colour.
+    const fill = (type: string) => modal
+      .locator(`label.channel-type-option:has([data-testid="channel-type-${type}"]) .option-icon`)
+      .evaluate((el) => getComputedStyle(el).backgroundColor)
+    expect(await fill('forum')).toBe('rgb(139, 92, 246)')
+    expect(new Set([await fill('text'), await fill('voice'), await fill('forum')]).size).toBe(3)
     await modal.locator('label.channel-type-option:has([data-testid="channel-type-forum"])').click()
     const created = page.waitForResponse((r) => r.url().includes('/rpc/create_channel'))
     await modal.locator('button').filter({ hasText: 'Create Channel' }).click()

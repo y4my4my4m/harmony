@@ -679,6 +679,11 @@ const closeForm = () => {
   background: var(--harmony-primary);
 }
 
+/* White on #8b5cf6: 4.2:1. */
+.forum-channel {
+  background: #8b5cf6;
+}
+
 .option-icon svg {
   width: 24px;
   height: 24px;
