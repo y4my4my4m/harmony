@@ -102,9 +102,11 @@
       <!-- Video / GIFV played in place (a single video) -->
       <template v-else-if="isVideoMedia(media)">
         <!-- Several sources (a PeerTube video: an MP4 file, then its HLS playlist): the
-             element takes the first it plays. `src` would bypass the list. -->
+             element takes the first it plays; `src` would bypass the list. The playlist plays
+             through hls.js where HLS is not native (v-hls), with no list. -->
         <video
-          :src="media.sources?.length ? undefined : media.url"
+          v-hls="{ src: scriptedPlaylist(media), lazy: true, onFail: () => hlsFailed.add(media.url) }"
+          :src="scriptedPlaylist(media) || media.sources?.length ? undefined : media.url"
           :poster="media.preview_url"
           class="media-video"
           :style="coverStyle(media)"
@@ -117,10 +119,12 @@
           data-testid="post-video"
           @error="handleVideoError"
         >
-          <template v-if="media.sources?.length">
-            <source v-for="source in media.sources" :key="source.url" :src="source.url" :type="source.mediaType">
+          <template v-if="!scriptedPlaylist(media)">
+            <template v-if="media.sources?.length">
+              <source v-for="source in ownSources(media)" :key="source.url" :src="source.url" :type="source.mediaType || undefined">
+            </template>
+            <source v-else :src="media.url" :type="media.mime_type || 'video/mp4'">
           </template>
-          <source v-else :src="media.url" :type="media.mime_type || 'video/mp4'">
           {{ t('a11y.lightbox.videoUnsupported') }}
         </video>
         <VideoControls
@@ -194,7 +198,7 @@
 
 <script setup lang="ts">
 import { safeHref } from '@/utils/sanitize';
-import { computed, nextTick, ref } from 'vue';
+import { computed, nextTick, reactive, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { debug } from '@/utils/debug'
 import type { MediaAttachment } from '@/types';
@@ -207,7 +211,8 @@ import { storageDownloadUrl } from '@/utils/storageDownloadUrl';
 import { attachmentObjectPosition } from '@/utils/focalPoint';
 import { getAttachmentThumbnailUrl } from '@/utils/storageImageUtils';
 import { uid } from '@/utils/a11y/focus';
-import { isHlsFile, nativeHls } from '@/utils/nativeHls';
+import { hlsByScript, hlsPlaylist, isHlsFile, nativeHls, type VideoFile } from '@/utils/nativeHls';
+import vHls from '@/directives/hlsDirective';
 
 interface Props {
   mediaAttachments: MediaAttachment[];
@@ -325,14 +330,34 @@ const handleVideoError = (event: Event) => {
 };
 
 const hlsNative = nativeHls();
+const hlsScript = hlsByScript();
+/** media.url of videos hls.js failed on: they fall back to their own sources. */
+const hlsFailed = reactive(new Set<string>());
 
-/** Every file of the video is an HLS playlist and HLS is not native here (EmbedMediaGallery's rule). */
-function unplayable(media: MediaAttachment): boolean {
-  if (hlsNative || !isVideoMedia(media)) return false;
-  const files = media.sources?.length
+function videoFiles(media: MediaAttachment): VideoFile[] {
+  return media.sources?.length
     ? media.sources
     : [{ url: media.url, mediaType: media.mime_type ?? (media as { mediaType?: string }).mediaType ?? '' }];
-  return files.every((file) => isHlsFile(file.url, file.mediaType));
+}
+
+/** The playlist hls.js plays for a video: none where HLS is native, absent, or failed here. */
+function scriptedPlaylist(media: MediaAttachment): string | null {
+  if (!hlsScript || !isVideoMedia(media) || hlsFailed.has(media.url)) return null;
+  return hlsPlaylist(videoFiles(media));
+}
+
+/** The element's own sources: the playlist first where HLS is native. */
+function ownSources(media: MediaAttachment): VideoFile[] {
+  const files = media.sources ?? [];
+  if (!hlsNative) return files;
+  const hls = (file: VideoFile) => isHlsFile(file.url, file.mediaType);
+  return [...files.filter(hls), ...files.filter((file) => !hls(file))];
+}
+
+/** Every file of the video is an HLS playlist, and it plays neither natively nor through hls.js. */
+function unplayable(media: MediaAttachment): boolean {
+  if (hlsNative || !isVideoMedia(media)) return false;
+  return videoFiles(media).every((file) => isHlsFile(file.url, file.mediaType)) && !scriptedPlaylist(media);
 }
 
 const postHost = computed(() => {
@@ -370,6 +395,7 @@ function toLightboxMedia(media: MediaAttachment): LightboxMedia {
     url: media.url,
     type: 'video',
     alt,
+    hls: hlsPlaylist(videoFiles(media)) ?? undefined,
     poster: media.preview_url || undefined,
     loop: media.type === 'gifv',
     name: media.filename || undefined,

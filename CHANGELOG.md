@@ -87,12 +87,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   phone** turns it off for you.
 - **PeerTube videos play in chat.** A link to a PeerTube video (`/w/…` or `/videos/watch/…`) in a
   channel or direct message shows the video as a post: it plays in the message in Harmony's own
-  player, from the video's files, and you reply to it, favourite it, boost it and quote it as
-  yourself. A reply arrives under the video as a comment and a favourite as a like. A boost shows the
-  video to your followers; PeerTube counts shares from channels only. PeerTube has no emoji
-  reactions, so a reaction there counts as the like. Videos of PeerTube accounts you follow play on
-  the timeline the same way. One stored by an earlier version shows its thumbnail once more, then
-  its player. A live stream, and a video your browser cannot play, shows its thumbnail and a link. See
+  player, streamed from the PeerTube instance at the quality the player's size needs, and you reply
+  to it, favourite it, boost it and quote it as yourself. A reply arrives under the video as a
+  comment and a favourite as a like. A boost shows the video to your followers; PeerTube counts
+  shares from channels only. PeerTube has no emoji reactions, so a reaction there counts as the
+  like. Videos of PeerTube accounts you follow play on the timeline the same way. One stored by an
+  earlier version shows its thumbnail once more, then its player. A live stream, and a video your
+  browser cannot play, shows its thumbnail and a link. See
   [Fediverse posts and PeerTube videos](https://docs.mony.lol/use/messages#fediverse-posts-and-peertube-videos).
 - **Drive links reach members on other instances.** A link to a Drive file posted in a channel shows
   members on other Harmony instances the file itself, as it shows members here, while the file is

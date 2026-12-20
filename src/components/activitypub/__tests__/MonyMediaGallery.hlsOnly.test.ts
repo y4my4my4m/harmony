@@ -1,6 +1,7 @@
 /**
- * A video whose only file is an HLS playlist (a PeerTube video with split audio) plays only where
- * HLS is native (WebKit). Elsewhere the tile is the poster, linked to the post, not a player.
+ * A video whose only file is an HLS playlist (a PeerTube video with split audio) plays where HLS
+ * is native (WebKit) or through hls.js (MonyMediaGallery.hlsScript.test.ts). Where neither plays
+ * it (jsdom: no MediaSource), the tile is the poster, linked to the post, not a player.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { enableAutoUnmount, mount } from '@vue/test-utils'
@@ -41,7 +42,7 @@ const render = (rows: unknown[], postUrl: string | null = POST) =>
 afterEach(() => vi.restoreAllMocks())
 
 describe('MonyMediaGallery with an HLS-only video', () => {
-  it('shows the poster linked to the post where HLS is not native', () => {
+  it('shows the poster linked to the post where HLS plays neither natively nor through MSE', () => {
     browser(CHROME, true)
     const w = render([hlsOnly])
     expect(w.findAll('video')).toHaveLength(0)

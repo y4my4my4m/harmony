@@ -3,8 +3,8 @@
 // shows as the post's card. The viewer follows the video's account, so the video is on the
 // home timeline too, drawn by the same post component and player.
 //
-// The video card plays in place from the Video's own files: the player's source list is the
-// stored MP4 file, then the HLS playlist, its poster the thumbnail. The card carries the
+// The video card plays in place from the Video's HLS playlist, through hls.js (Chromium has no
+// native HLS), its poster the thumbnail; the stored file is never fetched. The card carries the
 // post's actions: a reply from it is a post answering the video, a favourite and a boost are
 // stored against it. Quote opens the quote composer over the chat, the one the timeline
 // uses, and the quote is posted from there.
@@ -12,8 +12,9 @@
 // The stack runs no federation backend: the previews are written into message metadata as
 // the backend's enrichment writes them, and the remote posts as it stores them
 // (e2e/federation/cases/peertube.ts covers that and what reaches the PeerTube instance).
-// Media are fixtures routed at the URLs the rows name: the 6 s VP9/Opus WebM clip
-// (Playwright's Chromium has no H.264) and a generated SVG thumbnail.
+// Media are fixtures routed at the URLs the rows name: e2e/fixtures/peertube-hls under the
+// playlist's folder (peertube-video-playback.spec.ts), the 6 s VP9/Opus WebM clip as the stored
+// file, and a generated SVG thumbnail.
 
 import crypto from 'node:crypto'
 import fs from 'node:fs'
@@ -32,7 +33,15 @@ import {
   type SpecUser,
 } from './harness'
 
-const CLIP = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '../fixtures/clip-6s.webm'))
+const FIXTURES = path.join(path.dirname(fileURLToPath(import.meta.url)), '../fixtures')
+const CLIP = fs.readFileSync(path.join(FIXTURES, 'clip-6s.webm'))
+/** The playlist's folder: master.m3u8, its media playlist and its fragmented MP4. */
+const HLS_FILES: Record<string, { type: string; body: Buffer }> = Object.fromEntries(
+  ['master.m3u8', 'clip-90.m3u8', 'clip-90-fragmented.mp4'].map((name) => [name, {
+    type: name.endsWith('.m3u8') ? 'application/x-mpegURL' : 'video/mp4',
+    body: fs.readFileSync(path.join(FIXTURES, 'peertube-hls', name)),
+  }]),
+)
 const THUMBNAIL = '<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720"><rect width="1280" height="720" fill="#f1680d"/><circle cx="640" cy="360" r="140" fill="#fff"/></svg>'
 
 const marker = Date.now().toString(36)
@@ -42,7 +51,8 @@ const UUID = crypto.randomUUID()
 const WATCH_URL = `https://${TUBE}/w/pt${marker}`
 const VIDEO_ID = `https://${TUBE}/videos/watch/${UUID}`
 const FILE_URL = `https://${TUBE}/static/streaming-playlists/hls/${UUID}/${UUID}-720-fragmented.webm`
-const PLAYLIST_URL = `https://${TUBE}/static/streaming-playlists/hls/${UUID}/master.m3u8`
+const HLS_DIR = `https://${TUBE}/static/streaming-playlists/hls/${UUID}/`
+const PLAYLIST_URL = `${HLS_DIR}master.m3u8`
 const THUMBNAIL_URL = `https://${TUBE}/lazy-static/thumbnails/${UUID}.svg`
 const NOTE_URL = `https://${SOCIAL}/@ana/${marker}`
 const VIDEO_TITLE = `What is PeerTube ${marker}`
@@ -160,12 +170,24 @@ test.afterAll(async () => {
   await deleteUser(admin, viewer)
 })
 
-/** Requests to the PeerTube host: the clip for the file, the thumbnail, nothing else. */
+/** Requests to the PeerTube host: the playlist folder by byte range, the clip for the file, the thumbnail. */
 async function serveTube(page: Page): Promise<string[]> {
   const requested: string[] = []
   await page.route(`https://${TUBE}/**`, (route) => {
     const url = route.request().url()
     requested.push(url)
+    const hls = url.startsWith(HLS_DIR) ? HLS_FILES[url.slice(HLS_DIR.length)] : undefined
+    if (hls) {
+      const range = /^bytes=(\d+)-(\d*)$/.exec(route.request().headers()['range'] ?? '')
+      const headers = { 'Access-Control-Allow-Origin': '*', 'Accept-Ranges': 'bytes' }
+      if (!range) return route.fulfill({ status: 200, contentType: hls.type, body: hls.body, headers })
+      const start = Number(range[1])
+      const end = range[2] ? Math.min(Number(range[2]), hls.body.length - 1) : hls.body.length - 1
+      return route.fulfill({
+        status: 206, contentType: hls.type, body: hls.body.subarray(start, end + 1),
+        headers: { ...headers, 'Content-Range': `bytes ${start}-${end}/${hls.body.length}` },
+      })
+    }
     if (url === FILE_URL) {
       return route.fulfill({ status: 200, contentType: 'video/webm', body: CLIP, headers: { 'Accept-Ranges': 'bytes' } })
     }
@@ -199,13 +221,15 @@ test('the PeerTube video plays on the home timeline, in the same player', async 
   await expect(post).toContainText(VIDEO_TITLE, { timeout: 30000 })
   const player = post.getByTestId('post-video')
   await expect(player).toHaveAttribute('poster', THUMBNAIL_URL)
-  const sources = await player.locator('source').evaluateAll((els) => els.map((el) => [el.getAttribute('src'), el.getAttribute('type')]))
-  expect(sources).toEqual([[FILE_URL, 'video/webm'], [PLAYLIST_URL, 'application/x-mpegURL']])
+  await expect(player).toHaveAttribute('src', /^blob:/)
+  await expect(player.locator('source')).toHaveCount(0)
   await expect(post.locator('video')).toHaveCount(1)
 
   await post.getByTestId('video-play').click()
   await expect.poll(() => player.evaluate((el: HTMLVideoElement) => el.currentTime), { timeout: 20000 }).toBeGreaterThan(0.3)
-  expect(await player.evaluate((el: HTMLVideoElement) => el.currentSrc)).toBe(FILE_URL)
+  expect(await player.evaluate((el: HTMLVideoElement) => el.videoWidth)).toBe(160)
+  expect(requested).toContain(PLAYLIST_URL)
+  expect(requested).not.toContain(FILE_URL)
   expect(requested.some((url) => url.includes('/videos/embed/'))).toBe(false)
   await player.evaluate((el: HTMLVideoElement) => el.pause())
 
@@ -294,20 +318,20 @@ test('a PeerTube link is a card that plays the video and takes a reply, a favour
 
     await expect(player).toHaveCount(1)
     await expect(player).toHaveAttribute('poster', THUMBNAIL_URL)
-    expect(await player.getAttribute('src')).toBeNull()
-    const sources = await player.locator('source').evaluateAll((els) => els.map((el) => [el.getAttribute('src'), el.getAttribute('type')]))
-    expect(sources).toEqual([[FILE_URL, 'video/webm'], [PLAYLIST_URL, 'application/x-mpegURL']])
+    await expect(player).toHaveAttribute('src', /^blob:/)
+    await expect(player.locator('source')).toHaveCount(0)
     // The file part of the content is the gallery's video: no second player, no link card.
     await expect(video.locator('video')).toHaveCount(1)
     await expect(video.locator('.link-embed-card')).toHaveCount(0)
   })
 
-  await test.step('it plays in place, from the first file', async () => {
+  await test.step('it plays in place, from its playlist', async () => {
     await video.getByTestId('video-play').click()
     await expect.poll(() => player.evaluate((el: HTMLVideoElement) => el.currentTime), { timeout: 20000 }).toBeGreaterThan(0.3)
-    expect(await player.evaluate((el: HTMLVideoElement) => el.currentSrc)).toBe(FILE_URL)
-    expect(await player.evaluate((el: HTMLVideoElement) => el.videoWidth)).toBeGreaterThan(0)
-    expect(requested).not.toContain(PLAYLIST_URL)
+    expect(await player.evaluate((el: HTMLVideoElement) => el.currentSrc)).toMatch(/^blob:/)
+    expect(await player.evaluate((el: HTMLVideoElement) => el.videoWidth)).toBe(160)
+    expect(requested).toContain(PLAYLIST_URL)
+    expect(requested).not.toContain(FILE_URL)
     expect(requested.some((url) => url.includes('/videos/embed/'))).toBe(false)
     await player.evaluate((el: HTMLVideoElement) => el.pause())
   })
