@@ -7,6 +7,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [1.9.10] - 2026-12-20
+
 ### Added
 
 - **Bot commands work in servers hosted on other instances.** In a server you joined from another
@@ -2005,7 +2007,8 @@ Key features at this snapshot:
 - Tauri desktop app and web app from the same codebase
 - Self-hosting via Docker Compose; install script under `scripts/install.sh`
 
-[Unreleased]: https://github.com/y4my4my4m/harmony/compare/v1.9.9...HEAD
+[Unreleased]: https://github.com/y4my4my4m/harmony/compare/v1.9.10...HEAD
+[1.9.10]: https://github.com/y4my4my4m/harmony/compare/v1.9.9...v1.9.10
 [1.9.9]: https://github.com/y4my4my4m/harmony/compare/v1.9.8...v1.9.9
 [1.9.8]: https://github.com/y4my4my4m/harmony/compare/v1.9.7...v1.9.8
 [1.9.7]: https://github.com/y4my4my4m/harmony/compare/v1.9.6...v1.9.7
