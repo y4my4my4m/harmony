@@ -4,6 +4,8 @@
 //   - /w/<shortUUID> and /videos/watch/<uuid> lead to the same post;
 //   - a Video the account pushes (a follower's timeline) and one the channel announces are
 //     stored the same way, the announced one with the channel's boost;
+//   - a Video whose one web video is PeerTube's audio-only file and whose picture is in the
+//     playlist's files (framatube.org, 2026-12-20) plays the 720p fragmented file;
 //   - a Video row as 1.9.9 stored it (thumbnail and page link) gets its player from the
 //     counts read made when the post is shown;
 //   - a local account's reply, favourite and boost of that post reach the instance, and
@@ -322,6 +324,23 @@ export async function casePeerTube(ctx: PeerTubeContext): Promise<void> {
     eq(pushed?.author?.federated_id, f.accountUrl, 'under the account')
     eq(pushed?.media_attachments?.[0]?.url, pushedAt.fragmentUrl(720), 'with the same playable attachment')
     eq(pushed?.media_attachments?.[0]?.sources?.length, 2, 'and its two sources')
+
+    const soundAt = fixtures.peertubeFixture(tube.base, crypto.randomUUID(), 'audioWebShortId')
+    const soundVideo = tube.addVideo(soundAt, { name: 'Sound in the web video, picture in the playlist' })
+    const kinds = (...values: string[]) => values.map((value) => ({ type: 'PropertyValue', name: 'ffprobe_codec_type', value }))
+    soundVideo.url.find((link: any) => link.mediaType === 'application/x-mpegURL').tag.push(...fixtures.fragmentTags(soundAt, 0, 0, ['audio']))
+    soundVideo.url.push({
+      type: 'Link', mediaType: 'video/mp4', href: `${tube.base}/static/web-videos/${soundAt.uuid}-0.mp4`, height: 0, width: 0,
+      attachment: kinds('audio'),
+    })
+    eq(await deliver({
+      id: `${soundAt.videoUrl}/activity`, type: 'Create', actor: f.accountUrl,
+      to: soundVideo.to, cc: soundVideo.cc, object: soundVideo,
+    }, f.accountUrl), 202, 'the inbox takes a Video whose one web video is sound alone')
+    const sound = await stored(soundAt.videoUrl)
+    assert(sound, 'that Video is stored as a post')
+    if (sound) postIds.push(sound.id)
+    eq(sound?.media_attachments?.[0]?.url, soundAt.fragmentUrl(720), 'it plays the 720p fragmented file, not the sound file')
 
     const announcedAt = fixtures.peertubeFixture(tube.base, crypto.randomUUID(), 'announcedShortId')
     tube.addVideo(announcedAt, { name: 'An announced video' })

@@ -162,12 +162,34 @@ function inlineFile(files: VideoSource[]): VideoSource | null {
 }
 
 /**
+ * Whether a file Link carries a picture: a `video` track kind, or, without track kinds, a height
+ * other than 0. PeerTube's resolution 0 is its audio-only file.
+ */
+function hasPicture(link: any): boolean {
+  const kinds = fileTrackKinds(link);
+  return kinds.length > 0 ? kinds.includes('video') : Number(link?.height) !== 0;
+}
+
+/**
+ * Files of one set a <video> element plays alone. A picture-only file is one only where no
+ * audio-only file sits beside it; with one there, sound and picture are split (PeerTube 6.3+).
+ */
+function playableFiles(links: any[]): any[] {
+  const split = links.some((link) => !hasPicture(link));
+  return links.filter((link) => {
+    if (!hasPicture(link)) return false;
+    const kinds = fileTrackKinds(link);
+    return kinds.length === 0 || kinds.includes('audio') || !split;
+  });
+}
+
+/**
  * Files of a Video object (PeerTube) a <video> element plays, in the order it tries them:
- * one MP4 file, then the HLS playlist. `url` lists Links: `video/mp4` or `video/webm` web
- * videos, and an `application/x-mpegURL` playlist whose `tag` lists its fragmented MP4 files.
- * A web video is preferred to a fragmented file. A playlist with an audio-only file keeps
- * sound and picture apart; none of its files is listed, only the playlist. A live broadcast
- * has no source.
+ * one file, then the HLS playlist. `url` lists Links: `video/mp4` or `video/webm` web videos,
+ * and an `application/x-mpegURL` playlist whose `tag` lists its fragmented MP4 files. The file
+ * carries picture and sound (playableFiles), a web video preferred to a fragmented file.
+ * PeerTube's audio-only file is the file only of a video without a picture. Where sound and
+ * picture are split, only the playlist is listed. A live broadcast has no source.
  */
 export function videoObjectSources(object: any): VideoSource[] {
   if (!object || object.isLiveBroadcast === true) return [];
@@ -177,16 +199,13 @@ export function videoObjectSources(object: any): VideoSource[] {
 
   const playlistLink = links.find((link) => HLS_MEDIA_TYPES.has(linkMediaType(link)));
   const playlist = playlistLink ? linkSource(playlistLink) : null;
-  const webVideo = inlineFile(sourcesOf(links.filter(isFile)));
-  if (webVideo) return playlist ? [webVideo, playlist] : [webVideo];
-
+  const webFiles = links.filter(isFile);
   const fragments = attachmentList(playlistLink?.tag).filter(isFile);
-  const split = fragments.some((link) => {
-    const kinds = fileTrackKinds(link);
-    return kinds.length > 0 && !kinds.includes('video');
-  });
-  const fragment = split ? null : inlineFile(sourcesOf(fragments));
-  return [fragment, playlist].filter((source): source is VideoSource => source !== null);
+  const soundOnly = ![...webFiles, ...fragments].some(hasPicture);
+  const file = inlineFile(sourcesOf(playableFiles(webFiles)))
+    ?? inlineFile(sourcesOf(playableFiles(fragments)))
+    ?? (soundOnly ? inlineFile(sourcesOf(webFiles)) ?? inlineFile(sourcesOf(fragments)) : null);
+  return [file, playlist].filter((source): source is VideoSource => source !== null);
 }
 
 /** Seconds of an ISO 8601 duration of hours, minutes and seconds (PeerTube: `PT113S`); null otherwise. */

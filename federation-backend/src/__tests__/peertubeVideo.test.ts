@@ -20,8 +20,10 @@ const {
 const F = peertubeFixture('https://tube.test')
 const HLS = 'application/x-mpegURL'
 const textOf = (parts: any[]) => parts.filter((p) => p.type === 'text').map((p) => p.text).join('\n')
-const webVideo = (height: number, width: number) => ({
+/** A web video file. `kinds`: its ffprobe_codec_type values; none before PeerTube 6.3. */
+const webVideo = (height: number, width: number, kinds: string[] = []) => ({
   type: 'Link', mediaType: 'video/mp4', href: `https://tube.test/static/web-videos/${F.uuid}-${height}.mp4`, height, width,
+  ...(kinds.length ? { attachment: kinds.map((value) => ({ type: 'PropertyValue', name: 'ffprobe_codec_type', value })) } : {}),
 })
 /** The fixture with the playlist's files replaced. */
 function withFragments(tags: any[], extra: Record<string, unknown> = {}): any {
@@ -59,6 +61,38 @@ describe('videoObjectSources', () => {
       ...fragmentTags(F, 0, 0, ['audio']),
     ])
     expect(videoObjectSources(video)).toEqual([{ url: F.playlistUrl, mediaType: HLS }])
+  })
+
+  it('takes a fragmented file over an audio-only web video (framatube.org, read 2026-12-20)', () => {
+    const video = withFragments([
+      ...fragmentTags(F, 720, 1280), ...fragmentTags(F, 480, 852), ...fragmentTags(F, 0, 0, ['audio']),
+    ])
+    video.url.push(webVideo(0, 0, ['audio']))
+    expect(videoObjectSources(video)).toEqual([
+      { url: F.fragmentUrl(720), mediaType: 'video/mp4', width: 1280, height: 720 },
+      { url: F.playlistUrl, mediaType: HLS },
+    ])
+  })
+
+  it('takes a web video over its audio-only sibling', () => {
+    const video = peertubeVideo(F)
+    video.url.push(webVideo(0, 0, ['audio']), webVideo(480, 852, ['audio', 'video']))
+    expect(videoObjectSources(video)[0].url).toBe(`https://tube.test/static/web-videos/${F.uuid}-480.mp4`)
+  })
+
+  it('takes the audio-only file of a video without a picture', () => {
+    const video = withFragments(fragmentTags(F, 0, 0, ['audio']))
+    video.url.push(webVideo(0, 0, ['audio']))
+    expect(videoObjectSources(video).map((s: any) => s.url)).toEqual([
+      `https://tube.test/static/web-videos/${F.uuid}-0.mp4`,
+      F.playlistUrl,
+    ])
+  })
+
+  it('passes over a 0-height file without track kinds (PeerTube before 6.3)', () => {
+    const video = withFragments([...fragmentTags(F, 0, 0, null), ...fragmentTags(F, 480, 852, null)])
+    video.url.push(webVideo(0, 0))
+    expect(videoObjectSources(video)[0].url).toBe(F.fragmentUrl(480))
   })
 
   it('takes a video-only file of a video without sound', () => {
