@@ -2,6 +2,7 @@ import { Router, Request, Response } from 'express';
 import { getSupabaseClient, getSupabaseClientWithAuth } from '../config/supabase.js';
 import { asyncHandler } from '../middleware/errorHandler.js';
 import { SignatureService } from './SignatureService.js';
+import { DeliveryQueue } from './DeliveryQueue.js';
 import { ActivityProcessor } from './ActivityProcessor.js';
 import { FederatedInstanceService } from '../services/FederatedInstanceService.js';
 import { BlockedInstancesCache } from '../services/BlockedInstancesCache.js';
@@ -480,6 +481,7 @@ async function handleInbox(
   if (!(await instanceInboxLimit(res, signerInstanceKey(verifiedSigner, clientIp(req))))) {
     return;
   }
+  DeliveryQueue.noteSignedRequest(verifiedSigner);
 
   if (forwardedBy) {
     const confirmed = await confirmForwardedActivity(activity, actorUrl as string, {

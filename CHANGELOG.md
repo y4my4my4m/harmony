@@ -7,6 +7,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Fixed
+
+- **An instance that is down for a week keeps its follows.** After 7 days of failed deliveries,
+  Harmony deleted every follow between your users and that instance's users, and stopped sending to
+  it for good. Follows now stay, as on Mastodon. Deliveries pause while the instance is down and
+  resume once it sends anything to yours again.
+
 ## [1.9.10] - 2026-12-20
 
 ### Added

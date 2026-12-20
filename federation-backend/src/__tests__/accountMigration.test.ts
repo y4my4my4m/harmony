@@ -54,6 +54,7 @@ vi.mock('../activitypub/DeliveryQueue.js', () => ({
       delivery.sent.push({ inbox, activity, sender })
     }),
     enqueue: vi.fn(),
+    noteSignedRequest: vi.fn(),
   },
 }))
 vi.mock('../utils/federationUtils.js', () => ({
