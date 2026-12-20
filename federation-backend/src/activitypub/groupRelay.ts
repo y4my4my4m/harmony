@@ -322,21 +322,31 @@ export function copyInboxUrl(group: RemoteMemberGroup, serverId: string): string
   return origin ? `${origin}/servers/${serverId}/inbox` : null;
 }
 
-/**
- * Relays an activity accepted on the inbox of local server `serverId` to the other instances
- * whose members may view the channel.
- */
-export async function relayToChannelReaders(
+/** Last relay step per channel and per reader inbox. */
+const channelTails = new Map<string, Promise<unknown>>();
+const inboxTails = new Map<string, Promise<unknown>>();
+/** Relays started and not finished. */
+const running = new Set<Promise<void>>();
+
+/** Runs `task` once the task queued before it under `key` has settled. */
+function inTurn<T>(tails: Map<string, Promise<unknown>>, key: string, task: () => Promise<T>): Promise<T> {
+  const run = (tails.get(key) ?? Promise.resolve()).then(task);
+  const tail = run.catch(() => undefined);
+  tails.set(key, tail);
+  void tail.then(() => {
+    if (tails.get(key) === tail) tails.delete(key);
+  });
+  return run;
+}
+
+/** Inboxes of the Harmony instances other than the sender's whose members may view the channel. */
+async function readerInboxes(
   serverId: string,
   channelId: string,
-  activity: any,
-  senderUrl: string,
+  senderHost: string,
   label: string,
-): Promise<void> {
-  const senderHost = urlHost(senderUrl);
-  if (!senderHost) return;
-  const relayed = relayedForm(serverId, channelId, activity);
-
+): Promise<Array<{ inbox: string; group: RemoteMemberGroup }>> {
+  const targets: Array<{ inbox: string; group: RemoteMemberGroup }> = [];
   for (const group of await getChannelRecipientGroups(channelId)) {
     const inbox = copyInboxUrl(group, serverId);
     const host = urlHost(inbox);
@@ -347,11 +357,50 @@ export async function relayToChannelReaders(
       logger.info(`Not relaying ${label} to ${group.instance}: it runs ${software}`);
       continue;
     }
-    try {
-      await DeliveryQueue.enqueue(groupAnnounce(serverId, relayed, group.member_ap_ids), inbox, { serverId });
-      logger.info(`Relayed ${label} to ${group.instance} (${group.member_count} members)`);
-    } catch (error) {
-      logger.error(`Failed to relay ${label} to ${group.instance}:`, error);
-    }
+    targets.push({ inbox, group });
   }
+  return targets;
+}
+
+/**
+ * Relays an activity accepted on the inbox of local server `serverId` to the other instances
+ * whose members may view the channel. Returns at once: the inbox answers its sender without
+ * waiting on readers, each of which may take seconds. Readers are looked up in the order a
+ * channel's activities are accepted, and each reader inbox is sent them in that order, one at
+ * a time, so a Like is not overtaken by its Undo. Inboxes do not wait on each other. A failed
+ * attempt is queued for retry (DeliveryQueue.enqueue).
+ */
+export function relayToChannelReaders(
+  serverId: string,
+  channelId: string,
+  activity: any,
+  senderUrl: string,
+  label: string,
+): void {
+  const senderHost = urlHost(senderUrl);
+  if (!senderHost) return;
+  const relayed = relayedForm(serverId, channelId, activity);
+
+  const work = inTurn(channelTails, `${serverId}/${channelId}`, () => readerInboxes(serverId, channelId, senderHost, label))
+    .then((targets) => Promise.all(targets.map(({ inbox, group }) => inTurn(inboxTails, inbox, async () => {
+      try {
+        await DeliveryQueue.enqueue(groupAnnounce(serverId, relayed, group.member_ap_ids), inbox, { serverId });
+        logger.info(`Relayed ${label} to ${group.instance} (${group.member_count} members)`);
+      } catch (error) {
+        logger.error(`Failed to relay ${label} to ${group.instance}:`, error);
+      }
+    }))))
+    .then(
+      () => undefined,
+      (error) => {
+        logger.error(`Relay of ${label} in channel ${channelId} not sent:`, error);
+      },
+    );
+  running.add(work);
+  void work.then(() => running.delete(work));
+}
+
+/** Resolves once every relay started so far has finished, for tests. */
+export async function relaysSettled(): Promise<void> {
+  while (running.size > 0) await Promise.all([...running]);
 }

@@ -162,6 +162,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- **A server's messages reach other instances without holding up the sender.** The instance
+  hosting a server passed each message, edit and reaction from a member of another instance on to
+  every other member instance, one after another, before answering. With four or more such
+  instances that took over 10 seconds: the member's instance stopped waiting and sent it again 5
+  minutes later, and members on the last instances in line saw it seconds late. The host now
+  answers at once and passes it on to every instance together, each in the order received.
 - **Other instances opens at once.** Discover communities waited up to 5 seconds for any known
   instance whose servers it did not hold yet, and up to 4 more for one whose NodeInfo did not
   answer, on every open while such an instance stayed down. The servers already read now show at

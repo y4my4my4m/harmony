@@ -1095,7 +1095,7 @@ async function processCreateActivity(
     await storeInboundPoll(supabase, insertedMessage.id, pollIn.pollId, pollIn.poll, { remote: false, apId: object.id });
   }
 
-  await relayToChannelReaders(serverId, channel.id, activity, actorUrl, 'message');
+  relayToChannelReaders(serverId, channel.id, activity, actorUrl, 'message');
 }
 
 // Update covers thread, category, channel, server metadata, and Note edits.
@@ -1377,7 +1377,7 @@ async function processUpdateActivity(
   
   logger.info(`Updated federated message: ${object.id}`);
 
-  await relayToChannelReaders(serverId, message.channel_id, activity, editorUrl, 'edit');
+  relayToChannelReaders(serverId, message.channel_id, activity, editorUrl, 'edit');
 }
 
 async function processDeleteActivity(
@@ -1429,7 +1429,7 @@ async function processDeleteActivity(
 
   // The Group's own Delete (handleChannelMessageDelete, queued by the is_deleted trigger)
   // follows through the worker; a receiver applies whichever arrives first.
-  await relayToChannelReaders(serverId, targetMsg.channel_id, activity, actorUrlDel, 'delete');
+  relayToChannelReaders(serverId, targetMsg.channel_id, activity, actorUrlDel, 'delete');
 }
 
 // Handles Like, EmojiReact and EmojiReaction.
@@ -1568,7 +1568,7 @@ async function processReactionActivity(
 
   logger.info(`Added reaction to message ${message.id}`);
 
-  await relayToChannelReaders(serverId, message.channel_id, activity, actorUrl, 'reaction');
+  relayToChannelReaders(serverId, message.channel_id, activity, actorUrl, 'reaction');
 }
 
 /** harmony:forum of a channel object the Group of copy `server` sends; null otherwise. */
@@ -1867,7 +1867,7 @@ async function processUndoActivity(
         return;
       }
       await ActivityProcessor.removeMessageReactions(message.id, userId, object);
-      await relayToChannelReaders(serverId, message.channel_id, activity, actorUrl, 'reaction removal');
+      relayToChannelReaders(serverId, message.channel_id, activity, actorUrl, 'reaction removal');
       break;
     }
 

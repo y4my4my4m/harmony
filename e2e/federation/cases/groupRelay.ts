@@ -6,7 +6,8 @@
 // of B's activity at its copy of the server, and checks it as a strict receiver does: the
 // keyId is the Group's, the Group document this instance serves publishes that key, digest
 // and signature verify. B gets none of its own activities back, and an instance D known to
-// run Mastodon gets nothing.
+// run Mastodon gets nothing. With C answering each POST 4 s late, B's message, reaction and
+// Undo are each taken in under 2 s, and C receives them in that order.
 //
 // Receiving: the peer hosts its private Group, copied here with fx_bob as a member, and
 // relays the activities of a user on instance B, signed with the Group's key. This instance
@@ -52,6 +53,8 @@ function rsaKeyPair() {
 export class Instance {
   readonly keys = new Map<string, { publicKey: string; privateKey: string }>()
   readonly captured: Captured[] = []
+  /** Milliseconds each POST is held before its answer. */
+  holdMs = 0
   base = ''
   private server?: http.Server
 
@@ -73,7 +76,7 @@ export class Instance {
       req.on('end', () => {
         if (req.method === 'POST') {
           this.captured.push({ method: 'POST', url: req.url ?? '', headers: req.headers as Record<string, string>, raw: Buffer.concat(chunks) })
-          res.writeHead(202, { 'Content-Type': 'application/json' }).end('{}')
+          setTimeout(() => res.writeHead(202, { 'Content-Type': 'application/json' }).end('{}'), this.holdMs)
           return
         }
         const user = /^\/users\/([^/?]+)$/.exec(req.url ?? '')?.[1]
@@ -279,7 +282,30 @@ async function hosting(
     assert(refusal === null, 'a strict receiver verifies it as signed by the Group', refusal)
   }
 
-  const relayedIds = new Set([createAct.id, updateAct.id, like.id, undo.id, del.id, mintedAct.id])
+  // A slow reader: the server inbox answers B without waiting on C, and C keeps B's order.
+  c.holdMs = 4000
+  const slowNoteId = `${peer.base}/messages/${crypto.randomUUID()}`
+  const slowCreate = { id: `${peer.actorUrl}/activities/${crypto.randomUUID()}`, type: 'Create', object: { ...note, id: slowNoteId, content: '<p>while C is slow</p>' } }
+  const slowLike = { id: `${peer.actorUrl}/likes/${crypto.randomUUID()}`, type: 'Like', object: slowNoteId, content: '🎉' }
+  const slowUndo = { id: `${peer.actorUrl}/activities/${crypto.randomUUID()}`, type: 'Undo', object: { ...slowLike, actor: peer.actorUrl } }
+  const slowIds = [slowCreate.id, slowLike.id, slowUndo.id]
+  try {
+    for (const [activity, what] of [[slowCreate, 'message'], [slowLike, 'reaction'], [slowUndo, 'reaction removal']] as const) {
+      const started = Date.now()
+      eq(await send(activity), 202, `B's ${what} is taken while C answers 4 s late (202)`)
+      const ms = Date.now() - started
+      assert(ms < 2000, `in under 2 s, without waiting on C`, `${ms} ms`)
+    }
+    const order = await waitFor(() => {
+      const got = c.captured.filter((x) => x.url === copyInbox).map((x) => body(x).object?.id).filter((id) => slowIds.includes(id))
+      return got.length === slowIds.length ? got : undefined
+    }, 30_000)
+    eq(JSON.stringify(order ?? null), JSON.stringify(slowIds), 'C receives the message, the reaction and its Undo in that order')
+  } finally {
+    c.holdMs = 0
+  }
+
+  const relayedIds = new Set([createAct.id, updateAct.id, like.id, undo.id, del.id, mintedAct.id, ...slowIds])
   const backToB = peer.captured.filter((x) => x.url === copyInbox && relayedIds.has(body(x).object?.id))
   eq(backToB.length, 0, 'B gets none of its own activities back')
   eq(d.captured.length, 0, 'D, known to run Mastodon, is sent nothing')

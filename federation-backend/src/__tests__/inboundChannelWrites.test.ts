@@ -161,6 +161,7 @@ const { processServerInboxActivity } = await import('../activitypub/ServerInboxH
 const { handleThreadActivity } = await import('../activitypub/ThreadActivityHandler.js')
 const { authorizeChannelWrite } = await import('../activitypub/channelWriteAuthz.js')
 const { DeliveryQueue } = await import('../activitypub/DeliveryQueue.js')
+const { relaysSettled } = await import('../activitypub/groupRelay.js')
 const P = ActivityProcessor as any
 
 const FRESH = new Date().toISOString()
@@ -900,6 +901,7 @@ describe('server inbox', () => {
       { instance: 'reader.test', member_ap_ids: ['https://reader.test/users/r'], member_count: 1, shared_inbox: 'https://reader.test/inbox' },
     ]
     await create(EVE, C1)
+    await relaysSettled()
     const targets = vi.mocked(DeliveryQueue.enqueue).mock.calls.map((c) => c[1])
     expect(targets).toEqual([`https://reader.test/servers/${S1}/inbox`])
     const [announce, , signer] = vi.mocked(DeliveryQueue.enqueue).mock.calls[0]

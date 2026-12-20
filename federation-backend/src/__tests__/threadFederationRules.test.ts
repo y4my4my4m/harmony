@@ -276,6 +276,7 @@ const { handleThreadJob } = await import('../queue/handlers/threadHandler.js')
 const { SignatureService } = await import('../activitypub/SignatureService.js')
 const { ServerDiscoveryService } = await import('../services/ServerDiscoveryService.js')
 const { DeliveryQueue } = await import('../activitypub/DeliveryQueue.js')
+const { relaysSettled } = await import('../activitypub/groupRelay.js')
 const { logger } = await import('../utils/logger.js')
 const P = ActivityProcessor as any
 
@@ -1380,6 +1381,7 @@ describe('a post another member\'s reply opens on the host, before its own first
       // No row at any time: an insert notifies the people it mentions, and bots read it.
       expect(everStored).toEqual([])
     }
+    await relaysSettled()
     expect(DeliveryQueue.enqueue).not.toHaveBeenCalled()
 
     // The post's Create waits for a message; the reply, delivered again, opens it.
@@ -1387,6 +1389,7 @@ describe('a post another member\'s reply opens on the host, before its own first
     await processServerInboxActivity(S, again)
     expect(thread(POST)).toMatchObject({ federation_status: 'synced', created_by: 'eve', message_count: 1 })
     expect(authors()).toEqual(['dan'])
+    await relaysSettled()
     expect(DeliveryQueue.enqueue).toHaveBeenCalled()
   })
 
