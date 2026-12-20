@@ -9666,7 +9666,11 @@
     "exitPip": "Bild im Bild beenden",
     "fullscreen": "Vollbild",
     "exitFullscreen": "Vollbild beenden",
-    "expand": "Im Medienbetrachter öffnen"
+    "expand": "Im Medienbetrachter öffnen",
+    "captions": "Untertitel",
+    "captionsOff": "Aus",
+    "captionAuto": "{label} (automatisch erstellt)",
+    "seekValueChapter": "{current} von {total}, {chapter}"
   },
   "activities": {
     "title": "Gemeinsam schauen oder hören",

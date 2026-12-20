@@ -161,6 +161,16 @@ Starting a reply, pinning, unpinning and copying are announced to screen readers
 | Media viewer | `+` or `=` / `-` | Zoom a picture in or out. |
 | Media viewer | `0` | Reset a picture's zoom and rotation. |
 | Media viewer | Escape | Close the viewer. |
+| Video player | Space or `K` | Play or pause. |
+| Video player | Left / Right | Back or forward 5 seconds. On the volume slider, the volume down or up. |
+| Video player | `J` / `L` | Back or forward 10 seconds. |
+| Video player | Up / Down | Volume up or down. |
+| Video player | Home / End, `0` to `9` | Start, end, or a tenth of the video per digit. |
+| Video player | `M` | Mute or unmute. |
+| Video player | `F` | Full screen. |
+| Video player | `C` | Captions on or off, when the video has them. The language picked last is used, else the app's, else the first. |
+| Video player captions menu | Up / Down, Home / End | Move through the languages. |
+| Video player captions menu | Escape | Close the menu. |
 | Crop and image editing dialogs | Arrow keys | Move the crop area. Hold Shift for larger steps. |
 | Crop and image editing dialogs | `+` or `=` / `-` | Zoom in or out. |
 | Crop and image editing dialogs | Enter | Apply. |

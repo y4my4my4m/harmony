@@ -9,6 +9,7 @@
 
 import { computed, hasInjectionContext, shallowRef } from 'vue'
 import { usePortalContainer } from '@/composables/usePortalTarget'
+import type { VideoStoryboard } from '@/utils/videoTracks'
 
 /**
  * One item of the viewer.
@@ -34,6 +35,19 @@ export interface LightboxMedia {
    * element where it is. `url` stays the file downloaded. Videos only.
    */
   hls?: string
+  /** Subtitle files, WebVTT. Videos only. */
+  tracks?: LightboxTrack[]
+  /** Tiles of the video's frames for the seek bar. Videos only. */
+  storyboard?: VideoStoryboard
+  /** The video's chapters collection. Videos only. */
+  chaptersUrl?: string
+}
+
+/** A subtitle file: `lang` a BCP 47 tag, `label` its menu entry. */
+export interface LightboxTrack {
+  src: string
+  lang: string
+  label: string
 }
 
 export interface LightboxOptions {

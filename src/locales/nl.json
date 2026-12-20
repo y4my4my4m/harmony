@@ -9666,7 +9666,11 @@
     "exitPip": "Beeld-in-beeld sluiten",
     "fullscreen": "Volledig scherm",
     "exitFullscreen": "Volledig scherm sluiten",
-    "expand": "Openen in viewer"
+    "expand": "Openen in viewer",
+    "captions": "Ondertiteling",
+    "captionsOff": "Uit",
+    "captionAuto": "{label} (automatisch gegenereerd)",
+    "seekValueChapter": "{current} van {total}, {chapter}"
   },
   "share": {
     "title": "Delen naar Harmony",

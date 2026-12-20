@@ -9666,7 +9666,11 @@
     "exitPip": "Quitter l'image dans l'image",
     "fullscreen": "Plein écran",
     "exitFullscreen": "Quitter le plein écran",
-    "expand": "Ouvrir dans la visionneuse"
+    "expand": "Ouvrir dans la visionneuse",
+    "captions": "Sous-titres",
+    "captionsOff": "Désactivés",
+    "captionAuto": "{label} (générés automatiquement)",
+    "seekValueChapter": "{current} sur {total}, {chapter}"
   },
   "activities": {
     "title": "Regarder ou écouter ensemble",

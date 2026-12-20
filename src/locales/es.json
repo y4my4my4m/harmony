@@ -9666,7 +9666,11 @@
     "exitPip": "Salir de imagen en imagen",
     "fullscreen": "Pantalla completa",
     "exitFullscreen": "Salir de pantalla completa",
-    "expand": "Abrir en el visor"
+    "expand": "Abrir en el visor",
+    "captions": "Subtítulos",
+    "captionsOff": "Desactivados",
+    "captionAuto": "{label} (generados automáticamente)",
+    "seekValueChapter": "{current} de {total}, {chapter}"
   },
   "activities": {
     "title": "Ver o escuchar juntos",

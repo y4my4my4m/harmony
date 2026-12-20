@@ -27,7 +27,14 @@ watch(request, (next) => {
 
 function toItem(media: LightboxMedia): LightboxItem {
   const common = { src: media.url, alt: media.alt, name: media.name }
-  if (media.type === 'video') return { ...common, type: 'video', poster: media.poster, isGifv: media.loop === true, hls: media.hls }
+  if (media.type === 'video') {
+    return {
+      ...common, type: 'video', poster: media.poster, isGifv: media.loop === true, hls: media.hls,
+      ...(media.tracks ? { tracks: media.tracks } : {}),
+      ...(media.storyboard ? { storyboard: media.storyboard } : {}),
+      ...(media.chaptersUrl ? { chaptersUrl: media.chaptersUrl } : {}),
+    }
+  }
   if (media.type === 'audio') return { ...common, type: 'audio', poster: media.poster }
   if (media.type === 'embed') return { ...common, type: 'embed', poster: media.poster }
   return { ...common, type: 'image' }
