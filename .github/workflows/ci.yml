@@ -316,11 +316,16 @@ jobs:
           cache-dependency-path: |
             package-lock.json
             federation-backend/package-lock.json
+            bot-gateway/package-lock.json
 
       - run: npm ci
 
       - run: npm ci
         working-directory: federation-backend
+
+      # bot-commands-federated.spec.ts runs a.test's bot-gateway (e2e/specs/botGateway.ts).
+      - run: npm ci
+        working-directory: bot-gateway
 
       - run: npm run e2e:up
       - run: npm run e2e:seed

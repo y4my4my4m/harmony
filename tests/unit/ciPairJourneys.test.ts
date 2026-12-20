@@ -2,6 +2,7 @@
 /**
  * Journeys across two instances skip unless e2e/pair is up, so only CI's e2e-pair job runs them:
  * it names every such spec, and brings the pair up with the federation jobs the forum spec needs.
+ * A spec that starts a bot gateway (e2e/specs/botGateway.ts) needs bot-gateway's packages there.
  */
 import { readFileSync, readdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
@@ -11,7 +12,7 @@ import { parse } from 'yaml'
 const ROOT = resolve(__dirname, '../..')
 const SPECS = join(ROOT, 'e2e/specs')
 
-interface Step { run?: string; env?: Record<string, string> }
+interface Step { run?: string; env?: Record<string, string>; 'working-directory'?: string }
 interface Job { env?: Record<string, string>; steps: Step[] }
 const job = (parse(readFileSync(join(ROOT, '.github/workflows/ci.yml'), 'utf8')) as { jobs: Record<string, Job> }).jobs['e2e-pair']
 
@@ -34,6 +35,12 @@ describe("CI's e2e-pair job", () => {
     expect(up).toBeDefined()
     expect({ ...job.env, ...up?.env }.E2E_PAIR_JOBS).toBe('1')
     expect({ ...job.env, ...journeys?.env }.E2E_PAIR_JOBS).toBe('1')
+  })
+
+  it('installs bot-gateway when a spec starts a bot gateway', () => {
+    const gatewaySpecs = pairSpecs.filter((name) => /from '\.\/botGateway'/.test(readFileSync(join(SPECS, name), 'utf8')))
+    expect(gatewaySpecs).toContain('bot-commands-federated.spec.ts')
+    expect(job.steps.some((step) => step.run === 'npm ci' && step['working-directory'] === 'bot-gateway')).toBe(true)
   })
 
   it('a spec that needs the jobs fails without them when they are required', () => {
