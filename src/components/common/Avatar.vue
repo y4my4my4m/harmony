@@ -1,5 +1,5 @@
 <template>
-  <div class="avatar-container" :class="[sizeClass, { 'interactive': interactive }]">
+  <div class="avatar-container" :class="[sizeClass, { 'interactive': interactive, 'avatar--phone': phone }]">
     <img
       :src="avatarUrl"
       :alt="alt"
@@ -132,6 +132,8 @@ const avatarUrl = computed(() => {
 })
 
 const sizeClass = computed(() => `avatar-${props.size}`)
+/** StatusBadge draws a phone in place of the dot. */
+const phone = computed(() => props.isMobile && props.status === 'online')
 
 const lightboxOpen = ref(false)
 const fullSize = computed(() => (props.expandable && !props.editable ? getFullSizeAvatarUrl(props.src) : null))
@@ -363,40 +365,69 @@ onUnmounted(() => {
   box-sizing: border-box;
 }
 
+/*
+ * The phone: a glyph --phone-w by 1.5 times as tall, its ring --phone-ring cut out of the picture
+ * as Discord masks it, so the surface behind shows through on any background. --phone-hole is
+ * the glyph plus the ring on each side, its corner radius the glyph's plus the ring.
+ */
+.avatar-container {
+  --phone-w: 10px;
+  --phone-ring: 2px;
+  --phone-hole: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='19'%3E%3Crect width='14' height='19' rx='4'/%3E%3C/svg%3E");
+}
+
+.avatar-sm {
+  --phone-w: 10px;
+  --phone-ring: 1px;
+  --phone-hole: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='17'%3E%3Crect width='12' height='17' rx='3'/%3E%3C/svg%3E");
+}
+
+.avatar-md {
+  --phone-w: 12px;
+  --phone-ring: 2px;
+  --phone-hole: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='22'%3E%3Crect width='16' height='22' rx='4.4'/%3E%3C/svg%3E");
+}
+
+.avatar-lg {
+  --phone-w: 14px;
+  --phone-ring: 2px;
+  --phone-hole: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='18' height='25'%3E%3Crect width='18' height='25' rx='4.8'/%3E%3C/svg%3E");
+}
+
+.avatar-xl {
+  --phone-w: 16px;
+  --phone-ring: 3px;
+  --phone-hole: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='22' height='30'%3E%3Crect width='22' height='30' rx='6.2'/%3E%3C/svg%3E");
+}
+
 .avatar-status.status-phone {
-  display: flex;
-  align-items: center;
-  justify-content: center;
+  display: block;
   box-sizing: content-box;
-  border: none;
-  border-radius: 3px;
-  padding: 2px 1px;
-  background-color: var(--background-secondary);
-  width: 10px;
-  height: 15px;
+  width: var(--phone-w);
+  height: calc(var(--phone-w) * 1.5);
+  border: var(--phone-ring) solid transparent;
+  border-radius: 0;
+  padding: 0;
+  background: none;
 }
 
-/* Box of the phone glyph per avatar size; the padding is the ring the dot's border draws. */
-.avatar-sm .avatar-status.status-phone {
-  width: 8px;
-  height: 12px;
-  padding: 1px;
-}
-
-.avatar-md .avatar-status.status-phone {
-  width: 10px;
-  height: 15px;
-}
-
-.avatar-lg .avatar-status.status-phone {
-  width: 12px;
-  height: 18px;
-}
-
-.avatar-xl .avatar-status.status-phone {
-  width: 15px;
-  height: 22px;
-  padding: 3px 2px;
+/*
+ * The circle is part of the mask, not border-radius: a rounded clip draws its anti-aliased edge
+ * through the hole. Circle minus hole: subtract, -webkit-mask-composite source-out for WebKit
+ * and Chromium before 120.
+ */
+.avatar--phone .avatar-image {
+  border-radius: 0;
+  -webkit-mask-image: radial-gradient(circle closest-side, #000 98%, transparent 100%), var(--phone-hole);
+  mask-image: radial-gradient(circle closest-side, #000 98%, transparent 100%), var(--phone-hole);
+  -webkit-mask-size: 100% 100%, calc(var(--phone-w) + var(--phone-ring) * 2) calc(var(--phone-w) * 1.5 + var(--phone-ring) * 2);
+  mask-size: 100% 100%, calc(var(--phone-w) + var(--phone-ring) * 2) calc(var(--phone-w) * 1.5 + var(--phone-ring) * 2);
+  -webkit-mask-position: 0 0, right -2px bottom -2px;
+  mask-position: 0 0, right -2px bottom -2px;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  -webkit-mask-composite: source-out;
+  mask-composite: subtract;
 }
 
 .avatar-edit-btn {

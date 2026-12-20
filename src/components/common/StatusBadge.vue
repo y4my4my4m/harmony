@@ -4,8 +4,9 @@
     :data-testid="phone ? 'avatar-status-phone' : undefined"
     v-bind="labelAttrs"
   >
-    <svg v-if="phone" viewBox="0 0 24 24" fill="currentColor" class="status-phone-icon" aria-hidden="true">
-      <path d="M15.5 1h-8C6.12 1 5 2.12 5 3.5v17C5 21.88 6.12 23 7.5 23h8c1.38 0 2.5-1.12 2.5-2.5v-17C18 2.12 16.88 1 15.5 1zm-4 21c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5zm4.5-4H7V4h9v14z"/>
+    <!-- 2:3 body; the screen and the home button are holes. -->
+    <svg v-if="phone" viewBox="0 0 10 15" fill="currentColor" fill-rule="evenodd" class="status-phone-icon" aria-hidden="true">
+      <path d="M2 0h6a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H2a2 2 0 0 1-2-2V2a2 2 0 0 1 2-2zM1.6 2v8.4h6.8V2zM5 11.6a1 1 0 1 0 0 2a1 1 0 1 0 0-2z"/>
     </svg>
   </span>
 </template>
@@ -14,7 +15,8 @@
 /**
  * The presence mark beside a picture: the status dot, or a phone in its place while the user is
  * online from phones only (published_mobile, 20261205200001), as Discord draws it. Away, busy and
- * offline keep their dot. Size, ring and position belong to the parent, through status-phone.
+ * offline keep their dot. Size, ring and position belong to the parent, through status-phone;
+ * Avatar cuts the ring out of the picture (avatar--phone).
  */
 import { computed } from 'vue'
 import { useT } from '@/composables/useT'

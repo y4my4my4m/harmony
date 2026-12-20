@@ -99,6 +99,13 @@ test('bob on his phone, in the background, at his desk, and with the phone turne
     const row = await bobSeenBy(page, '1:true')
     await expect(row.locator('[data-testid="avatar-status-phone"]')).toBeVisible()
     await expect(row.locator('.avatar-status.status-online:not(.status-phone)')).toHaveCount(0)
+    // The ring is cut out of the picture, not painted, so the row's own colour shows around it.
+    const mask = await row.locator('.avatar--phone .avatar-image').evaluate((el) => {
+      const style = getComputedStyle(el) as CSSStyleDeclaration & { webkitMaskImage?: string }
+      return style.maskImage || style.webkitMaskImage || ''
+    })
+    expect(mask).toContain('data:image/svg+xml')
+    expect(await row.locator('[data-testid="avatar-status-phone"]').evaluate((el) => getComputedStyle(el).backgroundColor)).toBe('rgba(0, 0, 0, 0)')
   })
 
   await test.step('the phone goes to the background: away after two minutes, without the phone', async () => {
@@ -110,6 +117,7 @@ test('bob on his phone, in the background, at his desk, and with the phone turne
     const row = await bobSeenBy(page, '2:false')
     await expect(row.locator('.avatar-status.status-away')).toBeVisible()
     await expect(row.locator('[data-testid="avatar-status-phone"]')).toHaveCount(0)
+    await expect(row.locator('.avatar--phone')).toHaveCount(0)
 
     await setHidden(phone, false)
     await expect.poll(devices, { timeout: 15_000 }).toEqual(['mobile'])

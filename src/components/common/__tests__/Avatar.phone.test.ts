@@ -17,6 +17,21 @@ describe('Avatar phone', () => {
     expect(wrapper.findAll('.avatar-status')).toHaveLength(1)
   })
 
+  it('cuts the phone out of the picture, a solid body with the screen and button as holes', () => {
+    const wrapper = phone('online', true)
+    expect(wrapper.classes()).toContain('avatar--phone')
+    const glyph = wrapper.get('[data-testid="avatar-status-phone"] svg')
+    expect(glyph.attributes('viewBox')).toBe('0 0 10 15')
+    expect(glyph.attributes('fill-rule')).toBe('evenodd')
+    expect(glyph.get('path').attributes('d').match(/M/g)).toHaveLength(3)
+  })
+
+  it('leaves the picture whole beside a dot', () => {
+    for (const [status, isMobile] of [['away', true], ['online', false]] as const) {
+      expect(phone(status, isMobile).classes()).not.toContain('avatar--phone')
+    }
+  })
+
   it('shows the dot beside away, busy and offline, and beside online elsewhere', () => {
     for (const [status, isMobile] of [['away', true], ['busy', true], ['offline', true], ['online', false]] as const) {
       const wrapper = phone(status, isMobile)
