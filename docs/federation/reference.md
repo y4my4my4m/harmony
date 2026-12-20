@@ -128,7 +128,7 @@ An instance that serves the directory lists `server-directory` in the `capabilit
 | Instance actor | `/users/instance.actor` | `Application` | `/users/instance.actor/inbox`, which is the shared inbox | `/users/instance.actor#main-key` |
 | Chat server | `/servers/<uuid>` | `Group` | `/servers/<uuid>/inbox`; no shared inbox | `/servers/<uuid>#main-key` |
 
-Keys are 2048-bit RSA, published as PEM in `publicKey.publicKeyPem` with `owner` set to the actor id. A key pair is generated on an account's first signed request or first actor fetch, and on a chat server's first activity or first `Group` fetch.
+Keys are 2048-bit RSA, published as PEM in `publicKey.publicKeyPem` with `owner` set to the actor id. A key pair is generated at an account's sign-up, or on its first signed request or first actor fetch where it has none, and on a chat server's first activity or first `Group` fetch. First uses at the same moment share one key. An actor whose key could not be stored is served without `publicKey` and with `Cache-Control: no-store`.
 
 Usernames match `[a-zA-Z0-9_]`, so no account can take `instance.actor`. The instance actor signs forwarded reports and the instance's own fetches. Its outbox is an empty collection, and it has `manuallyApprovesFollowers: true` and `discoverable: false`. Its `streams` lists the [server directory](#server-directory), which `harmony:directory` (`@type: @id`) also names.
 

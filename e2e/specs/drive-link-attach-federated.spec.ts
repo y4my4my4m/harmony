@@ -99,6 +99,11 @@ test('Bob\'s link to a public picture reaches a.test as the picture when he may 
     await fromB.page.goto(`/chat/${serverId}/${channelId}`)
     await dismissAnnouncements(fromB.page)
     await expect(fromB.page.locator('[data-testid="message-list"]')).toBeVisible({ timeout: 30_000 })
+    // The copy reads harmony:driveLinks from its Group as it is opened; before, b.test sends the link alone.
+    await eventually(async () => {
+      const { data } = await b.admin.from('servers').select('federation_metadata').eq('id', serverId).single()
+      return (data?.federation_metadata as { drive_links?: boolean } | null)?.drive_links === true
+    }, 30_000)
     await composer(fromB.page).click()
     await composer(fromB.page).pressSequentially(link, { delay: 5 })
     await fromB.page.keyboard.press('Enter')

@@ -2284,38 +2284,8 @@ router.post(
     
     try {
       const { SignatureService } = await import('./SignatureService.js');
-      const keys = await SignatureService.generateKeyPair();
+      await SignatureService.ensureUserKeys(user_id);
 
-      // Private key is stored first and deleted again if the public key write fails.
-      const { error: privateKeyError } = await supabase
-        .from('user_private_keys')
-        .upsert({
-          user_id: user_id,
-          private_key: keys.privateKey,
-        });
-
-      if (privateKeyError) {
-        logger.error(`Failed to store private key for ${profile.username}:`, privateKeyError);
-        return res.status(500).json({ error: 'Failed to store private key' });
-      }
-
-      const { error: publicKeyError } = await supabase
-        .from('profiles')
-        .update({ public_key: keys.publicKey })
-        .eq('id', user_id);
-
-      if (publicKeyError) {
-        await supabase
-          .from('user_private_keys')
-          .delete()
-          .eq('user_id', user_id);
-        
-        logger.error(`Failed to store public key for ${profile.username}:`, publicKeyError);
-        return res.status(500).json({ error: 'Failed to store public key' });
-      }
-
-      logger.info(`Generated keys for user ${profile.username}`);
-      
       return res.json({
         success: true,
         message: 'Keys generated successfully',
@@ -2385,39 +2355,9 @@ async function serveLocalActor(res: Response, username: string): Promise<void> {
 
   // Keys are generated here when /generate-keys never ran for this profile.
   if (!profile.public_key) {
-    logger.info(`Actor ${username} missing keys, generating on-the-fly...`);
-    
     try {
       const { SignatureService } = await import('./SignatureService.js');
-      const keys = await SignatureService.generateKeyPair();
-
-      // Private key is stored first and deleted again if the public key write fails.
-      const { error: privateKeyError } = await supabase
-        .from('user_private_keys')
-        .upsert({
-          user_id: profile.id,
-          private_key: keys.privateKey,
-        });
-
-      if (!privateKeyError) {
-        const { error: publicKeyError } = await supabase
-          .from('profiles')
-          .update({ public_key: keys.publicKey })
-          .eq('id', profile.id);
-
-        if (!publicKeyError) {
-          profile.public_key = keys.publicKey;
-          logger.info(`Generated keys on-the-fly for ${username}`);
-        } else {
-          await supabase
-            .from('user_private_keys')
-            .delete()
-            .eq('user_id', profile.id);
-          logger.error(`Failed to store public key for ${username}:`, publicKeyError);
-        }
-      } else {
-        logger.error(`Failed to store private key for ${username}:`, privateKeyError);
-      }
+      profile.public_key = (await SignatureService.ensureUserKeys(profile.id)).publicKey;
     } catch (genError) {
       logger.error(`Failed to generate keys for ${username}:`, genError);
       // Non-fatal: the Actor response omits publicKey.
@@ -2430,7 +2370,8 @@ async function serveLocalActor(res: Response, username: string): Promise<void> {
   const actor = profileToActor(profile);
 
   res.setHeader('Content-Type', 'application/activity+json');
-  res.setHeader('Cache-Control', 'public, max-age=300');
+  // A kept copy without the key fails every signature of the account while it lasts.
+  res.setHeader('Cache-Control', profile.public_key ? 'public, max-age=300' : 'no-store');
   res.json(actor);
 }
 

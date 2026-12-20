@@ -140,8 +140,11 @@ test.describe('desktop', () => {
     const link = dialog.getByRole('button', { name: 'Copy image link' })
     await expect(copy).toHaveText('')
     await expect(link).toHaveText('')
-    const [a, b] = [await copy.boundingBox(), await link.boundingBox()]
-    expect(Math.round(a!.y)).toBe(Math.round(b!.y))
+    // One evaluation: the card slides up for 120 ms as it opens (emoji-info-in).
+    const tops = await dialog.locator('[data-testid="emoji-info-copy"], [data-testid="emoji-info-copy-link"]')
+      .evaluateAll((buttons) => buttons.map((button) => Math.round(button.getBoundingClientRect().top)))
+    expect(tops).toHaveLength(2)
+    expect(tops[0]).toBe(tops[1])
     expect((await dialog.boundingBox())!.height).toBeLessThan(220)
   })
 

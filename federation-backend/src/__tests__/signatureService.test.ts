@@ -275,7 +275,11 @@ describe('SignatureService', () => {
     it('a first signing that loses the race signs with the stored key and publishes its public key', async () => {
       const winner = await SignatureService.generateKeyPair()
       const { getSupabaseClient } = await import('../config/supabase.js')
-      const keyReads = [{ data: null, error: { message: 'no rows' } }, { data: { private_key: winner.privateKey }, error: null }]
+      const keyReads = [
+        { data: null, error: { message: 'no rows' } },
+        { data: null, error: null },
+        { data: { private_key: winner.privateKey }, error: null },
+      ]
       const upserts: Array<{ row: any; options: any }> = []
       const published: string[] = []
       const chain = (single: () => Promise<any>) => {
@@ -283,6 +287,7 @@ describe('SignatureService', () => {
         mock.select = vi.fn(() => mock)
         mock.eq = vi.fn(() => mock)
         mock.single = vi.fn(single)
+        mock.maybeSingle = vi.fn(single)
         return mock
       }
       ;(getSupabaseClient as any).mockReturnValue({

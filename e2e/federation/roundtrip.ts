@@ -104,6 +104,7 @@
 // member without Send Messages opens none no ChatThread settles (cases/forumStubChannel.ts).
 // A remote thread whose name the host's AutoMod blocks opens nothing (cases/threadNameAutomod.ts).
 // A post card names an author on the post's own host only (cases/linkPreviewAuthor.ts).
+// An account's first signed send and reads of its actor at once give it one key (cases/accountKeys.ts).
 // The proxy authenticates its caller with a Supabase JWT; roundtrip.ts signs
 // those itself and gateway.conf answers /auth/v1/user (auth-user-shim.sql).
 //
@@ -209,6 +210,7 @@ import { caseDeliveryLanes } from './cases/deliveryLanes.ts'
 import { caseForumReplyReadFailure } from './cases/forumReplyReadFailure.ts'
 import { caseLinkPreviewForgedId } from './cases/linkPreviewForgedId.ts'
 import { caseRoleColorForms } from './cases/roleColorForms.ts'
+import { caseAccountKeys } from './cases/accountKeys.ts'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const BACKEND_ROOT = process.env.HMFED_BACKEND_ROOT ?? path.resolve(__dirname, '../../federation-backend')
@@ -3260,6 +3262,7 @@ async function main() {
     await caseLinkPreviewAuthor({ db, peer, backendRoot: BACKEND_ROOT, assert, eq, ids: { alice: ALICE, channel: PUB_GENERAL } })
     // Next to caseLinkPreviewAuthor, whose last read of the peer's host name succeeds.
     await caseLinkPreviewForgedId({ db, peer, backendRoot: BACKEND_ROOT, assert, eq, ids: { alice: ALICE, channel: PUB_GENERAL } })
+    await caseAccountKeys({ db, localUrl, backendRoot: BACKEND_ROOT, get, assert, eq, ids: { carol: CAROL } })
     await caseThreadNameAutomod({
       db, peer, localUrl, instanceDomain: INSTANCE_DOMAIN, post, signedHeaders, assert, eq,
       ids: { remote: REMOTE, hostedServer: PRIV_SERVER, hostedChannel: PRIV_GENERAL },

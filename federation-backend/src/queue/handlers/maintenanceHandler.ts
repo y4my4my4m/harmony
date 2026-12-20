@@ -114,37 +114,7 @@ async function sweepMissingKeys(): Promise<void> {
     try {
       logger.info(`  Generating keys for: ${user.username}@${user.domain}`);
 
-      const keys = await SignatureService.generateKeyPair();
-
-      // Store private key first
-      const { error: privateKeyError } = await supabase
-        .from('user_private_keys')
-        .upsert({
-          user_id: user.id,
-          private_key: keys.privateKey,
-        });
-
-      if (privateKeyError) {
-        logger.error(`  Failed to store private key for ${user.username}:`, privateKeyError);
-        failCount++;
-        continue;
-      }
-
-      const { error: publicKeyError } = await supabase
-        .from('profiles')
-        .update({ public_key: keys.publicKey })
-        .eq('id', user.id);
-
-      if (publicKeyError) {
-        await supabase
-          .from('user_private_keys')
-          .delete()
-          .eq('user_id', user.id);
-
-        logger.error(`  Failed to store public key for ${user.username}:`, publicKeyError);
-        failCount++;
-        continue;
-      }
+      await SignatureService.ensureUserKeys(user.id);
 
       logger.info(`  ${user.username}@${user.domain}`);
       successCount++;
@@ -194,44 +164,8 @@ async function cleanupOrphanedKeys(): Promise<void> {
           logger.info(`  Cleared orphaned public key for ${user.username}`);
         }
       } else if (!user.has_public_key && user.has_private_key) {
-        // Has private key but no public key - regenerate both
-        logger.info(`  Regenerating keys for: ${user.username} (had orphaned private key)`);
-        
-        // Delete the orphaned private key first
-        await supabase
-          .from('user_private_keys')
-          .delete()
-          .eq('user_id', user.user_id);
-
-        const keys = await SignatureService.generateKeyPair();
-
-        const { error: privateKeyError } = await supabase
-          .from('user_private_keys')
-          .insert({
-            user_id: user.user_id,
-            private_key: keys.privateKey,
-          });
-
-        if (privateKeyError) {
-          logger.error(`  Failed to store new private key for ${user.username}:`, privateKeyError);
-          continue;
-        }
-
-        const { error: publicKeyError } = await supabase
-          .from('profiles')
-          .update({ public_key: keys.publicKey })
-          .eq('id', user.user_id);
-
-        if (publicKeyError) {
-          await supabase
-            .from('user_private_keys')
-            .delete()
-            .eq('user_id', user.user_id);
-          logger.error(`  Failed to store new public key for ${user.username}:`, publicKeyError);
-          continue;
-        }
-
-        logger.info(`  Regenerated keys for ${user.username}`);
+        await SignatureService.ensureUserKeys(user.user_id);
+        logger.info(`  Published the stored key of ${user.username}`);
       }
     } catch (err) {
       logger.error(`  Failed cleanup for ${user.username}:`, err);
