@@ -1,5 +1,6 @@
 /**
- * Server template documents (db_schema/migrations/20261011000001_server_templates.sql).
+ * Server template documents (db_schema/migrations/20261011000001_server_templates.sql; forums,
+ * 20261203100003_forum_templates.sql).
  *
  * parseServerTemplate mirrors server_template_canonical's structural checks so a bad file is
  * refused before upload; create_server_from_template validates again and also checks what only
@@ -23,6 +24,8 @@ export const SERVER_TEMPLATE_LIMITS = {
 /** Bits named by PERMISSION_BITS, as permission_bit_names() in SQL. */
 const PERMISSION_BIT_COUNT = Object.keys(PERMISSION_BITS).length
 const PERMISSION_MASK_MAX = 2 ** PERMISSION_BIT_COUNT - 1
+/** A _high field's mask: a bigint, as server_template_mask reads it. */
+const HIGH_MASK_MAX = BigInt('9223372036854775807')
 
 /** Permissions that make @everyone more than a member: ADMINISTRATOR, MANAGE_CHANNELS,
  *  MANAGE_ROLES, MANAGE_SERVER, KICK_MEMBERS, BAN_MEMBERS, MANAGE_MESSAGES (bits 0, 2, 3, 7, 9,
@@ -37,7 +40,9 @@ export interface ServerTemplateRole {
   name: string
   color?: string | null
   position?: number
+  /** Bits 0 to 31 as exported; the bits from 32 up are in permissions_high. */
   permissions?: string | number
+  permissions_high?: string | number
   is_default?: boolean
   is_admin?: boolean
   mentionable?: boolean
@@ -55,18 +60,31 @@ export interface ServerTemplateOverride {
   role: string
   allow?: string | number
   deny?: string | number
+  allow_high?: string | number
+  deny_high?: string | number
+}
+
+/** A forum's settings and tags (channel type 15). Emoji are unicode; a template holds no custom emoji. */
+export interface ServerTemplateForum {
+  sort?: 'activity' | 'creation'
+  layout?: 'list' | 'gallery'
+  require_tag?: boolean
+  default_reaction?: string | null
+  tags?: Array<{ name: string; emoji?: string | null; moderated?: boolean }>
 }
 
 export interface ServerTemplateChannel {
   ref: string
   name: string
   description?: string | null
+  /** 0 text, 1 voice, 15 forum. */
   type?: number
   order?: number
   slowmode_seconds?: number
   category?: string | null
   private?: boolean
   overrides?: ServerTemplateOverride[]
+  forum?: ServerTemplateForum | null
 }
 
 export interface ServerTemplate {
@@ -107,6 +125,7 @@ export type ServerTemplateErrorCode =
   | 'tooManyRoles'
   | 'tooManyCategories'
   | 'tooManyChannels'
+  | 'forumsUnsupported'
   | 'invalid'
 
 export class ServerTemplateError extends Error {
@@ -153,6 +172,38 @@ function bool(value: unknown, path: string): void {
   if (value !== undefined && value !== null && typeof value !== 'boolean') throw invalid(`${path} is true or false`)
 }
 
+function oneOf(value: unknown, path: string, allowed: readonly string[]): void {
+  if (value !== undefined && value !== null && !allowed.includes(value as string)) {
+    throw invalid(`${path} is ${allowed.join(' or ')}`)
+  }
+}
+
+/** One unicode emoji as forum_tags and forum_settings store it: 1 to 64 characters, no whitespace. */
+function emoji(value: unknown, path: string): void {
+  text(value, path, 64, false)
+  if (typeof value === 'string' && (value === '' || /\s/.test(value))) throw invalid(`${path} is one emoji`)
+}
+
+function forum(value: unknown, path: string): void {
+  if (value === undefined || value === null) return
+  if (!isObject(value)) throw invalid(`${path} is an object`)
+  oneOf(value.sort, `${path}.sort`, ['activity', 'creation'])
+  oneOf(value.layout, `${path}.layout`, ['list', 'gallery'])
+  bool(value.require_tag, `${path}.require_tag`)
+  emoji(value.default_reaction, `${path}.default_reaction`)
+  const names = new Set<string>()
+  list(value.tags, `${path}.tags`, 20).forEach((tag, i) => {
+    const tpath = `${path}.tags[${i}]`
+    if (!isObject(tag)) throw invalid(`${tpath} is an object`)
+    text(tag.name, `${tpath}.name`, 20, true)
+    const name = String(tag.name).trim().toLowerCase()
+    if (names.has(name)) throw invalid(`${path}.tags has two tags named "${String(tag.name).trim()}"`)
+    names.add(name)
+    emoji(tag.emoji, `${tpath}.emoji`)
+    bool(tag.moderated, `${tpath}.moderated`)
+  })
+}
+
 /** A permission mask as server_template_bits reads it; NaN when malformed. */
 export function readPermissionMask(value: unknown): number {
   if (value === undefined || value === null) return 0
@@ -165,6 +216,14 @@ export function readPermissionMask(value: unknown): number {
 
 function mask(value: unknown, path: string): void {
   if (Number.isNaN(readPermissionMask(value))) throw invalid(`${path} is a permission mask of bits 0 to ${PERMISSION_BIT_COUNT - 1}`)
+}
+
+function highMask(value: unknown, path: string): void {
+  if (value === undefined || value === null) return
+  const ok = typeof value === 'number'
+    ? Number.isSafeInteger(value) && value >= 0
+    : typeof value === 'string' && MASK_PATTERN.test(value) && BigInt(value) <= HIGH_MASK_MAX
+  if (!ok) throw invalid(`${path} is a permission mask`)
 }
 
 function ref(value: unknown, path: string): string {
@@ -208,6 +267,7 @@ export function validateServerTemplate(doc: unknown): asserts doc is ServerTempl
     }
     integer(role.position, `${path}.position`, -2147483647, 2147483647)
     mask(role.permissions, `${path}.permissions`)
+    highMask(role.permissions_high, `${path}.permissions_high`)
     bool(role.is_default, `${path}.is_default`)
     bool(role.is_admin, `${path}.is_admin`)
     bool(role.mentionable, `${path}.mentionable`)
@@ -234,7 +294,11 @@ export function validateServerTemplate(doc: unknown): asserts doc is ServerTempl
     claim(ref(ch.ref, `${path}.ref`), 'channel')
     text(ch.name, `${path}.name`, 100, true)
     text(ch.description, `${path}.description`, 1024, false)
-    integer(ch.type, `${path}.type`, 0, 1)
+    integer(ch.type, `${path}.type`, 0, 15)
+    if (ch.type !== undefined && ch.type !== null && ![0, 1, 15].includes(ch.type as number)) {
+      throw invalid(`${path}.type is 0, 1 or 15`)
+    }
+    if (ch.type === 15) forum(ch.forum, `${path}.forum`)
     integer(ch.order, `${path}.order`, -2147483647, 2147483647)
     integer(ch.slowmode_seconds, `${path}.slowmode_seconds`, 0, 21600)
     bool(ch.private, `${path}.private`)
@@ -252,6 +316,8 @@ export function validateServerTemplate(doc: unknown): asserts doc is ServerTempl
       seen.add(role)
       mask(o.allow, `${opath}.allow`)
       mask(o.deny, `${opath}.deny`)
+      highMask(o.allow_high, `${opath}.allow_high`)
+      highMask(o.deny_high, `${opath}.deny_high`)
     })
   })
 
@@ -276,8 +342,11 @@ export function summarizeServerTemplate(template: ServerTemplate): ServerTemplat
   }
 }
 
-/** Reads a template file's text. */
-export function parseServerTemplate(source: string): ParsedServerTemplate {
+/**
+ * Reads a template file's text. forums false: the instance lacks 'forum-channels', and its
+ * create_server_from_template takes channel types 0 and 1 only.
+ */
+export function parseServerTemplate(source: string, options: { forums?: boolean } = {}): ParsedServerTemplate {
   try {
     if (new TextEncoder().encode(source).length > SERVER_TEMPLATE_LIMITS.bytes) {
       throw new ServerTemplateError('tooLarge')
@@ -289,6 +358,9 @@ export function parseServerTemplate(source: string): ParsedServerTemplate {
       throw new ServerTemplateError('notJson')
     }
     validateServerTemplate(doc)
+    if (options.forums === false && doc.channels?.some(ch => ch.type === 15)) {
+      throw new ServerTemplateError('forumsUnsupported')
+    }
     return { ok: true, template: doc, summary: summarizeServerTemplate(doc) }
   } catch (error) {
     if (error instanceof ServerTemplateError) return { ok: false, error }

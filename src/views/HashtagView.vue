@@ -95,8 +95,9 @@ const feedKind = computed<FeedKind>(
 useFeedRealtime(feedKind, {
   onCreate: async (event) => {
     if (posts.value.some(p => p.id === event.id)) return
+    const kind = feedKind.value
     const fullPost = await activityPubService.loadPostWithAuthor(event.id)
-    if (!fullPost || posts.value.some(p => p.id === fullPost.id)) return
+    if (!fullPost || feedKind.value !== kind || posts.value.some(p => p.id === fullPost.id)) return
     // The list is ordered by tag time (post_hashtags.created_at), not post date: a new tagging is newest.
     posts.value = [fullPost as TimelinePost, ...posts.value]
   },
@@ -113,28 +114,36 @@ useFeedRealtime(feedKind, {
 // Post interactions
 const { toggleFavorite, toggleReblog, toggleBookmark } = usePostInteractions()
 
+// A load writes only while its tag is the one shown and no newer load of the list started.
+let postsSeq = 0
+
 // Methods
 const loadPosts = async () => {
-  if (!props.hashtag) return
+  const tag = props.hashtag
+  if (!tag) return
+  const seq = ++postsSeq
   
   isLoading.value = true
   loadError.value = null
   try {
-    const result = await trendingService.getPostsByHashtag(props.hashtag, { limit: 20 })
+    const result = await trendingService.getPostsByHashtag(tag, { limit: 20 })
+    if (seq !== postsSeq) return
     posts.value = result.posts
     hasMore.value = result.hasMore
     cursor.value = result.cursor
     debug.log(`Loaded ${result.posts.length} posts for #${props.hashtag}`)
   } catch (error) {
+    if (seq !== postsSeq) return
     debug.error('Failed to load hashtag posts:', error)
     loadError.value = error instanceof Error ? error.message : String(error)
   } finally {
-    isLoading.value = false
+    if (seq === postsSeq) isLoading.value = false
   }
 }
 
 const loadMorePosts = async () => {
   if (!cursor.value || isLoadingMore.value) return
+  const seq = postsSeq
   
   isLoadingMore.value = true
   try {
@@ -142,6 +151,7 @@ const loadMorePosts = async () => {
       limit: 20, 
       cursor: cursor.value 
     })
+    if (seq !== postsSeq) return
     posts.value = [...posts.value, ...result.posts]
     hasMore.value = result.hasMore
     cursor.value = result.cursor
@@ -158,8 +168,10 @@ const handleRefresh = () => {
 }
 
 const loadHashtagStats = async () => {
+  const tag = props.hashtag
   try {
-    hashtagStats.value = await trendingService.getHashtagStats(props.hashtag)
+    const stats = await trendingService.getHashtagStats(tag)
+    if (props.hashtag === tag) hashtagStats.value = stats
   } catch (error) {
     debug.error('Failed to load hashtag stats:', error)
   }
@@ -221,7 +233,10 @@ watch(() => props.hashtag, (newTag, oldTag) => {
   if (newTag && newTag !== oldTag) {
     posts.value = []
     cursor.value = null
+    hasMore.value = false
+    hashtagStats.value = null
     loadPosts()
+    loadHashtagStats()
   }
 })
 

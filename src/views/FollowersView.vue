@@ -290,9 +290,15 @@ const tabs = computed(() => [
 const personName = (user: FederatedUser) => plainDisplayName(user.display_name, user.username);
 const { polite } = useAnnouncer();
 
+// A refresh supersedes every load before it; a page lands only while its load is the newest.
+let usersLoadSeq = 0;
+
 const loadUsers = async (refresh = false) => {
-  if (isLoading.value || !targetUserId.value) return;
-  
+  const userId = targetUserId.value;
+  if (!userId || (isLoading.value && !refresh)) return;
+
+  const seq = refresh ? ++usersLoadSeq : usersLoadSeq;
+  const view = currentView.value;
   isLoading.value = true;
   try {
     const PAGE_SIZE = 20;
@@ -302,14 +308,15 @@ const loadUsers = async (refresh = false) => {
     };
 
     let result;
-    if (currentView.value === 'followers') {
-      result = await activityPubService.getFollowers(targetUserId.value, options);
-    } else if (currentView.value === 'requests') {
-      result = await activityPubService.getFollowRequests(targetUserId.value, options);
+    if (view === 'followers') {
+      result = await activityPubService.getFollowers(userId, options);
+    } else if (view === 'requests') {
+      result = await activityPubService.getFollowRequests(userId, options);
     } else {
-      result = await activityPubService.getFollowing(targetUserId.value, options);
+      result = await activityPubService.getFollowing(userId, options);
     }
-    
+    if (seq !== usersLoadSeq) return;
+
     if (refresh) {
       users.value = result;
     } else {
@@ -318,25 +325,29 @@ const loadUsers = async (refresh = false) => {
     
     hasMore.value = result.length === PAGE_SIZE;
   } catch (error) {
-    debug.error(`Failed to load ${currentView.value}:`, error);
+    if (seq !== usersLoadSeq) return;
+    debug.error(`Failed to load ${view}:`, error);
     toast.error(t('activitypub.followA11y.loadFailed'));
   } finally {
-    isLoading.value = false;
+    if (seq === usersLoadSeq) isLoading.value = false;
   }
 };
 
 const loadRequestsCount = async () => {
-  if (!isOwnProfile.value || !targetUserId.value) return;
+  const userId = targetUserId.value;
+  if (!isOwnProfile.value || !userId) return;
 
   try {
-    requestsCount.value = await activityPubService.getFollowRequestsCount(targetUserId.value);
+    const count = await activityPubService.getFollowRequestsCount(userId);
+    if (targetUserId.value === userId) requestsCount.value = count;
   } catch (error) {
     debug.error('Failed to load follow requests count:', error);
   }
 };
 
 const loadCounts = async () => {
-  if (!targetUserId.value) return;
+  const userId = targetUserId.value;
+  if (!userId) return;
 
   loadRequestsCount();
 
@@ -352,8 +363,9 @@ const loadCounts = async () => {
     const { data: userProfile, error } = await supabase
       .from('profiles')
       .select('followers_count, following_count')
-      .eq('id', targetUserId.value)
+      .eq('id', userId)
       .single();
+    if (targetUserId.value !== userId) return;
     
     if (error) {
       debug.error('Failed to load counts:', error);

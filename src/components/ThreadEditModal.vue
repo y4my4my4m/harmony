@@ -20,30 +20,36 @@
               type="text"
               class="form-input"
               maxlength="100"
-              @keydown.enter="saveChanges"
+              data-testid="thread-edit-name"
+              @keydown.enter="onNameEnter"
               @keydown.escape="closeModal"
+              @compositionstart="nameIme.compositionStart()"
+              @compositionend="nameIme.compositionEnd($event)"
+              @blur="nameIme.reset()"
               ref="nameInput"
             />
             <div class="character-count">{{ editedName.length }}/100</div>
           </div>
 
-          <div class="form-group">
+          <div v-if="canLock" class="form-group">
             <label class="checkbox-label">
               <input
                 type="checkbox"
                 v-model="editedLocked"
                 class="checkbox-input"
+                data-testid="thread-edit-lock"
               />
               <span>{{ t('chatNav.thread.lockPrevent') }}</span>
             </label>
           </div>
 
-          <div class="form-group">
+          <div v-if="canClose" class="form-group">
             <label class="checkbox-label">
               <input
                 type="checkbox"
                 v-model="editedArchived"
                 class="checkbox-input"
+                data-testid="thread-edit-archive"
               />
               <span>{{ t('chatNav.thread.archive') }}</span>
             </label>
@@ -60,6 +66,7 @@
           </button>
           <button 
             class="btn btn-primary" 
+            data-testid="thread-edit-save"
             @click="saveChanges"
             :disabled="!isValidName || isLoading"
           >
@@ -74,8 +81,11 @@
 
 <script setup lang="ts">
 import { ref, computed, watch, nextTick } from 'vue'
+import { useToast } from 'vue-toastification'
 import { debug } from '@/utils/debug'
-import { threadService } from '@/services/ThreadService'
+import { threadService, type UpdateThreadParams } from '@/services/ThreadService'
+import { useThreadModeration } from '@/composables/useThreadModeration'
+import { createImeKeyFilter } from '@/utils/editorShortcuts'
 import type { Thread } from '@/types'
 import { useI18n } from 'vue-i18n'
 
@@ -92,6 +102,9 @@ interface Emits {
 const props = defineProps<Props>()
 const emit = defineEmits<Emits>()
 const { t } = useI18n()
+const toast = useToast()
+// Lock is MANAGE_THREADS only; the author renames and closes (guard_thread_client_write).
+const { canLock, canClose } = useThreadModeration(() => props.thread)
 
 const editedName = ref('')
 const editedLocked = ref(false)
@@ -111,13 +124,14 @@ const saveChanges = async () => {
   if (!props.thread || !isValidName.value || isLoading.value) return
   
   const trimmedName = editedName.value.trim()
-  
-  const hasChanges = 
-    trimmedName !== props.thread.name ||
-    editedLocked.value !== (props.thread.locked ?? false) ||
-    editedArchived.value !== (props.thread.archived ?? false)
-  
-  if (!hasChanges) {
+
+  // A field left as it is is not written.
+  const changes: UpdateThreadParams = {}
+  if (trimmedName !== props.thread.name) changes.name = trimmedName
+  if (canLock.value && editedLocked.value !== (props.thread.locked ?? false)) changes.locked = editedLocked.value
+  if (canClose.value && editedArchived.value !== (props.thread.archived ?? false)) changes.archived = editedArchived.value
+
+  if (!Object.keys(changes).length) {
     closeModal()
     return
   }
@@ -125,21 +139,27 @@ const saveChanges = async () => {
   isLoading.value = true
   
   try {
-    const updatedThread = await threadService.updateThread(props.thread.id, {
-      name: trimmedName,
-      locked: editedLocked.value,
-      archived: editedArchived.value
-    })
+    // A refused or failed write answers null; the dialog keeps the edits.
+    const updatedThread = await threadService.updateThread(props.thread.id, changes)
     
     if (updatedThread) {
       emit('updated', updatedThread)
       closeModal()
+    } else {
+      toast.error(t('chatNav.thread.saveFailed'))
     }
   } catch (error) {
     debug.error('Failed to update thread:', error)
+    toast.error(t('chatNav.thread.saveFailed'))
   } finally {
     isLoading.value = false
   }
+}
+
+// Enter that commits an input method's conversion stays in the field (ImeKeyFilter).
+const nameIme = createImeKeyFilter()
+const onNameEnter = (event: KeyboardEvent) => {
+  if (!nameIme.isImeKey(event)) void saveChanges()
 }
 
 // Watch for thread changes to reset form

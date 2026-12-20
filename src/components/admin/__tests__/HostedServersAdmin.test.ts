@@ -33,6 +33,17 @@ async function stub(name: string) {
 vi.mock('@/components/common/Icon.vue', () => stub('Icon'))
 vi.mock('@/components/common/LoadingSpinner.vue', () => stub('LoadingSpinner'))
 vi.mock('@/components/common/Avatar.vue', () => stub('Avatar'))
+// Names render through DisplayName; the stub prints the id it resolves and its fallback.
+vi.mock('@/components/DisplayName.vue', async () => {
+  const { defineComponent, h } = await import('vue')
+  return {
+    default: defineComponent({
+      name: 'DisplayName',
+      props: { userId: String, fallback: String },
+      setup: (props) => () => h('span', { class: 'display-name', 'data-user-id': props.userId }, props.fallback),
+    }),
+  }
+})
 vi.mock('@/components/common/BaseModal.vue', async () => {
   const { defineComponent, h } = await import('vue')
   return {
@@ -111,6 +122,13 @@ describe('HostedServersAdmin', () => {
     expect(rows[0].text()).toContain('1 from other instances')
     expect(rows[1].text()).toContain('Suspended')
     expect(rows[1].text()).toContain('Reason: spam wave')
+  })
+
+  it('draws the owner\'s name through DisplayName, by their id', async () => {
+    const w = await mountAdmin()
+    const owner = w.find('[data-testid="hosted-server-row"] .hosted-meta .display-name')
+    expect(owner.attributes('data-user-id')).toBe('o1')
+    expect(owner.text()).toBe('Olivia')
   })
 
   it('suspends as staff after listing what members will see', async () => {

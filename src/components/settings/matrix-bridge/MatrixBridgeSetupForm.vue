@@ -8,6 +8,7 @@
     <div class="db-field bot-field">
       <label class="db-label" :for="`${uid}-bot`">{{ t('matrixBridge.setup.bot') }}</label>
       <select :id="`${uid}-bot`" v-model="botId" class="db-select" :disabled="busy" data-testid="matrix-setup-bot">
+        <!-- eslint-disable-next-line vue/no-restricted-syntax -- option text is plain; it cannot hold a rendered name -->
         <option v-for="install in installs" :key="install.bot_id" :value="install.bot_id">{{ install.bot_display_name }}</option>
       </select>
     </div>

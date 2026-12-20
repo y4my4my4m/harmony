@@ -198,7 +198,8 @@
                 </template>
                 <video
                   ref="videoRef"
-                  :src="currentSrc"
+                  v-hls="{ src: scriptedHls, onFail: () => currentHls && hlsFailed.add(currentHls) }"
+                  :src="videoSrc"
                   :poster="isAudio ? undefined : currentPoster"
                   :aria-label="mediaLabel"
                   class="media-content media-video"
@@ -231,7 +232,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, ref, watch, onMounted, onBeforeUnmount } from 'vue';
+import { computed, nextTick, reactive, ref, watch, onMounted, onBeforeUnmount } from 'vue';
+import vHls from '@/directives/hlsDirective';
+import { hlsByScript, nativeHls } from '@/utils/nativeHls';
 import { useT } from '@/composables/useT';
 import Icon from '@/components/common/Icon.vue';
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue';
@@ -261,7 +264,7 @@ interface ItemFields { src: string; alt?: string; name?: string; unavailable?: b
 export type LightboxItem =
   | string
   | (ItemFields & { type?: 'image' })
-  | (ItemFields & { type: 'video'; poster?: string; isGifv?: boolean })
+  | (ItemFields & { type: 'video'; poster?: string; isGifv?: boolean; hls?: string })
   | (ItemFields & { type: 'audio'; poster?: string })
   | (ItemFields & { type: 'embed'; poster?: string })
   | (ItemFields & { type: 'pdf' })
@@ -343,6 +346,24 @@ const currentSrc = computed(() => {
 });
 /** The source is not known yet (a private object still signing); a file card reads none. */
 const pending = computed(() => !isFile.value && !currentSrc.value);
+
+const hlsHere = nativeHls();
+const hlsScript = hlsByScript();
+/** Playlists hls.js failed on: their items play `src`. */
+const hlsFailed = reactive(new Set<string>());
+const currentHls = computed(() => {
+  const item = currentItem.value;
+  return typeof item === 'object' && item.type === 'video' ? item.hls ?? null : null;
+});
+/** The current video's playlist, played through hls.js (v-hls). */
+const scriptedHls = computed(() =>
+  hlsScript && currentHls.value && !hlsFailed.has(currentHls.value) ? currentHls.value : null,
+);
+/** The element's `src`: the playlist where HLS is native, none while hls.js plays it. */
+const videoSrc = computed(() => {
+  if (scriptedHls.value) return undefined;
+  return (hlsHere && currentHls.value) || currentSrc.value;
+});
 const currentName = computed(() => {
   const item = currentItem.value;
   return item && typeof item === 'object' && item.name ? item.name : '';

@@ -41,7 +41,7 @@ An error response is a JSON object with an `error` message. Some errors add fiel
 | `401` | `Invalid Authorization header format. Expected: Bot TOKEN` | The header is not `Bot <token>`. |
 | `401` | `Invalid or expired token` | The token is unknown, revoked or expired, or the bot is inactive. |
 | `403` | `Missing permission: <permission>` | The installation lacks the permission, the bot is not installed in the server, or the channel does not exist. |
-| `403` | `Channel not visible to this bot` | The bot holds the permission but cannot see the channel. Also sent when the visibility lookup fails. |
+| `403` | `Channel not visible to this bot` | The bot holds the permission but cannot see the channel. A read also answers it when the visibility lookup fails. |
 | `403` | `Missing permission in this channel: <permission>` | The bot sees the channel, and @everyone's override there denies the permission's bit. |
 | `403` | `Bot not in server`, `Bot not in guild`, `Bot is not in this server` | No active installation in the server (server read routes). |
 | `403` | `Blocked by the server's AutoMod` | The server's AutoMod dropped the message. `code` is `AUTOMOD_BLOCKED`. Sending the same message again meets the same rule. |
@@ -54,6 +54,7 @@ An error response is a JSON object with an `error` message. Some errors add fiel
 | `500` | varies | A database error, including constraint violations. A body that is not valid JSON, or is over 10 MB, answers `Internal server error`. |
 | `502` | varies | A Discord emoji, sound or sticker file could not be downloaded or stored. |
 | `503` | `Token verification unavailable` | The token lookup failed on the server. Retry. |
+| `503` | `Channel access unavailable` | A write whose channel, installation or permissions could not be read. Nothing is changed; send again. An interaction callback cannot be sent again: see [Respond](/build/commands#respond). |
 
 Where [Permissions and rate limits](/build/permissions-rate-limits#channel-access) describes a channel check, the `403` messages above are the ones it produces.
 
@@ -90,6 +91,12 @@ Access levels: **Token** needs any valid bot token. **Installed** needs an activ
 | `GET` | [`/channels/{channel.id}/threads/lookup`](#look-up-a-bridged-thread) | `read_messages`, Discord bridge | Find the thread paired with a Discord thread |
 | `GET` | [`/threads/{thread.id}`](#get-thread) | `read_messages` | Read a thread |
 | `PUT` | [`/threads/{thread.id}/discord`](#pair-a-thread-with-a-discord-thread) | `read_messages`, Discord bridge | Record the Discord thread a bridge created for a thread |
+| `PATCH` | [`/threads/{thread.id}`](#update-a-bridged-thread) | `read_messages`, Discord bridge | Rename, close, lock, pin or tag a thread the bot's bridge paired |
+| `GET` | [`/channels/{channel.id}/forum`](#get-forum) | `read_messages` | Read a forum's settings and tags |
+| `PATCH` | [`/channels/{channel.id}/forum`](#update-forum) | `read_messages`, `manage_channels`, Discord bridge | Change the settings of a forum the bot's bridge pairs |
+| `POST` | [`/channels/{channel.id}/forum/tags`](#create-forum-tag) | `read_messages`, `manage_channels`, Discord bridge | Add a tag to a forum the bot's bridge pairs |
+| `PATCH` | [`/channels/{channel.id}/forum/tags/{tag.id}`](#update-forum-tag) | `read_messages`, `manage_channels`, Discord bridge | Change a forum tag |
+| `DELETE` | [`/channels/{channel.id}/forum/tags/{tag.id}`](#delete-forum-tag) | `read_messages`, `manage_channels`, Discord bridge | Delete a forum tag |
 | `GET` | [`/servers/{server.id}`](#get-server) | Installed | Read a server |
 | `GET` | [`/servers/{server.id}/members`](#list-members) | Installed | List a server's members |
 | `GET` | [`/servers/{server.id}/channels`](#list-channels) | Installed | List a server's channels |
@@ -148,6 +155,7 @@ REST routes return this object. It is a subset of the gateway's [message event o
 | `thread_id` | UUID or `null` | Thread the message is in. |
 | `author` | object or `null` | `id`, `username`, `display_name`, `avatar` (absolute URL, omitted when unset), `bot`. |
 | `content` | string | The `text` parts joined with single spaces. |
+| `content_raw` | array | The stored [message parts](#message-parts), as in the [event object](/build/gateway#message-create): attachments stored on the instance carry a signed `url`, valid for at least six days and 23 hours, and still images a `render_url`. Empty for soft-deleted and end-to-end encrypted messages. See below for where it appears. |
 | `reply_to` | UUID or `null` | |
 | `timestamp` | ISO 8601 | Creation time. |
 | `edited_timestamp` | ISO 8601 | Time of the last content edit; equal to `timestamp` until the content is edited. |
@@ -155,7 +163,7 @@ REST routes return this object. It is a subset of the gateway's [message event o
 | `is_system` | boolean | `true` for a notice the server generates; see [System messages](/build/gateway#system-messages). |
 | `metadata` | object | |
 
-REST message objects have no `content_raw` or `mention_everyone`. `author` is the account that wrote the row: for a relayed Discord message it is the bridge bot, and for a webhook message the webhook's hidden bot.
+`content_raw` is on the objects of [Get channel messages](#get-channel-messages), [Get message](#get-message) and [Look up a bridged message](#look-up-a-bridged-message), from gateways listing `message_parts` in their [capabilities](/build/gateway#ready) (Harmony 1.9.10). The objects that answer a send or an edit have none. REST message objects have no `mention_everyone`. `author` is the account that wrote the row: for a relayed Discord message it is the bridge bot, and for a webhook message the webhook's hidden bot.
 
 ### Message parts
 
@@ -260,7 +268,7 @@ Edits and silent content patches apply the same check.
 | `content` | string or array | A string becomes one `text` part. An array is the message's [parts](#message-parts). |
 | `embeds` | object[] | Each object is appended as an `embed` part and kept only if it is a valid one. |
 | `reply_to` | UUID | Message this one replies to, in this channel. A message that no longer exists is not an error: the message is sent without the reply. |
-| `thread_id` | UUID | Post in this thread of the channel. |
+| `thread_id` | UUID | Post in this thread of the channel. The ID of a forum post of the bot that was [removed without a first message](#create-thread) opens that post again. |
 | `metadata` | object | Stored with the message; see below. |
 
 ```json
@@ -284,9 +292,13 @@ Returns `201` with the [message object](#message-object). The instance then fetc
 |---|---|---|
 | `400` | `Cannot send an empty message` | No part is left after the checks above. |
 | `400` | `thread_id is not a thread of this channel` | |
+| `500` | `Thread unavailable` | The thread could not be read. Nothing is stored, and a forum post the bot opened stays; send again. |
+| `400` | `A forum takes messages in its posts: send with thread_id` | `code` is `FORUM_POST_REQUIRED`. A message to a forum without `thread_id`. |
 | `400` | `reply_to names a message in another channel` | `code` is `REPLY_OUT_OF_SCOPE`. |
 | `409` | `That Discord message id is taken in this channel` | `code` is `DISCORD_MESSAGE_ID_TAKEN`: another bot's message holds `metadata.discord_message_id`. Final; do not retry. |
-| `403` | `Thread is locked` | |
+| `403` | `Missing permission in this channel: send_messages_in_threads` | A reply in a thread where @everyone's override on the channel denies Send Messages in Threads. Send Messages takes its place for a message of a bot whose bridge relays the channel, whose author was allowed on their platform, for a reply to an [interaction](/build/commands), whose member was allowed to run it there, and for a bot's first message in a forum post it opened, as a member's in their own post. |
+| `503` | `Bridge registration unavailable` | A reply in a thread that lacks Send Messages in Threads, from a bot whose bridge could not be read. Nothing is stored; send again. |
+| `403` | `Thread is locked` | The bot does not hold Manage Threads in the channel, or the message is relayed: sent by a bridge bot, or naming a relayed author (`discord_user`, `bridge_source`, `bridge_author`). An installation with `manage_channels` holds Manage Threads, unless @everyone's override on the channel denies it. A refused message leaves a forum post the bot opened in place. |
 | `403` | `Blocked by the server's AutoMod` | `code` is `AUTOMOD_BLOCKED`. |
 | `400` | `Message text exceeds the instance limit of …` | Text over the length limit. |
 
@@ -333,6 +345,7 @@ The bot needs `send_messages` and `attach_files` in the channel; see [Channel ac
 | `limit` | 50 | Number of messages, at most 100. A larger value returns 100; a value that is not a whole number uses the default. |
 | `before` | | ISO 8601 timestamp. Only messages created before it. |
 | `after` | | ISO 8601 timestamp. Only messages created after it. |
+| `thread_id` | | UUID of a thread of the channel. Only that thread's messages; a value that is not a UUID names no thread and returns none. Gateways listing `message_parts` (Harmony 1.9.10); an older one ignores it. |
 
 Returns an array of [message objects](#message-object), newest first, with or without `after`. The result includes the messages of the channel's threads, soft-deleted messages and end-to-end encrypted messages; the message object has no field that marks the last two. Authors are resolved for members and bots.
 
@@ -449,7 +462,7 @@ Removes the bot's reactions with that emoji from the message. An optional body `
 
 ## Threads
 
-A thread's messages carry the parent channel's `channel_id` and the thread's `thread_id`. Writing in a thread follows the parent channel's `send_messages` access.
+A thread's messages carry the parent channel's `channel_id` and the thread's `thread_id`. Writing in a thread takes the installation's `send_messages` and, in the channel, Send Messages in Threads, which `send_messages` carries unless @everyone's override denies it, or Send Messages for a bot whose bridge relays the channel and a reply to an interaction; see [Create message](#create-message). Changing the bot's own message there takes either.
 
 ### Thread object
 
@@ -460,8 +473,12 @@ A thread's messages carry the parent channel's `channel_id` and the thread's `th
 | `parent_message_id` | UUID | The message the thread hangs off; for a standalone thread, its "started a thread" notice. |
 | `name` | string | |
 | `archived` | boolean | |
-| `locked` | boolean | A locked thread refuses new messages from bots. |
+| `auto_archived` | boolean | Closed by Harmony's inactivity timer, the thread's auto-archive duration after its last message or state change. A person's close is `false`. |
+| `locked` | boolean | A locked thread takes messages only from members and bots that hold Manage Threads in the channel, and no relayed message. |
 | `created_at` | ISO 8601 | |
+| `applied_tags` | UUID[] | A forum post's tags, as IDs of the forum's tags; empty outside a forum. |
+| `pinned` | boolean | The forum's pinned post. A forum pins at most one. |
+| `auto_archive_duration` | integer | Minutes without a message after which Harmony closes the thread: `60`, `1440`, `4320` or `10080`. |
 | `discord_thread_id` | string or `null` | The Discord thread the calling bot's bridge on that server paired with this thread. |
 
 ### Create thread
@@ -476,26 +493,46 @@ A thread's messages carry the parent channel's `channel_id` and the thread's `th
 | `discord_user` | object | With `discord_thread_id`: the Discord member who started the thread, `{ "id", "username", "display_name", "avatar_url" }`. The notice names them. |
 | `created_at` | string | With `discord_thread_id`: when the Discord thread was created, ISO 8601. |
 | `starter_discord_user_id` | string | With `discord_thread_id`: the Discord ID of the author of the message the thread starts on, when Harmony has no copy of it. |
+| `applied_tags` | UUID[] | In a forum: up to 5 of its tag IDs. Ignored outside a forum. |
+| `auto_archive_duration` | integer | `60`, `1440`, `4320` or `10080` minutes; `1440` by default. A bridge sends its thread's, so the thread idles out on both platforms together. Outside a forum another value is ignored. |
+| `message` | object | In a forum: the post's first message, `{ "content", "embeds", "metadata" }` as in [Create message](#create-message). Ignored outside a forum. |
+
+Outside a forum a thread needs Create Public Threads in the channel, as a member's; the installation's `send_messages` carries it unless @everyone's override denies it. The thread of a bot whose bridge relays the channel takes Send Messages in its place: the member who started it was allowed to on their platform.
+
+In a [forum](/use/forums) the thread is a post, which needs Send Messages in the forum. It takes no `message_id`. `applied_tags` may not name a moderated tag, and a forum that requires a tag requires one; a bridge's thread (`discord_thread_id`) takes the forum's tags it names, as its platform applied them, moderated ones only when the bot holds Manage Threads in the forum (others are dropped).
+
+The server's AutoMod judges a thread's title as a message of the bot: a blocked title answers `403` `AUTOMOD_BLOCKED` and opens no thread. A bridge's thread (`discord_thread_id`) opens instead, titled `Thread`, so the replies relayed into it arrive; AutoMod records the one block.
+
+A post's first message is `message`, or the bot's next message sent with the post's `thread_id`. With `message` the post and the message are stored together: a message that Create message would refuse answers with that status and error, and no post is left. Without it, the post is removed while it holds no message: at once when a message the bot sends to it is refused, otherwise 10 minutes after it opened. The ID of a removed post stays the bot's for 30 days: a message sent with it opens the post again, with the title and tags it had, or goes to the post the Discord thread is paired with by then.
 
 A Discord thread is titled `Thread`, and its notice names no member, when the member who started it opted out of the bridge or opted back in after `created_at`. It is titled `Thread` too when the author of its starter message (the message at `message_id`, else `starter_discord_user_id`, written when the thread's ID says) opted out, or opted back in after writing it.
 
 The server posts a system notice with no author, `metadata.type` `thread_created`, `actor_bot_id` the bot, `thread_id` and `thread_name`. A standalone thread hangs off that notice, which also carries `metadata.standalone: true`.
 
-A message holds one thread: when `message_id` already has one, it is returned and no notice is posted. With `discord_thread_id`, the call is idempotent for the bot's bridge: a Discord thread already paired returns its thread.
+A message holds one thread: when `message_id` already has one, it is returned and no notice is posted. With `discord_thread_id`, the call is idempotent for the bot's bridge: a Discord thread already paired returns its thread, or answers `409` when that thread is in another channel.
 
-Returns `201` with the [thread object](#thread-object), also when an existing thread is returned.
+Returns `201` with the [thread object](#thread-object), also when an existing thread is returned. With `message`, the object carries `message`, the stored [message object](#message-object).
 
 | Status | `error` | Cause |
 |---|---|---|
-| `400` | `name is required`, `message_id must be a message id`, `discord_thread_id must be a Discord snowflake` | |
+| `400` | `name is required`, `message_id must be a message id`, `discord_thread_id must be a Discord snowflake`, `applied_tags must be at most 5 forum tag ids`, `auto_archive_duration must be 60, 1440, 4320 or 10080`, `A forum post opens without a parent message` | |
+| `400` | `message must be an object` | |
+| varies | the errors of [Create message](#create-message) | `message` was refused. |
+| `403` | `Missing permission in this channel: create_public_threads` | A thread outside a forum where @everyone's override on the channel denies Create Public Threads, and for a bot whose bridge relays the channel Send Messages too. |
+| `503` | `Channel unavailable` | The channel could not be read. Nothing is opened; send again. |
+| `503` | `Bridge registration unavailable` | A thread outside a forum that lacks Create Public Threads, from a bot whose bridge could not be read. Nothing is opened; send again. |
+| `400` | a sentence; `code` `FORUM_TAG_UNKNOWN`, `FORUM_TAG_LIMIT` or `FORUM_TAG_REQUIRED` | A tag is not the forum's, more than five, or none where the forum requires one. |
+| `403` | a sentence; `code` `FORUM_TAG_MODERATED` | A moderated tag. |
+| `403` | `Blocked by the server's AutoMod` | `code` is `AUTOMOD_BLOCKED`. The server's AutoMod blocked a post's title. |
 | `403` | `The channel is not bridged by this bot` | `discord_thread_id` from a bot whose bridge does not relay the channel. |
 | `404` | `Message not found in this channel` | `message_id` is not a message of this channel, or is itself in a thread. |
+| `409` | `The Discord thread is paired with a thread of another channel` | `discord_thread_id` is paired with a thread outside this channel. |
 
 ### Get thread
 
 `GET /threads/{thread.id}`
 
-Returns the [thread object](#thread-object). A thread that does not exist, or whose channel the bot cannot read, answers `404` `Thread not found`. A bridge reads `Thread` as the `name` of a thread whose creator, or the author of its starter message, [opted out](/build/bridges#member-opt-out) of its platform, on every route that answers a thread.
+Returns the [thread object](#thread-object). A thread that does not exist, or whose channel the bot cannot read, answers `404` `Thread not found`; one that cannot be read, `500` `Thread unavailable`. A bridge reads `Thread` as the `name` of a thread whose creator, or the author of its starter message, [opted out](/build/bridges#member-opt-out) of its platform, on every route that answers a thread. While those members' bridge privacy cannot be read, these routes answer a bridge `500`: it never reads `Thread` for a name that was not checked.
 
 ### Look up a bridged thread
 
@@ -519,6 +556,125 @@ Only the bridge bot of a channel its bridge relays. The first pair stands: the s
 | `403` | `The channel is not bridged by this bot` |
 | `404` | `Thread not found` |
 | `409` | `Thread is already paired` |
+
+### Update a bridged thread
+
+`PATCH /threads/{thread.id}`
+
+| Field | Type | Description |
+|---|---|---|
+| `name` | string | Trimmed and cut to 100 characters. |
+| `archived` | boolean | Close or reopen the thread. |
+| `locked` | boolean | A locked thread refuses replies except from members and bots that hold Manage Threads. |
+| `pinned` | boolean | Forum posts only. Pinning a post unpins the forum's other one. |
+| `applied_tags` | UUID[] | Forum posts only. Up to 5 of the forum's tag IDs; replaces the post's tags. Moderated tags are allowed, and a forum's `require_tag` does not apply: the other platform decided. |
+| `auto_archive_duration` | integer | `60`, `1440`, `4320` or `10080` minutes. |
+| `discord_user` | object | With `name`: the Discord member who started the thread, `{ "id" }`. |
+
+Send any of the fields. Only the Discord bridge that paired the thread changes it, and only on a server hosted by this instance: a copy's thread follows its host. A change of `archived`, `locked`, `pinned` or `applied_tags` also needs Manage Threads in the channel, as a member's; an installation with `manage_channels` holds it unless @everyone's override denies it. A field sent with the value the thread has changes nothing and needs no permission. Returns the [thread object](#thread-object). The change reaches the channel's readers as [`THREAD_UPDATE`](/build/gateway#thread-update), the calling bridge included.
+
+A `name` is stored as `Thread` when the member who started the Discord thread, or the author of the message it is on, opted out of the bridge. The starter is the one `discord_user` names, else the one the thread's notice names. A thread titled `Thread` whose notice names no starter keeps that title unless `discord_user` names one who did not opt out. The other fields of the request apply either way.
+
+The server's AutoMod judges a new `name` as a message of the bot: a blocked name answers `403` `AUTOMOD_BLOCKED`.
+
+| Status | `error` | Cause |
+|---|---|---|
+| `400` | `Send at least one of name, archived, locked, pinned, applied_tags, auto_archive_duration`, `Thread name must be 1 to 100 characters`, `… must be a boolean`, `auto_archive_duration must be 60, 1440, 4320 or 10080` | |
+| `400` | a sentence; `code` `THREAD_NOT_FORUM_POST`, `FORUM_TAG_LIMIT` or `FORUM_TAG_UNKNOWN` | `pinned` or `applied_tags` outside a forum; more than five tags; a tag of another forum. |
+| `403` | `The channel is not bridged by this bot` | The bot's bridge does not relay the channel. |
+| `403` | a sentence; `code` `BRIDGE_THREAD_NOT_PAIRED` or `FORUM_REMOTE` | Another bridge paired the thread, or none did; the thread belongs to a copy. |
+| `403` | a sentence; `code` `MANAGE_THREADS_REQUIRED` | A lock, close, pin or tag change without Manage Threads in the channel. |
+| `403` | `Blocked by the server's AutoMod` | `code` is `AUTOMOD_BLOCKED`. The server's AutoMod blocked the name. |
+| `404` | `Thread not found` | No such thread, or the bot cannot read its channel. |
+
+## Forums
+
+A forum is a channel of type `15` whose messages are all in its posts, which are [threads](#threads). Forums exist on Harmony 1.9.10 and later; a gateway listing the [capability](/build/gateway#identify) `bridge_forums` answers the routes below and sends [`THREAD_UPDATE`](/build/gateway#thread-update) and [`FORUM_UPDATE`](/build/gateway#forum-update).
+
+### Forum object
+
+| Field | Type | Description |
+|---|---|---|
+| `channel_id` | UUID | |
+| `require_tag` | boolean | A member's new post needs a tag. |
+| `default_sort` | string | `activity` or `creation`. |
+| `default_layout` | string | `list` or `gallery`. |
+| `default_reaction_emoji` | string or `null` | A unicode emoji offered on each post. |
+| `default_reaction_emoji_id` | UUID or `null` | A server emoji offered on each post. |
+| `tags` | [tag object](#forum-tag-object)[] | In position order; at most 20. |
+
+### Forum tag object
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | UUID | |
+| `name` | string | 1 to 20 characters, unique in the forum regardless of case. |
+| `emoji` | string or `null` | A unicode emoji. |
+| `emoji_id` | UUID or `null` | A server emoji; never set together with `emoji`. |
+| `moderated` | boolean | Only members who manage threads apply or remove it. |
+| `position` | integer | |
+
+### Get forum
+
+`GET /channels/{channel.id}/forum`
+
+Returns the [forum object](#forum-object). `404` `Forum not found` for a channel that is not a forum or that the bot cannot read.
+
+### Update forum
+
+`PATCH /channels/{channel.id}/forum`
+
+| Field | Type | Description |
+|---|---|---|
+| `require_tag` | boolean | A member's new post needs a tag. |
+| `default_sort` | string | `activity` or `creation`. |
+| `default_layout` | string | `list` or `gallery`. |
+| `default_reaction_emoji` | string or `null` | A unicode emoji, 1 to 64 characters without whitespace; replaces a server emoji. `null` clears it. |
+
+Send any of the fields; others are ignored. Only a Discord bridge that pairs the forum, on a server hosted by this instance, installed with `manage_channels` and holding Manage Channels in the forum (@everyone's override can deny it there), as a member editing the forum's settings. `/bridge clone-server` copies a Discord forum's settings this way. Returns `200` with the [forum object](#forum-object); the forum's readers get [`FORUM_UPDATE`](/build/gateway#forum-update).
+
+| Status | `error` | Cause |
+|---|---|---|
+| `400` | `Send at least one of require_tag, default_sort, default_layout, default_reaction_emoji`, `Channel is not a forum` | |
+| `400` | a sentence; `code` `FORUM_SETTING_INVALID` | A value the setting does not take, or a `default_reaction_emoji` that is not one emoji. |
+| `403` | `The channel is not bridged by this bot` | The bot's bridge does not relay the forum. |
+| `403` | `Missing permission in this channel: manage_channels` | The installation lacks `manage_channels`, or @everyone's override denies Manage Channels in the forum. |
+| `403` | a sentence; `code` `BRIDGE_CHANNEL_NOT_PAIRED`, `MANAGE_CHANNELS_REQUIRED` or `FORUM_REMOTE` | No bridge of the bot pairs the forum; the bot lost Manage Channels there; the forum belongs to a copy. |
+| `404` | `Forum not found` | The bot cannot read the channel. |
+
+### Create forum tag
+
+`POST /channels/{channel.id}/forum/tags`
+
+| Field | Type | Description |
+|---|---|---|
+| `name` | string | Required. |
+| `emoji` | string or `null` | A unicode emoji. |
+| `moderated` | boolean | Default `false`. |
+
+Only a Discord bridge that pairs the forum, on a server hosted by this instance, installed with `manage_channels` and holding Manage Channels in the forum (@everyone's override can deny it there), as a member editing the forum's tags. The tag goes after the others. Returns `201` with the [tag object](#forum-tag-object); the forum's readers get [`FORUM_UPDATE`](/build/gateway#forum-update).
+
+### Update forum tag
+
+`PATCH /channels/{channel.id}/forum/tags/{tag.id}`
+
+Any of `name`, `emoji` and `moderated`, as above. A unicode `emoji` replaces a server emoji. Returns `200` with the [tag object](#forum-tag-object).
+
+### Delete forum tag
+
+`DELETE /channels/{channel.id}/forum/tags/{tag.id}`
+
+Returns `204`, also for a tag already gone. Posts that carried the tag lose it.
+
+| Status | `error` | Cause |
+|---|---|---|
+| `400` | `Send at least one of name, emoji, moderated`, `Channel is not a forum` | |
+| `400` | a sentence; `code` `FORUM_TAG_NAME`, `FORUM_TAG_EMOJI` or `FORUM_TAGS_LIMIT` | A name not 1 to 20 characters; an emoji that is not one; a 21st tag. |
+| `403` | `The channel is not bridged by this bot` | The bot's bridge does not relay the forum. |
+| `403` | `Missing permission in this channel: manage_channels` | The installation lacks `manage_channels`, or @everyone's override denies Manage Channels in the forum. |
+| `403` | a sentence; `code` `BRIDGE_CHANNEL_NOT_PAIRED`, `MANAGE_CHANNELS_REQUIRED` or `FORUM_REMOTE` | No bridge of the bot pairs the forum; the bot lost Manage Channels there; the forum belongs to a copy. |
+| `404` | `Forum not found`, `Tag not found` | The bot cannot read the channel; no such tag in the forum. |
+| `409` | a sentence; `code` `FORUM_TAG_DUPLICATE` | Another tag of the forum has the name. |
 
 ## Servers
 
@@ -720,7 +876,7 @@ Returns roles ordered by `position`, highest first: `id`, `name`, `color`, `posi
 | Field | Type | Description |
 |---|---|---|
 | `name` | string | Required. Trimmed and cut to 100 characters. |
-| `color` | string or `null` | |
+| `color` | string or `null` | A CSS colour, stored as hex: `#rgb`, `#rrggbb`, `#rrggbbaa`, a named colour, `rgb()`, `hsl()`, or Discord's integer. Anything else is stored as `null`. |
 | `position` | integer | Default `0`. Must be below the bot's position limit. |
 | `permissions` | string or number | Bitmask. A value that does not parse is stored as `0`. |
 | `mentionable` | boolean | Default `true`. |

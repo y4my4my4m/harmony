@@ -63,6 +63,9 @@ export const CAPABILITIES = [
   // Bot slash commands: get_channel_bot_commands, invoke_bot_command, get_my_bot_interactions, the
   // bot_interaction:update user event and messages.metadata.interaction (20261110400001).
   'bot-commands',
+  // Slash commands in channels of copies, through their hosts: POST /bot-commands/remote/list and
+  // /remote/invoke, remote_bot_interactions in get_my_bot_interactions (20261220100001).
+  'bot-commands-federation',
   // Voice occupancy announced by the database: trigger z_voice_participants_joined and
   // voice_channel_announce. The voice-channels and voice-channel topics take no client's send
   // (20261110100001).
@@ -83,6 +86,16 @@ export const CAPABILITIES = [
   // heartbeat_dm_call, leave_dm_call and the call-membership broadcast on dm-call:<conversation>
   // (20261201100001). An app on an older instance reads membership from presence.
   'dm-call-membership',
+  // Bots as message authors, many per request: get_bot_authors (20261204100001). An app on an older
+  // instance reads each bot through get_bot_profile.
+  'bot-authors',
+  // presence_heartbeat takes p_platform and p_idle; profiles.presence_show_mobile (20261205200001).
+  // An app on an older instance sends the three-argument call, with away as status 2.
+  'presence-platforms',
+  // Forum channels: channels.type 15, forum_settings, forum_tags, create_forum_post,
+  // list_forum_posts and permission bit 32, MANAGE_THREADS (20261203100001). On an older instance
+  // create_channel takes type 15 unchecked and MANAGE_CHANNELS moderates threads.
+  'forum-channels',
 ] as const;
 
 export type Capability = (typeof CAPABILITIES)[number];

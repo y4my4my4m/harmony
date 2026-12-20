@@ -18,9 +18,6 @@ vi.mock('../config/index.js', () => ({
 vi.mock('../utils/logger.js', () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }))
-vi.mock('../middleware/errorHandler.js', () => ({
-  asyncHandler: (fn: any) => (req: any, res: any, next: any) => fn(req, res, next).catch(next),
-}))
 vi.mock('../services/BlockedInstancesCache.js', () => ({
   BlockedInstancesCache: { isBlocked: (host: string) => host === 'blocked.test' },
 }))
@@ -47,6 +44,7 @@ const THREAD_IN: Record<string, string> = {
   [PRIV_RESTRICTED]: uuid(0xe004),
 }
 const REMOTE_THREAD = uuid(0xe005)
+const COPY_POST = uuid(0xe008) // in REMOTE_CHANNEL, opened here by alice
 const FOREIGN_THREAD = uuid(0xe006) // in PUB_OPEN, opened on another instance
 
 const ACTORS = {
@@ -55,6 +53,9 @@ const ACTORS = {
   nop: 'https://remote.test/users/nop',
   vip: 'https://remote.test/users/vip',
   blocked: 'https://blocked.test/users/vip',
+  host: 'https://host.test/users/instance.actor',
+  hostUser: 'https://host.test/users/carol',
+  hostGroup: `https://host.test/servers/${REMOTE}`,
 } as const
 type Caller = 'unsigned' | 'badsig' | keyof typeof ACTORS
 const CALLERS: Caller[] = ['unsigned', 'badsig', 'stranger', 'instance', 'blocked', 'nop', 'vip']
@@ -91,7 +92,7 @@ const db: Record<string, any[]> = {
   servers: [
     { id: PUB, public: true, is_local_server: true, federation_enabled: true },
     { id: PRIV, public: false, is_local_server: true, federation_enabled: true },
-    { id: REMOTE, public: true, is_local_server: false },
+    { id: REMOTE, public: true, is_local_server: false, ap_id: `https://host.test/servers/${REMOTE}`, host_domain: 'host.test', federation_domain: 'host.test' },
     { id: CLOSED, public: true, is_local_server: true, federation_enabled: false },
   ],
   channels: [
@@ -105,12 +106,14 @@ const db: Record<string, any[]> = {
   threads: [
     ...Object.entries(THREAD_IN).map(([channelId, id]) => threadRow(id, channelId)),
     threadRow(REMOTE_THREAD, REMOTE_CHANNEL, { ap_id: `https://host.test/threads/${REMOTE_THREAD}` }),
+    threadRow(COPY_POST, REMOTE_CHANNEL, { applied_tags: ['tag-1'] }),
     threadRow(CLOSED_THREAD, CLOSED_OPEN),
     threadRow(FOREIGN_THREAD, PUB_OPEN, { ap_id: `https://remote.test/threads/${FOREIGN_THREAD}`, created_by: 'profile-vip' }),
   ],
   messages: [
     ...Object.values(THREAD_IN).map((id) => ({ id: `parent-${id}`, metadata: {} })),
     { id: `parent-${FOREIGN_THREAD}`, metadata: { ap_id: 'https://remote.test/messages/p' } },
+    { id: `parent-${COPY_POST}`, metadata: {} },
   ],
   profiles: [
     { id: 'alice', username: 'alice', federated_id: 'https://harmony.test/users/alice', is_local: true },
@@ -137,6 +140,9 @@ const rpc = vi.fn(async (name: string, args: any) => {
     error: null,
   }
 })
+
+// Tables whose reads answer with an error, as a database that does not answer.
+let failing = new Set<string>()
 
 // `alias:table!<table>_<fk>_fkey(cols)` embeds the row whose id is the fk column.
 function withEmbeds(table: string, select: string, row: any): any {
@@ -170,7 +176,8 @@ function query(table: string) {
     eq: (col: string, val: unknown) => { filters.push((r) => r[col] === val); return q },
     order: (col: string, opts?: { ascending?: boolean }) => { sorts.push([col, opts?.ascending !== false]); return q },
     range: (from: number, to: number) => { window = [from, to]; return q },
-    maybeSingle: () => Promise.resolve({ data: rows()[0] ?? null, error: null }),
+    maybeSingle: () => Promise.resolve(failing.has(table)
+      ? { data: null, error: { message: `${table} not read` } } : { data: rows()[0] ?? null, error: null }),
     then: (resolve: any, reject: any) =>
       Promise.resolve(head ? { count: rows().length, data: null, error: null } : { data: rows(), error: null })
         .then(resolve, reject),
@@ -198,10 +205,12 @@ vi.mock('../activitypub/SignatureService.js', async () => {
 })
 
 const { default: threadRouter } = await import('../activitypub/threadRoutes.js')
+const { errorHandler } = await import('../middleware/errorHandler.js')
 
 function app() {
   const a = express()
   a.use('/', threadRouter)
+  a.use(errorHandler)
   return a
 }
 
@@ -222,6 +231,7 @@ function readable(channelId: string, caller: Caller): boolean {
 const isPublicChannel = (channelId: string) => SERVER_OF[channelId] === PUB && EVERYONE[PUB].includes(channelId)
 
 beforeEach(() => {
+  failing = new Set()
   verifySignature.mockClear()
   rpc.mockClear()
 })
@@ -270,6 +280,39 @@ describe('GET /threads/:id', () => {
       expectHidden(await get(`/threads/${CLOSED_THREAD}`, caller))
       expectHidden(await get(`/channels/${CLOSED_OPEN}/threads`, caller))
     }
+  })
+
+  it('serves a thread opened here in a remote server\'s copy to a signer on that server\'s host, and to nobody else', async () => {
+    const res = await get(`/threads/${COPY_POST}`, 'host')
+    expect(res.status).toBe(200)
+    expect(res.headers['cache-control']).toBe('private, no-store')
+    expect(res.body).toMatchObject({
+      type: 'ChatThread',
+      id: `https://harmony.test/threads/${COPY_POST}`,
+      context: `https://host.test/servers/${REMOTE}/channels/${REMOTE_CHANNEL}`,
+      attributedTo: 'https://harmony.test/users/alice',
+      'harmony:appliedTags': ['tag-1'],
+    })
+    for (const caller of ['unsigned', 'badsig', 'stranger', 'instance', 'vip', 'hostUser'] as const) {
+      expectHidden(await get(`/threads/${COPY_POST}`, caller))
+    }
+    expectHidden(await get(`/threads/${REMOTE_THREAD}`, 'host'))
+    expect((await get(`/threads/${COPY_POST}`, 'hostGroup')).status).toBe(200)
+  })
+
+  it('answers 503 when the thread, its channel or the copy\'s server could not be read; an absent thread stays 404', async () => {
+    for (const [table, caller, id] of [
+      ['threads', 'host', COPY_POST], ['channels', 'host', COPY_POST], ['servers', 'host', COPY_POST],
+      ['threads', 'vip', THREAD_IN[PRIV_OPEN]], ['channels', 'vip', THREAD_IN[PRIV_OPEN]],
+    ] as const) {
+      failing = new Set([table])
+      const res = await get(`/threads/${id}`, caller)
+      expect([table, caller, res.status]).toEqual([table, caller, 503])
+      expect(res.headers['cache-control']).toBeUndefined()
+    }
+    failing = new Set()
+    expectHidden(await get(`/threads/${UNKNOWN}`, 'host'))
+    expect((await get(`/threads/${COPY_POST}`, 'host')).status).toBe(200)
   })
 
   it('serves ActivityPub only', async () => {

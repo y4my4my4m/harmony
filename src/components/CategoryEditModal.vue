@@ -90,7 +90,7 @@
                 v-if="!permissionsFailed"
                 v-model:selected-role-id="selectedRoleId"
                 :roles="roles"
-                :groups="CATEGORY_PERMISSION_GROUPS"
+                :groups="permissionGroups"
                 :state="roleState"
                 :dirty-role-ids="dirtyRoleIds"
                 :loading="false"
@@ -136,7 +136,7 @@ import { uid } from '@/utils/a11y/focus'
 import CategoryPrivacyFields from '@/components/CategoryPrivacyFields.vue'
 import PermissionRoleEditor, { type RolePermissionState } from '@/components/PermissionRoleEditor.vue'
 import type { TriState } from '@/components/ChannelPermissionTriState.vue'
-import { CATEGORY_PERMISSION_GROUPS } from '@/services/channelPermissionGroups'
+import { CATEGORY_PERMISSION_GROUPS, categoryPermissionGroups } from '@/services/channelPermissionGroups'
 import {
   applyPrivacy,
   getCategoryOverrides,
@@ -201,6 +201,7 @@ const privacy = computed<CategoryPrivacy>({
 })
 
 const EDITABLE: Permission[] = CATEGORY_PERMISSION_GROUPS.flatMap(g => g.permissions.map(p => p.key))
+const permissionGroups = computed(() => categoryPermissionGroups())
 const bitOf = (perm: Permission) => BigInt(1) << BigInt(PERMISSION_BITS[perm])
 const roleTarget = (roleId: string) => ({ target_type: 'role' as const, role_id: roleId, user_id: null })
 

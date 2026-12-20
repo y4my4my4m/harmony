@@ -91,6 +91,9 @@ interface EmojiMetadata {
 
 // Held outside state so it is not serialized or reactive.
 let cleanupInterval: ReturnType<typeof setInterval> | null = null;
+// Advances at reset (sign-out). A load begun under an earlier value writes nothing: its rows are
+// the signed-out account's.
+let cacheGeneration = 0;
 
 export const useEmojiCacheStore = defineStore('emojiCache', {
   state: () => ({
@@ -187,14 +190,16 @@ export const useEmojiCacheStore = defineStore('emojiCache', {
   actions: {
     async initialize(userServerIds: string[]) {
       if (this.isInitialized) return;
-      
+
       debug.log('Initializing emoji cache system...');
-      
+      const generation = cacheGeneration;
+
       try {
         await this.fetchAllServerMetadata(userServerIds);
-        
+
         await this.loadEmojisForServers(userServerIds);
-        
+        if (generation !== cacheGeneration) return;
+
         this.setupRealtimeSubscriptions();
         
         this.scheduleCleanup();
@@ -222,12 +227,14 @@ export const useEmojiCacheStore = defineStore('emojiCache', {
       debug.log('Initializing emoji cache system (selective loading)...');
       debug.log(`Priority servers: ${priorityServerIds.length}, Background: ${backgroundServerIds.length}`);
       
+      const generation = cacheGeneration;
       try {
         const allRequestedIds = [...priorityServerIds, ...backgroundServerIds];
         const hydratedServerIds: string[] = [];
 
         try {
           const cachedServers = await getAllCachedServerEmojis();
+          if (generation !== cacheGeneration) return;
           for (const cached of cachedServers) {
             if (allRequestedIds.includes(cached.serverId)) {
               this.updateServerCache(
@@ -253,9 +260,11 @@ export const useEmojiCacheStore = defineStore('emojiCache', {
           debug.log(`Loading ${priorityMissing.length} priority servers from network...`);
           await this.loadEmojisForServers(priorityMissing);
         }
-        
+        if (generation !== cacheGeneration) return;
+
         if (backgroundMissing.length > 0) {
           setTimeout(async () => {
+            if (generation !== cacheGeneration) return;
             debug.log(`Loading ${backgroundMissing.length} background servers from network...`);
             await this.loadEmojisForServers(backgroundMissing);
           }, 1000);
@@ -263,6 +272,7 @@ export const useEmojiCacheStore = defineStore('emojiCache', {
 
         if (hydratedServerIds.length > 0) {
           setTimeout(async () => {
+            if (generation !== cacheGeneration) return;
             debug.log(`Revalidating ${hydratedServerIds.length} cached servers...`);
             // rebuildResolvedEmojis skips stale caches, so marking these stale
             // would blank every hydrated group until the refetch lands.
@@ -323,6 +333,7 @@ export const useEmojiCacheStore = defineStore('emojiCache', {
       }
 
       serversToUpdate.forEach(id => this._loadingServerIds.add(id));
+      const generation = cacheGeneration;
 
       try {
         debug.log(`Loading emojis for ${serversToUpdate.length} servers`);
@@ -340,6 +351,7 @@ export const useEmojiCacheStore = defineStore('emojiCache', {
           debug.error('Emoji load failed, keeping existing caches:', error);
           return;
         }
+        if (generation !== cacheGeneration) return;
 
         for (const serverId of serversToUpdate) {
           const server = serverDetails.get(serverId);
@@ -351,7 +363,7 @@ export const useEmojiCacheStore = defineStore('emojiCache', {
         // Rebuild resolved emojis
         this.rebuildResolvedEmojis();
       } finally {
-        serversToUpdate.forEach(id => this._loadingServerIds.delete(id));
+        if (generation === cacheGeneration) serversToUpdate.forEach(id => this._loadingServerIds.delete(id));
       }
     },
 
@@ -464,6 +476,7 @@ export const useEmojiCacheStore = defineStore('emojiCache', {
         Date.now() - this._personalEmojiLoadedAt < this.maxCacheAge
       if (fresh && !force) return
 
+      const generation = cacheGeneration;
       try {
         const requests: Promise<{ data: Emoji[] | null }>[] = [
           // Instance category: only LOCAL (and admin-imported, re-hosted) emoji.
@@ -499,6 +512,7 @@ export const useEmojiCacheStore = defineStore('emojiCache', {
         const ownEmojis = userEmojis.filter((e) => (e as any).is_ai_generated !== true);
 
         await this.followPersonalGroupLabels();
+        if (generation !== cacheGeneration) return;
         const labels = this._personalGroupLabels;
 
         this.updateServerCache(PERSONAL_EMOJI_GROUPS.ai, aiEmojis, labels[PERSONAL_EMOJI_GROUPS.ai], false);
@@ -907,7 +921,9 @@ export const useEmojiCacheStore = defineStore('emojiCache', {
       }
     },
 
+    /** Sign-out: nothing of the account's servers or personal emoji stays, loads under way included. */
     reset() {
+      cacheGeneration++;
       if (cleanupInterval !== null) {
         clearInterval(cleanupInterval);
         cleanupInterval = null;
@@ -920,11 +936,13 @@ export const useEmojiCacheStore = defineStore('emojiCache', {
       this.isInitialized = false;
       this.lastGlobalUpdate = null;
       this.pendingInvalidations.clear();
+      this._pendingEmojiLoads = null;
+      this._loadingServerIds.clear();
       this.cacheHits = 0;
       this.cacheMisses = 0;
       this._personalEmojiLoadedAt = 0;
       this._personalEmojiProfileId = null;
-      
+
       debug.log('Emoji cache reset');
     },
   },

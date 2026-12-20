@@ -27,7 +27,7 @@ const currentServer = vi.hoisted(() => ({ value: {} as Record<string, unknown> }
 vi.mock('@/stores/useServerChannel', () => ({ useServerChannelStore: () => ({ currentServer: currentServer.value }) }))
 vi.mock('@/stores/useInstanceSettings', () => ({ useInstanceSettingsStore: () => ({ settings: { domain: 'here.test' } }) }))
 vi.mock('@/components/DisplayName.vue', () => ({
-  default: defineComponent({ props: { userId: String }, setup: (p) => () => h('span', NAMES[p.userId!] ?? '?') }),
+  default: defineComponent({ props: { userId: String, fallback: String }, setup: (p) => () => h('span', NAMES[p.userId!] ?? p.fallback ?? '?') }),
 }))
 vi.mock('@/components/messages/CallJoinButton.vue', () => ({
   default: defineComponent({ setup: () => () => h('button', { class: 'join-call' }, 'Join') }),

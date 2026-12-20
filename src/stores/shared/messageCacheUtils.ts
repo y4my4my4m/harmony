@@ -18,6 +18,9 @@ export interface MessageCacheEntry {
 // fetch size.
 export const MAX_CACHED_MESSAGES = 200
 
+/** Age, in ms, below which the first open of a prefetched page re-reads none of its rows. */
+export const PREFETCH_CURRENT_MS = 10_000
+
 // Trims a backgrounded conversation to its newest MAX_CACHED_MESSAGES.
 // Arrays are created_at-ascending; the drop is from the front.
 // Not for the on-screen conversation: the store renders this array.
@@ -83,12 +86,33 @@ export function placeStoredRow(arr: Message[], pendingId: string, stored: Messag
   return true
 }
 
+/**
+ * A newest page followed by the pending and failed rows of the entry it replaces, which exist on this
+ * client only. A row whose message the page holds (id, client_nonce) is dropped. At the end, whatever
+ * their time: a first row older than the page would be the next older page's cursor.
+ */
+export function withPendingOf(page: Message[], replaced: Pick<MessageCacheEntry, 'messages'> | undefined): Message[] {
+  const unsent = (replaced?.messages ?? []).filter((m) => {
+    const nonce = m.metadata?.client_nonce
+    return isPending(m) && !page.some((row) => row.id === m.id || (!!nonce && row.metadata?.client_nonce === nonce))
+  })
+  return [...page, ...unsent]
+}
+
 export function isCacheEntryFresh(
   entry: Pick<MessageCacheEntry, 'lastFetchedAt'> | undefined,
   validityMs: number
 ): boolean {
   if (!entry) return false
   return Date.now() - entry.lastFetchedAt.getTime() < validityMs
+}
+
+/**
+ * Marks an entry that lacks rows of a Realtime gap: the next open reads the page. Live rows still
+ * land in it, and an older page loaded into it leaves it expired.
+ */
+export function expireCacheEntry(entry: Pick<MessageCacheEntry, 'lastFetchedAt'> | undefined): void {
+  if (entry) entry.lastFetchedAt = new Date(0)
 }
 
 // Drops the least-recently-fetched entry once the cache exceeds maxSize.

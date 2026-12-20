@@ -208,8 +208,10 @@ export async function caseApInbound(ctx: ApInboundContext): Promise<void> {
       eq(videoRow?.ap_type, 'Video', 'a PeerTube Video is stored as a post')
       assert(textOf(videoRow?.content).includes('A video') && textOf(videoRow?.content).includes('the description'),
         'with its name and description', textOf(videoRow?.content))
-      assert(videoRow?.content?.some((p: any) => p.type === 'url' && p.url === `${video}/watch`), 'a link to its page', videoRow?.content)
-      eq(videoRow?.media_attachments?.[0]?.url, 'https://media.example/thumb-large.jpg', 'and its largest thumbnail')
+      eq(videoRow?.media_attachments?.[0]?.type, 'Video', 'its attachment is the video')
+      eq(videoRow?.media_attachments?.[0]?.url, `${video}/master.m3u8`, 'played from its playlist')
+      eq(videoRow?.media_attachments?.[0]?.preview_url, 'https://media.example/thumb-large.jpg', 'with its largest thumbnail as the poster')
+      eq(videoRow?.content?.some((p: any) => p.type === 'url'), false, 'and no page link beside the player')
       eq(videoRow?.url, `${video}/watch`, 'whose url is the watch page')
 
       const mapped = `${peer.base}/notes/map-${crypto.randomUUID()}`

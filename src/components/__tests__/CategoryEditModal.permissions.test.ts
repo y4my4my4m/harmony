@@ -19,6 +19,7 @@ const { confirmMock, setTemplateMock, updateCategoryMock, overrides, roleIdsMock
 }))
 
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
+vi.mock('@/services/instanceCapabilities', () => ({ hasCapability: () => true }))
 vi.mock('vue-toastification', () => ({ useToast: () => ({ success: vi.fn(), error: toastError }) }))
 vi.mock('@/utils/debug', () => ({ debug: { log: vi.fn(), warn: vi.fn(), error: vi.fn() } }))
 vi.mock('@/composables/useDialog', () => ({ useDialog: () => ({ titleId: 'category-edit-title' }) }))

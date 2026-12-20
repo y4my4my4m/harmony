@@ -16,10 +16,10 @@ Server members with Manage Server change the flags under **Server settings** →
 | Flag | Label in the app | Allows | Role bits it counts as |
 |---|---|---|---|
 | `read_messages` | **Read messages** (required) | Receiving message and reaction events; reading messages and threads | `VIEW_CHANNEL`, `READ_MESSAGE_HISTORY` |
-| `send_messages` | **Send messages** (required) | Posting, editing its own messages, silent patches, metadata merges, threads, typing | `SEND_MESSAGES` |
+| `send_messages` | **Send messages** (required) | Posting, editing its own messages, silent patches, metadata merges, threads, typing | `SEND_MESSAGES`, `SEND_MESSAGES_IN_THREADS`, `CREATE_PUBLIC_THREADS` |
 | `add_reactions` | **Add reactions** | Adding and removing its own reactions | `ADD_REACTIONS` |
 | `manage_messages` | **Manage messages** | Deleting messages written by others | `MANAGE_MESSAGES` |
-| `manage_channels` | **Manage channels** | Creating channels and categories, moving channels, editing categories, writing channel permission overrides | `MANAGE_CHANNELS` |
+| `manage_channels` | **Manage channels** | Creating channels and categories, moving channels, editing categories, writing channel permission overrides, a forum's tags and settings, writing in locked threads (relayed messages excepted), locking, closing, pinning and tagging a bridged thread | `MANAGE_CHANNELS`, `MANAGE_THREADS` |
 | `manage_roles` | **Manage roles** | Creating, editing and deleting roles within its reach, and giving them to and taking them from members; see [Role writes](#role-writes) | `MANAGE_ROLES` |
 | `attach_files` | **Attach files** | Uploading files to post; see [Upload a file](/build/rest#upload-a-file) | `ATTACH_FILES` |
 | `mention_everyone` | Not shown | Keeping @everyone and @here as mentions, and notifying through any role | `MENTION_EVERYONE` |
@@ -56,7 +56,12 @@ Every request addressed by a channel, message or thread needs a channel the bot 
 | Action | Flag | Channel bit |
 |---|---|---|
 | Receive message and reaction events; read messages, threads, bridged lookups | `read_messages` | `VIEW_CHANNEL` (seeing the channel) |
-| Create, edit, silently patch or merge metadata on a message; create a thread; trigger typing | `send_messages` | `SEND_MESSAGES` |
+| Create, edit, silently patch or merge metadata on a message; create a forum post; trigger typing | `send_messages` | `SEND_MESSAGES` |
+| Edit, silently patch or merge metadata on a message in a thread | `send_messages` | `SEND_MESSAGES_IN_THREADS` or `SEND_MESSAGES` |
+| Reply in a thread (`SEND_MESSAGES` takes its place for a bot whose bridge relays the channel, a reply to an interaction and the first message of a forum post the bot opened) | `send_messages` | `SEND_MESSAGES_IN_THREADS` |
+| Create a thread outside a forum (`SEND_MESSAGES` takes its place for a bot whose bridge relays the channel) | `send_messages` | `CREATE_PUBLIC_THREADS` |
+| Write in a locked thread; lock, close, pin or tag a bridged thread | `send_messages`, or none for a bridged thread | `MANAGE_THREADS` |
+| Write a forum's tags or settings | `manage_channels` | `MANAGE_CHANNELS` |
 | Delete another author's message | `manage_messages` | `MANAGE_MESSAGES` |
 | Delete the bot's own message | none | `VIEW_CHANNEL` (seeing the channel) |
 | Add or remove a reaction | `add_reactions` | `ADD_REACTIONS` |
@@ -70,7 +75,10 @@ A refused request answers `403`:
 |---|---|
 | `Missing permission: <flag>` | The installation lacks the flag, the bot is not installed in the channel's server, or the channel does not exist. The message read routes answer `Missing permission: read_messages` for every refusal. |
 | `Channel not visible to this bot` | The bot holds the flag but cannot see the channel. |
-| `Missing permission in this channel: <flag>` | The bot sees the channel, and @everyone's override there denies the flag's bit. |
+| `Missing permission in this channel: <flag>` | The bot sees the channel, and @everyone's override there denies the flag's bit. A thread reply names `send_messages_in_threads`, a thread outside a forum `create_public_threads`. |
+| `Thread is locked` | A message in a locked thread from a bot without `MANAGE_THREADS` there, or a relayed message: one from a bridge bot or naming a relayed author. |
+
+A write whose check could not be read answers `503` `Channel access unavailable`; send it again.
 
 ## Permissions by route
 
@@ -85,6 +93,8 @@ A refused request answers `403`:
 | `add_reactions` and channel access | `PUT` and `DELETE /messages/{message.id}/reactions/{emoji}` |
 | `manage_channels` in the server | `POST /servers/{server.id}/channels`, `PATCH /channels/{channel.id}`, `POST /servers/{server.id}/categories`, `PATCH /servers/{server.id}/categories/{category.id}`, `PUT /channels/{channel.id}/permission-overrides`, `DELETE /channels/{channel.id}/permission-overrides/role/{role.id}` |
 | `manage_roles` in the server | `POST`, `PATCH`, `DELETE /servers/{server.id}/roles…` |
+| Being the bot of the forum's Discord bridge, with `manage_channels` and `MANAGE_CHANNELS` in the forum | `PATCH /channels/{channel.id}/forum`, `POST /channels/{channel.id}/forum/tags`, `PATCH` and `DELETE /channels/{channel.id}/forum/tags/{tag.id}` |
+| Being the bot of the Discord bridge that paired the thread; `MANAGE_THREADS` in the channel for a lock, close, pin or tag change | `PATCH /threads/{thread.id}` |
 | Being the bot of the server's Discord bridge | `GET /servers/{server.id}/emojis/discord`, `POST /servers/{server.id}/emojis/discord`, `DELETE /servers/{server.id}/emojis/{emoji.id}`, `GET /servers/{server.id}/sounds`, `POST /servers/{server.id}/sounds/discord`, `DELETE /servers/{server.id}/sounds/{sound.id}`, `PUT /threads/{thread.id}/discord`, and a `discord_thread_id` on `POST /channels/{channel.id}/threads` |
 | A valid token | `GET`, `PUT`, `POST /commands`, `DELETE /commands/{command.id}` |
 | An interaction sent to this bot; for a public answer, `send_messages` and channel access too | `POST /interactions/{interaction.id}/callback`, `PATCH /interactions/{interaction.id}/response`, `POST /interactions/{interaction.id}/followups` |

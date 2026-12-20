@@ -178,13 +178,14 @@ function clamp(n: number, min: number, max: number) {
   return Math.min(max, Math.max(min, n))
 }
 
+/** #rrggbb in lower case, or null. The alpha of #rrggbbaa is dropped: the picker has none. */
 function normalizeHex(input: string): string | null {
   if (!input) return null
   let h = input.trim().replace(/^#/, '')
   if (/^[0-9a-fA-F]{3}$/.test(h)) {
     h = h.split('').map((c) => c + c).join('')
   }
-  if (/^[0-9a-fA-F]{6}$/.test(h)) return `#${h.toLowerCase()}`
+  if (/^([0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(h)) return `#${h.slice(0, 6).toLowerCase()}`
   return null
 }
 
@@ -298,7 +299,7 @@ const onHexInput = () => {
 
 const commitHexInput = () => {
   const n = normalizeHex(hexInput.value)
-  if (n) {
+  if (n && n !== localColor.value) {
     setFromHex(n)
   } else {
     hexInput.value = localColor.value

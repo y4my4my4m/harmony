@@ -5,7 +5,7 @@
 --
 -- Local roles, all on server_1:
 --   pending  status 'pending'
---   carol    role Mods: MANAGE_CHANNELS server-wide, VIEW_CHANNEL and SEND_MESSAGES on #mods
+--   carol    role Mods: MANAGE_CHANNELS and MANAGE_THREADS server-wide, VIEW_CHANNEL and SEND_MESSAGES on #mods
 --   eve      role Admins: ADMINISTRATOR
 --   frank    member override on #mods allowing VIEW_CHANNEL and SEND_MESSAGES
 --   gina     role Mods, member override on #mods denying VIEW_CHANNEL
@@ -37,9 +37,9 @@ INSERT INTO public.user_servers (user_id, server_id, status) VALUES
   ('f4010000-0000-0000-0000-0000000000a4', '55555555-0000-0000-0000-000000000005', 'accepted'),
   ('f4010000-0000-0000-0000-0000000000a5', '55555555-0000-0000-0000-000000000005', 'accepted');
 
--- Bits: 0 ADMINISTRATOR, 1 VIEW_CHANNEL, 2 MANAGE_CHANNELS, 12 SEND_MESSAGES.
+-- Bits: 0 ADMINISTRATOR, 1 VIEW_CHANNEL, 2 MANAGE_CHANNELS, 12 SEND_MESSAGES, 32 MANAGE_THREADS.
 INSERT INTO public.server_roles (id, server_id, name, position, permissions) VALUES
-  ('f4050000-0000-0000-0000-000000000001', '55555555-0000-0000-0000-000000000005', 'Mods40', 10, 4),
+  ('f4050000-0000-0000-0000-000000000001', '55555555-0000-0000-0000-000000000005', 'Mods40', 10, 4294967300),
   ('f4050000-0000-0000-0000-000000000002', '55555555-0000-0000-0000-000000000005', 'Admins40', 20, 1);
 
 INSERT INTO public.user_roles (user_id, role_id, server_id) VALUES
@@ -240,7 +240,7 @@ SELECT isnt_empty($q$SELECT 1 FROM public.thread_members WHERE thread_id = 'f404
     'a role allowed VIEW_CHANNEL reads the hidden thread''s members');
 SELECT isnt_empty(
     $q$UPDATE public.threads SET locked = true WHERE id = 'f4040000-0000-0000-0000-000000000001' RETURNING id$q$,
-    'MANAGE_CHANNELS locks another member''s thread');
+    'MANAGE_THREADS locks another member''s thread');
 SELECT throws_ok($q$SELECT public.create_thread('f4030000-0000-0000-0000-000000000001', 'mods followup')$q$,
     'P0001', 'Thread already exists for this message',
     'create_thread refuses a second thread on a message');

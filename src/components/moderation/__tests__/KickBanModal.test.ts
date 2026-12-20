@@ -50,6 +50,10 @@ vi.mock('@/components/common/Avatar.vue', async () => {
   const { defineComponent, h: render } = await import('vue')
   return { default: defineComponent({ name: 'Avatar', render: () => render('span') }) }
 })
+vi.mock('@/components/DisplayName.vue', async () => {
+  const { defineComponent, h: render } = await import('vue')
+  return { default: defineComponent({ name: 'DisplayName', props: ['userId', 'fallback'], setup: (p) => () => render('span', { class: 'display-name' }, p.fallback) }) }
+})
 
 enableAutoUnmount(afterEach)
 

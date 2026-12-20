@@ -72,11 +72,11 @@ describe('outbound', () => {
 
   it('cancels a queued retry without sending it', async () => {
     switches.outbound = false
-    const delivered = await (DeliveryQueue as any).deliverActivity({
+    const outcome = await (DeliveryQueue as any).deliverActivity({
       id: 'q1', activity_data: { type: 'Create' }, target_inbox_url: 'https://peer.test/inbox',
       sender_id: 'sender', actor_username: null, attempts: 1, max_attempts: 5, next_attempt_at: new Date().toISOString(),
     })
-    expect(delivered).toBe(false)
+    expect(outcome).toBe('failed')
     expect(safeFetch).not.toHaveBeenCalled()
     expect(updated).toContainEqual(expect.objectContaining({ status: 'cancelled', error_message: 'Outbound federation is off' }))
   })

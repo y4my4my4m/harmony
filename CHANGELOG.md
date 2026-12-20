@@ -7,6 +7,372 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [1.9.10] - 2026-12-20
+
+### Added
+
+- **Bot commands work in servers hosted on other instances.** In a server you joined from another
+  Harmony instance, typing `/` lists its bots' commands, and running one works as it does for that
+  instance's own members: the bot answers you, privately or in the channel under "*your name* used
+  /catch". Before, the list was empty there and `/catch` went out as text. Bots see which instance
+  you are on. Both instances need 1.9.10.
+- **Forum channels.** **Create channel** offers **Forum**: a channel of posts, each with a title, up
+  to five tags and a first message (images, files, GIFs and stickers included), and its own replies.
+  Posts are listed by latest activity or by date posted, as a list or a gallery of their first
+  images, with a tag filter, a search over titles and first messages, the forum's post guidelines,
+  one pinned post at the top and closed posts below. **Edit channel** → **Forum** sets up to 20 tags
+  with an emoji each, moderated tags that only members who can manage threads apply, a tag every new
+  post needs, a default reaction drawn on every post, and the default order and layout. Posting needs
+  **Send Messages**, replying **Send Messages in Threads**; roles, overrides, bans, timeouts, AutoMod,
+  slow mode and server rules apply as in any channel, and a refused first message leaves no post.
+  Bots' slash commands work in a post's replies. Search finds a post by its first message only for
+  members who can read that message.
+  Members on other Harmony instances read, post and reply with their titles and tags; an instance
+  without forums shows a text channel whose posts open as threads. See [Forums](https://docs.mony.lol/use/forums)
+  and [Forum channels](https://docs.mony.lol/run/forums).
+- **Manage Threads permission.** Locks, pins, closes, renames and deletes other members' threads and
+  forum posts, and applies moderated tags, as on Discord. Roles and channel overrides that held
+  **Manage Channels** hold it too after the update. A thread's author renames, closes and reopens it
+  while it is unlocked, and deletes it while it is unlocked and holds only their own messages; a
+  refused delete says why. Deleting a forum post through its hidden "started a thread" line follows
+  the same rule. An app older than 1.9.10 that takes **Manage Channels** from a role, a channel
+  override or a category takes **Manage Threads** with it; one that gives **Manage Channels** gives
+  **Manage Threads** with it only when its user may grant **Manage Threads**.
+- **Webhooks and bots post in forums.** A webhook in a forum opens a post with `thread_name`, tagged
+  with `applied_tags`, or posts in one with `?thread_id=`, as on Discord; `?thread_id=` also posts in
+  a thread of a text channel. AutoMod judges a post's title with its first message, and a blocked one
+  opens no post. A bot opens a post with `applied_tags` on `POST /channels/{id}/threads`; outside a
+  forum that call ignores forum fields, as before. The forum's **Edit channel** offers the **Webhooks** tab, and **Forum** copies a tag's ID. See
+  [Webhooks API](https://docs.mony.lol/build/webhooks#threads-and-forum-posts).
+- **Server templates carry forums.** An exported template keeps each forum with its guidelines, tags
+  and settings, and a server created from it has them. Custom emoji on tags are left out, as
+  templates carry no emoji. A template exported here opens on Harmony 1.9.9 too, and the app refuses
+  a template with forums on an instance without them.
+- **Discord forums cross the bridge.** With bridge 2.9.0, the Discord bridge page pairs a Discord
+  forum with a Harmony forum: posts, replies, edits and reactions cross both ways, tags pair by
+  name, and locking, closing and pinning a post cross too. A Discord forum paired with a text
+  channel carries its posts as threads. `/bridge clone-server` creates a Harmony forum for each
+  Discord forum with its tags, guidelines and settings, and `/bridge sync-order` orders it. The
+  bot's invite asks for **Manage Threads**; a bot invited earlier still carries posts, and their
+  lock, close, pin and tags made on Harmony wait for a new invite. A Discord thread whose title the
+  server's AutoMod blocks opens as *Thread* and keeps its replies, and its Discord title stays as
+  written. In a Discord forum that requires a tag, a Harmony post with no matching tag opens with
+  the forum's first open tag, which stays on Discord. A post reopened on Discord long after it
+  closed reopens on Harmony, and keeps a lock, pin, title or tags set on Harmony alone. See
+  [Forums](https://docs.mony.lol/run/discord-bridge#forums).
+- **Forum history import.** **Import history** brings in a paired Discord forum's posts, open and
+  closed, with their titles, first messages, replies, tags, lock and pin, under the same instance
+  setting, modes and second consent for a private forum as a channel. A forum paired with a text
+  channel imports its posts as threads. Instead of pinning a notice, the bridge opens a post titled
+  *Bridged to Harmony*, without a push notification.
+- **Bridges keep forums in step.** `GET` and `PATCH /channels/{id}/forum`, the forum tag routes and
+  `PATCH /threads/{id}` change a forum and the threads a bridge paired, and `THREAD_UPDATE` and
+  `FORUM_UPDATE` report Harmony's changes (capability `bridge_forums`), including those made while
+  the bot gateway restarted (`BOT_GATEWAY_ID` names a gateway when several share a database):
+  changes made after a restart arrive at once, those made while it was down, or before a bot had
+  reconnected, 75 seconds later. A thread carries `auto_archive_duration`, and `auto_archived` when
+  Harmony closed it for inactivity. As for members, a bridge locks, closes, pins and retags threads
+  with **Manage Threads** and edits a forum's tags and settings with **Manage Channels**; it relays
+  nothing into a thread locked on Harmony. Relaying a Discord thread and its replies needs **Send
+  Messages** only. See [Bridges](https://docs.mony.lol/build/bridges#forums).
+- **Bots read attachments from message history.** `GET /channels/{id}/messages`, `GET /messages/{id}`
+  and the Discord ID lookup return `content_raw`, the message's parts with its attachments signed as
+  on `MESSAGE_CREATE`, and `GET /channels/{id}/messages` takes `thread_id` to read one thread
+  (capability `message_parts`). An image bot finds the last image of a channel, also one posted
+  before it started. See [REST API](https://docs.mony.lol/build/rest#message-object).
+- **Typing a bot's name after `/` lists its commands.** `/ody` offers every command of Ody, after any
+  command whose own name holds the text.
+- **A phone in place of the status dot.** Someone online only from the Android or iOS app or a
+  phone's browser shows a phone instead of the green dot in the member list, direct messages and
+  profile cards, as on Discord; away and do not disturb keep their dot. A narrow window or a touch
+  screen on a computer does not count as a phone. **Settings → Privacy → Show when I'm on my
+  phone** turns it off for you.
+- **PeerTube videos play in chat.** A link to a PeerTube video (`/w/…` or `/videos/watch/…`) in a
+  channel or direct message shows the video as a post: it plays in the message in Harmony's own
+  player, streamed from the PeerTube instance at the quality the player's size needs, and you reply
+  to it, favourite it, boost it and quote it as yourself. A reply arrives under the video as a
+  comment and a favourite as a like. A boost shows the video to your followers; PeerTube counts
+  shares from channels only. PeerTube has no emoji reactions, so a reaction there counts as the
+  like. Videos of PeerTube accounts you follow play on the timeline the same way. One stored by an
+  earlier version shows its thumbnail once more, then its player. A live stream, and a video your
+  browser cannot play, shows its thumbnail and a link. See
+  [Fediverse posts and PeerTube videos](https://docs.mony.lol/use/messages#fediverse-posts-and-peertube-videos).
+- **Drive links reach members on other instances.** A link to a Drive file posted in a channel shows
+  members on other Harmony instances the file itself, as it shows members here, while the file is
+  shared with the channel or its server or open to anyone with the link. Removing the share stops it
+  loading there too, and they see your link in its place. A file shared with nobody reaches them as
+  its link. A Drive link needs no permission to attach files, here or there; in a server hosted on
+  another instance the file shows once that instance runs 1.9.10, and travels as its link until
+  then. A link by the file's id rather than its share link carries only files shared with the
+  room. In a direct message with someone on another Harmony instance, a file open to anyone with the
+  link arrives as a file; Mastodon and other software get the link.
+  See [Drive](https://docs.mony.lol/use/drive).
+- **`harmony install` asks how people reach the server.** Right after the domain: its own public IP
+  (Let's Encrypt), a Cloudflare Tunnel with no open ports, or this network only (Caddy's own
+  certificates for both). The default follows the domain's DNS and a cloudflared tunnel running here (a
+  record Cloudflare proxies to this server keeps Let's Encrypt), and on a re-run the stored answer
+  (`SETUP` in `self-host/.env`; `HARMONY_SETUP` without a terminal). Behind a tunnel the installer
+  proposes API and voice names one level below the Cloudflare zone (`db-chat.example.com`), which
+  Cloudflare's free certificate covers, before any record exists; prints the public hostname each
+  name needs (`https://localhost:443`, or `host.docker.internal` with the
+  `--add-host=host.docker.internal:host-gateway` a cloudflared container needs, Origin Server Name,
+  No TLS Verify); names records that bypass the tunnel; and says that calls need 7881/tcp and
+  7882/udp forwarded, or TURN. A LAN install is told where Caddy's root certificate is.
+  `harmony doctor` warns when a tunnel install's name points at this server or at any address
+  outside Cloudflare's, and names the HTTP code and server of a proxy that answers in Harmony's
+  place. `HARMONY_TLS` keeps working, a `CADDY_TLS` set by hand (an email, `internal`, or your own
+  certificate and key) stays through updates and is read as Docker Compose reads it, and an
+  existing instance needs nothing: its kind is read from its TLS mode and DNS. See
+  [The questions](https://docs.mony.lol/self-host/install#the-questions).
+
+### Changed
+
+- **Away follows every device, and idle never means offline.** Each device goes idle after five
+  minutes without input, and a phone two minutes after the app goes to the background; you show as
+  away once all of them are idle. Before, one idle tab showed you away while you were using your
+  phone, and fifteen idle minutes took you offline with the tab still open. An app left without
+  input for fifteen minutes checks in every five minutes instead of every minute. A status you
+  choose (away, do not disturb, invisible) applies everywhere, and your panel shows one picked on
+  another device. Away chosen before the update reads online once: choose it again. An app from
+  before the update sets the status it shows when it opens or that you change there. On an instance
+  not yet updated, the app keeps the old rule: away after five minutes without input, offline after
+  fifteen. A phone or computer opened after the system paused the app shows you online at once, and
+  a failed check-in is retried a minute later.
+- **Signup retention leaves suspended accounts out of its rates.** Admin → **Retention** shows a
+  **Suspended** column beside **Signups**, and every rate counts only the accounts not suspended,
+  so a wave of spam signups shows as signups without dragging down its month's rates. Admin apps
+  before 1.9.10 read the rates they read before.
+- **Admin Overview leads with local users.** The **Users** card counts accounts on this instance and
+  their signups in the last 24 hours, names the federated accounts known here, and opens **Users**
+  on its **Local** filter. **Chat servers** and **Federated instances** open their tabs.
+- **Sign-up through sign-in providers says what each choice does.** Admin → **Invites** lists each
+  provider with one choice: **Follow registration**, **Anyone with a <provider> account** or
+  **Verified addresses at chosen domains**, and under it what that means now, such as "Registration
+  is closed: signing in with Google creates no new account."
+- **Servers typed `Organization` are read.** A chat server whose actor is an `Organization` with a
+  Harmony chat marker is looked up, joined, listed and updated as a `Group` is. Harmony still sends
+  `Group`.
+- **Bots follow thread permissions.** A bot replies in a thread with **Send Messages in Threads**
+  and starts one with **Create Public Threads**, as members do; a bot installed with **Send
+  Messages** holds both unless a role or channel override denies them. Starting a thread with a
+  Discord thread already paired in another channel answers 409. A bridge relaying a Discord thread
+  into a channel it bridges, and a bot answering a slash command in a thread, need **Send Messages**
+  only. A bot that may reply in a thread may edit its reply.
+- **Forums need the 1.9.10 app.** The 1.9.9 desktop and mobile apps show a forum as a text channel
+  where messages and new threads fail, and offer **Delete thread** to members with **Manage
+  Channels**. On an updated server deleting a thread needs **Manage Threads**, and a delete the
+  server refuses only hides the thread in the old app until it reloads. Update the app to read and
+  post in forums.
+- **Deleting a thread reaches instances still on 1.9.9 gradually.** They receive the deletions of
+  its messages at most 30 a minute, after live messages, and then the thread's; on instances running
+  1.9.10 the thread and its messages go at once. An instance that is offline or blocked holds up no
+  other.
+
+### Fixed
+
+- **A server's messages reach other instances without holding up the sender.** The instance
+  hosting a server passed each message, edit and reaction from a member of another instance on to
+  every other member instance, one after another, before answering. With four or more such
+  instances that took over 10 seconds: the member's instance stopped waiting and sent it again 5
+  minutes later, and members on the last instances in line saw it seconds late. The host now
+  answers at once and passes it on to every instance together, each in the order received.
+- **Other instances opens at once.** Discover communities waited up to 5 seconds for any known
+  instance whose servers it did not hold yet, and up to 4 more for one whose NodeInfo did not
+  answer, on every open while such an instance stayed down. The servers already read now show at
+  once, and an instance that does not answer is read again after an hour, not each time. The app
+  reads the list again for up to a minute, not 9 seconds, while instances are still being read, so
+  a slow instance's servers join it when it answers.
+- **Message someone from another instance from their profile.** The profile card and the member
+  menu offered **Send message** to accounts of this instance only, though direct messages reach
+  other instances. Both offer it to remote accounts now, while the instance federates outbound; an
+  account that moved does not get it. The member menu offers **Call** to accounts of this instance
+  only, and offers neither to a person relayed by a bridge.
+- **`harmony doctor` behind a Cloudflare Tunnel or proxy.** With Caddy's own certificates the checks
+  went through the server's own port only, so an instance whose tunnel or proxy looped (browsers:
+  too many redirects) reported no failure. A domain behind a proxy or tunnel is now checked through
+  its public URL too, and the failure names its cause: a hostname routed to `http://localhost:80` or
+  SSL/TLS mode Flexible, Cloudflare's 502, 521-526 and 530. A missing API or voice name of a public
+  domain fails instead of warning, and behind Cloudflare names a replacement one level below the
+  zone (`db-chat.example.com`), which the free certificate covers. It fails an instance whose public
+  address serves Caddy's own certificate, checks your own certificate and key as such, also from a
+  CA the server does not trust, and names a cloudflared container's missing `host.docker.internal`
+  only when Cloudflare answers 502.
+- **Quote from a post in chat.** A fediverse post shown under a link in a message offered **Quote**
+  in its boost menu, and choosing it opened nothing: the composer existed only in the social views.
+  It opens over the chat now, the same window as on the timeline, with the same quote approvals.
+- **PeerTube videos reached by a link, a boost or a search.** PeerTube names a video's account and
+  its channel as authors, and a video read that way was refused; only videos pushed by an account
+  you follow arrived. A video is stored under its account, and PeerTube accounts and channels show
+  their avatar.
+- **Boosts and quotes answer at their address.** The app named each boost and each quote
+  `/activities/<id>` with an id of its own, and that address answered 404: a server that fetches
+  what it is sent, to check a quote or to show a boost someone forwarded, found nothing. The server
+  names them now, a boost `/activities/<post id>` and a quote `/posts/<post id>`, and the addresses
+  of the boosts and quotes already sent answer too.
+- **The post composer keeps its buttons inside the window.** Typing shows the character counter,
+  which pushed **Post** against the window's edge and **Quote** past it. The window is 40 px wider,
+  and where the row still does not fit (longer button labels, the reply box under a post in a chat
+  message) the counter and the buttons take a second row.
+- **ALT no longer covers a video's play button.** On a video with a description, played in its
+  post, the **ALT** badge lay on the play button. It stands at the top of the video, and the
+  description opens there, clear of the controls.
+- **Messages from a third instance reach every member instance.** A message posted in a server by
+  someone whose instance does not host it named its channel under that instance's own address, and
+  the other member instances refused the host's relay of it. A channel message now names its server
+  by the Group's id (`audience`, FEP-1b12) and its channel under that id, from the host and from a
+  member's instance alike, and an instance on this version also takes the form older ones send. A
+  host on this version relays an older instance's message with the channel under its own id, which
+  older instances take: updating the host alone restores the servers it hosts.
+- **Members shown away or do not disturb stay so.** Reading a member's profile again, as a message
+  or a profile card does, replaced their live status with the one they last picked, so someone away
+  from every device showed online.
+- **Scheduled jobs stopped after a restore onto another database port.** Each job keeps the port of
+  the install it was scheduled on, so on an instance restored from one whose Postgres listened
+  elsewhere every run failed: people who closed their tab stayed online for good, voice channels
+  kept people who had left, and the automod, sign-up and invite purges stopped. `harmony update`,
+  `harmony restore` and `harmony repair` point jobs on the instance's own database at its port, and
+  `harmony doctor` reports jobs on another port and jobs whose last run failed.
+- **Names in staff and bridge screens draw their emoji.** Owners and message authors in **Servers
+  hosted here**, accounts in the anti-spam queue, reporters and announcement authors without an
+  account here, and bot names in the Matrix bridge settings showed `:shortcodes:` as text.
+- **The search box in Servers hosted here** draws its icon inside the box, clear of the text.
+- **A remote account's profile card lists its posts once.** Posts, Following and Followers sit in the
+  stats row; the Activity block, which repeated Posts and added an Interactions figure that was
+  followers plus following, shows only for accounts on this instance (Messages and Voice time).
+- **A locked thread stays locked.** Only members who can manage threads reply in a locked thread;
+  others see why the message box is closed. Before, the lock hid nothing and refused nothing.
+- **Role mentions in thread replies.** `@role` in a thread reply mentions the role, as in the channel.
+- **A new account's first messages to other instances go out at once.** When two of them were sent
+  together, for example a thread and its first message, or when the other instance read the account
+  at that moment, one failed while the account's keys were made and waited for a retry minutes later.
+- **Names draw their custom emoji and colour everywhere.** The line above a bot's answer to a slash
+  command ("*name* used /leaderboard") printed `:fire:` as text and the profile colour instead of the
+  member's role colour. The same raw shortcodes showed for bot, webhook, bridged and remote authors in
+  message headers, threads and pinned messages, the second and third names in "… are typing", the
+  member list's bots and bridged people, autocomplete, the command bar, notifications, system lines,
+  reactions, profile cards, link previews, Drive, moderation, settings and admin lists. Pinned
+  messages and thread headers now colour a member by role, as the channel does. A bot, bridged or
+  remote name draws standard emoji and the custom emoji its own instance sent, never this instance's
+  custom emoji of the same name, also in a post's reactions, the inviter to a server on another
+  instance and a Drive file's owner.
+- **An answer only you can see stays where it arrived.** A private reply to a slash command was
+  drawn after the newest message, so an earlier command's answer sat below a later public one. It now
+  sits among the messages at its time, as on Discord, and scrolls up with them.
+- The command bar's send button lines up with the option field instead of the hint below it.
+- **Bot names and avatars load once, like people's.** A bot's name and avatar were fetched again by
+  each message list, thread and slash command line, one or two requests per bot each time, and read
+  `Bot-1a2b3c4d` until they arrived. Thread headers and pins never named a private bot to members.
+  Bots now share the profile cache: one request for every bot a view shows, alongside the profiles
+  it loads, kept for five minutes. A bot removed from a server keeps its name on what it wrote. A
+  bridged Discord or Matrix person and a webhook still show as themselves; their relay bot is never
+  looked up.
+- **Bridged threads close when Discord closes them.** A thread from Discord, relayed or imported,
+  keeps its Discord auto-archive time, from an hour to a week, instead of a day. An imported thread
+  open on Discord stays open until it has gone that long without activity; before, one idle for more
+  than a day closed the first time anyone opened the channel list. Harmony closing an idle thread
+  leaves it open on Discord, as Discord closing one leaves it open on Harmony.
+- **Create channel** names the category it creates in under its title ("In Text Channels"), as on
+  Discord, instead of a "Will be added to category" badge with neither the name nor a readable icon.
+  A private category's note sits with the **Private channel** switch.
+- **Messages stay in their own channel.** After the connection dropped and came back, the open
+  channel read the messages it missed; opening another channel before that read returned put them in
+  the channel now open, until you left it. They now go to the channel they were sent in. Decrypting
+  an encrypted channel or direct message after a key arrives no longer replaces the one opened in
+  the meantime, and keeps an edit that arrives while it runs.
+- **Deleting thousands of messages at once.** Deleting a channel or a thread with thousands of
+  messages updates each author's message count once instead of once per message, and the reactions
+  removed with the messages send no updates, so the delete finishes within the request time limit.
+- **Server settings act on the server shown.** Opening another server's settings from the server
+  list kept the first server's values on screen, and **Save** and **Delete** then acted on the
+  second. Each server's settings load its own values, unsaved changes ask first, and **Delete**
+  needs the name of the server it deletes.
+- **A channel opened from a thread page keeps receiving messages.** Going back to a channel after
+  one of its threads was open full page could leave the channel without new messages, edits and
+  reactions until you left it.
+- **Nothing of one account stays for the next.** Signing out and in as someone else in the same
+  window kept the first account's drafts, frequently used and server emoji, consent to send
+  unencrypted messages, Drive state, notification settings, device approvals and feeds.
+- **Catching up after a dropped connection.** Chats, direct messages, threads and forums show what
+  others sent during the drop even when you sent something meanwhile, show messages edited, deleted
+  or reacted to during it as they are now, and keep messages sent while they were opening. A direct
+  message that missed more than 50 messages shows its newest ones. A forum picks up posts opened,
+  closed or deleted and settings changed during the drop.
+- **Quick switches show the right thing.** A reply goes to the thread it was typed in, also while
+  another is being created, and **Load older** stays in its thread. The composer's encryption lock
+  matches the chat open now. A direct message opened while another was loading stays open, and an
+  older message opened from a link stays on screen while missed ones load. Followers and Following,
+  profiles, hashtag pages, profile cards, file details, the member list, admin lists, the Drive
+  share dialog and the voice list show the item open now, not the one before.
+- **Forum posts from other instances.** A post keeps its author when another member's reply
+  arrives before it, and stays hidden until it is complete. Members who may only reply in threads
+  can reply to it. Opening one needs **Send Messages**, as here, and a post is credited only to the
+  person who opened it in that forum. A creator on another instance deletes a thread under the same
+  rule as here. Instances still on 1.9.9 also remove a deleted thread's replies.
+- **AutoMod checks thread names when a thread starts.** A thread's name is judged when a member here
+  or on another instance starts it, as its renames are, and a refused one shows the server's block
+  message; a forum post's title is judged with its first message. A bot's post title or rename
+  that the server's AutoMod blocks is refused, as its message would be; a thread a bridge relays
+  from Discord opens as *Thread* instead.
+- **An app older than 1.9.10 keeps your status.** Coming back from the background, it no longer
+  replaces Do Not Disturb or Invisible chosen on another device.
+- **Profile and role colours** are colours only; one can no longer load an outside image. A role
+  colour is hex (`#rgb`, `#rrggbb` or `#rrggbbaa`): a member's other value is refused; a colour
+  name, `rgb()`, `hsl()` or Discord's integer from a bot, an import or another instance is stored as
+  hex, and roles saved that way before the update are converted and keep showing. Saving a role, or
+  clicking through its colour field, keeps its colour unless you change it, and a name has the same
+  colour in the member list and in chat: its highest coloured role. Role mentions and badges in
+  `#rgb` or with transparency get their tint and border, also on copies of a server on other
+  instances.
+- **Drive files from other instances** are checked when they fail to load or are opened, not each
+  time a message shows.
+- **`harmony update` on a busy instance.** The database update no longer deadlocks with messages
+  being sent, and a step that loses a deadlock or a lock wait to live traffic runs again, up to five
+  times. Before, an update under load could stop part way and fail the same way on every retry.
+  The update no longer pauses chat for about a second, and thread changes made while it runs reach
+  other instances.
+- **Direct messages catch up once.** Going back to a direct message you had just open no longer
+  shows the messages it missed twice, and opening one, or a thread, no longer misses a message sent
+  while it loads. A channel or conversation reopened within five minutes shows the edits, deletions
+  and reactions made meanwhile, also in servers on other instances.
+- **Typing with an input method in Edit thread and Edit channel.** Enter that confirms Japanese,
+  Chinese or Korean input no longer saves the name, and a channel name can be typed with an input
+  method again. Escape that cancels a conversion no longer closes New Post, settings or the open
+  dialog, cancels a new thread or clears the member search.
+- **Your away state stays put.** Two status updates from the same tab crossing on the network no
+  longer flip a device back to active or away.
+- **Threads in private channels cost less.** A change to a thread in a private channel is read at
+  most twice every three seconds, and only by members showing that thread or its channel's threads.
+  A reply that reopens an archived thread you are in brings it back to your sidebar.
+- **Fediverse link previews name the post's own author.** A post naming an account of another site
+  as its author showed that account's name and avatar; a card names an author only for a post its
+  own server serves. A failed read of a site's instance information
+  no longer stops previews of its posts for five minutes.
+- **The federation delivery queue keeps no old entries.** Delivered and cancelled entries are
+  removed after three days. One unreachable instance no longer slows retries to others, and joining
+  or leaving a voice channel of a server on another instance retries with live traffic.
+- **Forum posts show reactions as they happen.** A post open in the forum's side panel shows others'
+  reactions and poll votes live; poll votes in a thread's full view update live too.
+- **Edit channel keeps unsaved changes.** Saving the General tab asks before dropping unsaved Forum
+  or Permissions changes. Switching between forums loads the post list once, and resting the pointer
+  on a forum loads no messages.
+- **Thread replies after a switch.** A reply that fails after you switch threads or leave the thread
+  waits in its own thread's message box, and a GIF sent just before a switch shows in its own
+  thread.
+- **A message that could not be sent stays.** It waits with its text until you retry or delete it, also
+  when you come back to the channel or conversation later. After five minutes away it was gone.
+- **A bot's forum post keeps its first message.** When the channel cannot be read, the gateway
+  answers 503 and creates nothing, instead of a post without its message and tags. Any write of a
+  bot whose permissions cannot be read answers 503 too, to be sent again, instead of *Missing
+  permission*.
+- **Forum replies from other instances.** A reply that reaches the post's server before the post
+  itself is no longer lost while the post's instance is briefly unreachable.
+- **Remote profiles whose server does not answer.** Scrolling to the end shows the error with Retry
+  after one round of tries instead of two.
+- **The unread badge on the tab icon.** Drawing it no longer holds up the page while the graphics
+  card is busy, which froze an Android emulator for over 20 seconds. On an instance with its own
+  icon the badge stays when the instance's settings are read again, and a badge still being drawn
+  when the last notification is read no longer comes back. (#236, ZaneH)
+
 ## [1.9.9] - 2026-12-02
 
 ### Added
@@ -1641,7 +2007,8 @@ Key features at this snapshot:
 - Tauri desktop app and web app from the same codebase
 - Self-hosting via Docker Compose; install script under `scripts/install.sh`
 
-[Unreleased]: https://github.com/y4my4my4m/harmony/compare/v1.9.9...HEAD
+[Unreleased]: https://github.com/y4my4my4m/harmony/compare/v1.9.10...HEAD
+[1.9.10]: https://github.com/y4my4my4m/harmony/compare/v1.9.9...v1.9.10
 [1.9.9]: https://github.com/y4my4my4m/harmony/compare/v1.9.8...v1.9.9
 [1.9.8]: https://github.com/y4my4my4m/harmony/compare/v1.9.7...v1.9.8
 [1.9.7]: https://github.com/y4my4my4m/harmony/compare/v1.9.6...v1.9.7

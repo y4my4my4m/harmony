@@ -38,6 +38,7 @@ import { handleOutgoingWebhookJob } from './handlers/outgoingWebhookHandler.js';
 import { handleAccountDeletedJob } from './handlers/accountDeletedHandler.js';
 import { handleAccountMovedJob } from './handlers/accountMovedHandler.js';
 import { handleSignupMailHostJob } from '../services/signupMailHosts.js';
+import { handleBotInteractionRemoteJob } from './handlers/botInteractionRemoteHandler.js';
 import { handleFollowingImportJob } from './handlers/followingImportHandler.js';
 import { handleGroupInviteJob } from './handlers/groupInviteHandler.js';
 import { handleGroupUpdateJob } from './handlers/groupUpdateHandler.js';
@@ -85,6 +86,7 @@ export type JobType =
   | 'account-deleted'
   | 'account-moved'
   | 'signup-mail-host'
+  | 'bot-interaction-remote'
   | 'following-import'
   | 'delete-message-media'
   | 'drive-hash'
@@ -138,6 +140,7 @@ const JOB_TYPES: JobType[] = [
   'account-deleted',
   'account-moved',
   'signup-mail-host',
+  'bot-interaction-remote',
   'following-import',
   'delete-message-media',
   'drive-hash',
@@ -164,6 +167,9 @@ class BullMQManagerService {
   private isRunning = false;
   private handlerMap = new Map<string, HandlerFn>();
   private sweepIntervalId: ReturnType<typeof setInterval> | null = null;
+  /** Unsettled forum posts (threadStubs.ts sweepUnsettledPosts): their own timer, one pass at a time. */
+  private postSweepIntervalId: ReturnType<typeof setInterval> | null = null;
+  private postSweep: Promise<void> | null = null;
   private lastWebhookPrune = 0;
 
   /**
@@ -242,6 +248,12 @@ class BullMQManagerService {
     logger.info(`BullMQManager ready (${JOB_TYPES.length} queues, concurrency=${CONCURRENCY_PER_QUEUE})`);
   }
 
+  /** The handler of a job type, without Redis or workers. */
+  handlerFor(jobType: string): HandlerFn | undefined {
+    if (this.handlerMap.size === 0) this.buildHandlerMap();
+    return this.handlerMap.get(jobType);
+  }
+
   private buildHandlerMap(): void {
     this.handlerMap.set('federate-post', handlePostJob);
     this.handlerMap.set('federate-reaction', handleReactionJob);
@@ -280,6 +292,7 @@ class BullMQManagerService {
     this.handlerMap.set('account-deleted', handleAccountDeletedJob as unknown as HandlerFn);
     this.handlerMap.set('account-moved', handleAccountMovedJob as unknown as HandlerFn);
     this.handlerMap.set('signup-mail-host', handleSignupMailHostJob as unknown as HandlerFn);
+    this.handlerMap.set('bot-interaction-remote', handleBotInteractionRemoteJob as unknown as HandlerFn);
     this.handlerMap.set('following-import', handleFollowingImportJob);
     this.handlerMap.set('delete-message-media', handleMessageMediaCleanupJob as unknown as HandlerFn);
     this.handlerMap.set('drive-hash', handleDriveHashJob as unknown as HandlerFn);
@@ -419,6 +432,10 @@ class BullMQManagerService {
       clearInterval(this.sweepIntervalId);
       this.sweepIntervalId = null;
     }
+    if (this.postSweepIntervalId) {
+      clearInterval(this.postSweepIntervalId);
+      this.postSweepIntervalId = null;
+    }
 
     const closePromises: Promise<void>[] = [];
 
@@ -454,8 +471,27 @@ class BullMQManagerService {
         logger.error('Periodic sweep failed:', err);
       }
     }, 60_000);
+    this.postSweepIntervalId = setInterval(() => { void this.sweepUnsettledPosts(); }, 60_000);
 
     logger.info('Periodic sweep started (60s safety net)');
+  }
+
+  /** One sweepUnsettledPosts pass; none while the previous one runs. */
+  sweepUnsettledPosts(): Promise<void> {
+    if (this.postSweep) return this.postSweep;
+    const pass = (async () => {
+      try {
+        const { getSupabaseClient } = await import('../config/supabase.js');
+        const { sweepUnsettledPosts } = await import('../activitypub/threadStubs.js');
+        await sweepUnsettledPosts(getSupabaseClient());
+      } catch (err) {
+        logger.warn(`Unsettled posts not swept: ${(err as Error)?.message ?? err}`);
+      } finally {
+        this.postSweep = null;
+      }
+    })();
+    this.postSweep = pass;
+    return pass;
   }
 
   async sweepPendingItems(): Promise<void> {

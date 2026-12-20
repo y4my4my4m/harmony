@@ -191,6 +191,7 @@ certificates, Federation, Services, Security, Versions.
 | `db init` | `authenticator` has a password, which Supabase's `supabase/volumes/db/roles.sql` sets when Postgres creates the database | FAIL when it has none: the init scripts did not run, and auth, rest, Realtime and storage cannot sign in | A new database, on an install that holds no data yet: see [A restrictive umask](/self-host/troubleshooting#umask) |
 | `migrations` | Every file in `db_schema/migrations/` is recorded in `supabase_migrations.schema_migrations` | FAIL when some are not applied; WARN when the database has migrations the checkout lacks (the code is older than the database) | `bash bootstrap.sh --migrations-only` (`harmony update` runs it); for the WARN, `harmony update` |
 | `activity purge` | The `purge-automod` pg_cron job exists; [instance limits](/self-host/configuration#instance-limits) count rows it trims | WARN when absent | Schedule `public.automod_purge()` every 10 minutes |
+| `scheduled jobs` | Active pg_cron jobs on this database connect to its port, and none failed its latest run in the last day | FAIL when jobs connect to another port: every run fails, presence never times out, voice rosters keep people who left and purges stop; WARN naming a job whose latest run failed | `harmony repair` for the port; `harmony logs db` for a failed run |
 | `realtime-policies` | `realtime.messages` exists and has the receive, send and session AAL policies | FAIL when one is missing: every private Realtime channel (presence, calls, user events) is refused. FAIL when the table is missing: Realtime never created its schema | Run migration `20261025100001` again; it creates only the missing policies. In `self-host/`: `docker compose exec -T db psql -U supabase_admin -h 127.0.0.1 -d postgres -v ON_ERROR_STOP=1 < ../db_schema/migrations/20261025100001_realtime_policy_converge.sql`. `harmony update` does not: the ledger records it as applied. With the table missing, `harmony logs realtime` first |
 | `security-notices` | The new-sign-in and second-factor triggers exist on `auth.sessions` and `auth.mfa_factors` | FAIL when one is missing: no security notice for a new sign-in or a changed second factor | Run `db_schema/migrations/20261025100003_auth_triggers_converge.sql` as printed (safe to re-run; `harmony update` runs it once) |
 | `storage-policies` | The message media, soundboard, personal emoji and Drive policies on `storage.objects` and `storage.buckets`, the `message_media` and `soundboard` buckets and the Drive triggers on `storage.objects` exist | FAIL when one is missing: the uploads and reads that depend on it fail; a missing `storage_objects_session_aal` lets a session short of its second factor reach storage. FAIL when `storage.objects` or `storage.buckets` is missing | Run `db_schema/migrations/20261025100004_storage_converge.sql` as printed: it creates what is missing, replaces a superseded policy definition and keeps a bucket's configured limits. `harmony update` runs it once. With a table missing, `harmony logs storage` first |
@@ -207,21 +208,34 @@ certificates, Federation, Services, Security, Versions.
 ### DNS
 
 One line per name: the domain, `DB_DOMAIN`, and `LIVEKIT_DOMAIN` with voice
-on. With internal TLS (a LAN install or a Cloudflare Tunnel), each FAIL here
-is a WARN, except a tunnel record set to DNS only or a name Cloudflare has no
-certificate for, and a name
-pointing at another public address passes as a proxy or tunnel in front of
-the server.
+on. The checks follow the setup kind the first line names: `SETUP` in
+`self-host/.env` ([How will people reach this server?](/self-host/install#the-questions)),
+or for an instance installed before it existed, `CADDY_TLS` read with DNS
+and whether a Cloudflare Tunnel connector runs on the server (`cloudflared`
+with its `tunnel` command, in a container or as a service; a DNS-over-HTTPS
+proxy is none).
+With internal TLS and no tunnel (a LAN install), each FAIL here is a WARN,
+except a tunnel record set to DNS only, a name Cloudflare has no certificate
+for, and a missing API or voice name while the domain is public; a name
+pointing at another public address passes as a proxy in front of the server.
+With a certificate of your own, a name pointing at another public address
+passes too, and nothing asks for DNS only while certificates are issued.
+Behind a Cloudflare Tunnel (`SETUP=tunnel`), a name without records FAILs with
+the public hostname to add, and one resolving to any address outside
+Cloudflare's ranges, this server's included, is a WARN.
 
 | Check | Tests | Result | Fix |
 |---|---|---|---|
 | `public IP` | The server's public IPv4 can be looked up | WARN when it cannot (not run with `--offline`) | `HARMONY_PUBLIC_IP=x.x.x.x harmony doctor` |
-| the name | Its A, AAAA and CNAME records | FAIL with no record; FAIL when no A record holds the server's IPv4; WARN when an AAAA record differs from the server's IPv6; WARN when an AAAA record exists and the server has no public IPv6 (Let's Encrypt tries IPv6 first); FAIL for a Cloudflare Tunnel record set to DNS only: a CNAME to `<tunnel id>.cfargotunnel.com`, which resolves to `fd10:aec2:5dae::` only (when nothing resolves here, Cloudflare's DNS-over-HTTPS resolver is asked for the CNAME, except with `--offline`); FAIL for a name two or more levels below its Cloudflare zone whose TLS handshake fails with alert 40: Universal SSL covers the zone and `*.zone` only (the zone comes from the SOA over DNS-over-HTTPS; not run with `--offline`); WARN when the name resolves only to private addresses. Loopback answers come from `/etc/hosts` (cloud-init writes `127.0.1.1 <fqdn>`) and are set aside: the public records are then read over DNS-over-HTTPS, or, with `--offline`, WARN | Create or correct the A record (DNS only, not proxied, while certificates are issued); correct or remove the AAAA record; set a tunnel record to Proxied ([Behind a Cloudflare Tunnel](/self-host/install#cloudflare-tunnel)); for a name without an edge certificate, `HARMONY_DB_DOMAIN=` or `HARMONY_LIVEKIT_DOMAIN=` a name one level below the zone and `harmony install`, or an Advanced certificate; for `/etc/hosts`, `dig +short NAME` from another machine |
+| the name | Its A, AAAA and CNAME records | FAIL with no record; for the API or voice name of a public domain the fix is a record routed like the domain, and behind Cloudflare, for a name two or more levels below the zone, `HARMONY_DB_DOMAIN=` or `HARMONY_LIVEKIT_DOMAIN=` a name one level below it (`db.chat.example.com` becomes `db-chat.example.com`); FAIL when no A record holds the server's IPv4; WARN when an AAAA record differs from the server's IPv6; WARN when an AAAA record exists and the server has no public IPv6 (Let's Encrypt tries IPv6 first); FAIL for a Cloudflare Tunnel record set to DNS only: a CNAME to `<tunnel id>.cfargotunnel.com`, which resolves to `fd10:aec2:5dae::` only (when nothing resolves here, Cloudflare's DNS-over-HTTPS resolver is asked for the CNAME, except with `--offline`); FAIL for a name two or more levels below its Cloudflare zone whose TLS handshake fails with alert 40: Universal SSL covers the zone and `*.zone` only (the zone comes from the SOA over DNS-over-HTTPS; not run with `--offline`); WARN when the name resolves only to private addresses; behind a Cloudflare Tunnel, WARN when an address lies outside Cloudflare's ranges (an A record to this server, or elsewhere), private ones included. Loopback answers come from `/etc/hosts` (cloud-init writes `127.0.1.1 <fqdn>`) and are set aside: the public records are then read over DNS-over-HTTPS, or, with `--offline`, WARN | Create or correct the A record (DNS only, not proxied, while certificates are issued); correct or remove the AAAA record; set a tunnel record to Proxied ([Behind a Cloudflare Tunnel](/self-host/install#cloudflare-tunnel)); for a name without an edge certificate, `HARMONY_DB_DOMAIN=` or `HARMONY_LIVEKIT_DOMAIN=` a name one level below the zone and `harmony install`, or an Advanced certificate; for `/etc/hosts`, `dig +short NAME` from another machine; behind a tunnel, delete the A and AAAA records and add the name to the tunnel as a public hostname (`https://localhost:443`, from a cloudflared container on a network of its own `https://host.docker.internal:443`; **Origin Server Name** the name, **No TLS Verify** on), which creates its Proxied record |
 
 ### TLS certificates
 
 One line per name. The check reads the certificate served on 443 for the
-name, or through the server's own HTTPS port when that fails.
+name, or through the server's own HTTPS port when that fails. With a
+certificate and key of your own in `CADDY_TLS` (the first line names it
+`own certificate`), it reads the one Caddy serves through the server's own
+port, since a proxy in front serves another.
 
 | Result | Meaning | Fix |
 |---|---|---|
@@ -229,15 +243,56 @@ name, or through the server's own HTTPS port when that fails.
 | FAIL `served by Caddy's internal CA, not Let's Encrypt` | Issuance failed and Caddy fell back to its own CA | Check DNS and ports 80/443, then `harmony logs caddy` |
 | FAIL under 7 days left | Renewal is failing | `harmony logs caddy` |
 | WARN under 21 days left | Caddy renews 30 days ahead, so renewal is overdue | `harmony logs caddy` |
+| FAIL `the certificate CADDY_TLS names does not cover it` | A certificate of your own lacks the name | A certificate with the name among its names (a wildcard covers one level) |
+| FAIL under 7 days left, WARN under 21, with a certificate of your own | Caddy does not renew it | Replace the certificate and key `CADDY_TLS` names, then `docker compose restart caddy` |
 | OK | Days left and issuer; with internal TLS, Caddy's internal CA | |
 
 ### Federation
 
 Requests through the public URL, as other servers make them. A check that
 fails publicly but answers through the server's own port reports
-`answers on this server but not at URL from here`: look at the domain's DNS,
-the firewall (80/443) or NAT. With internal TLS, the checks go through the
-server's own port only.
+`answers on this server but not at URL from here`, with the cause when the
+answer names one:
+
+| Public answer | Cause | Fix |
+|---|---|---|
+| A redirect to the same URL | A proxy or tunnel connects to Caddy over HTTP, and Caddy redirects every such request to HTTPS: browsers report too many redirects | A Cloudflare Tunnel: route the hostname to `https://localhost:443`, from a cloudflared container on a network of its own `https://host.docker.internal:443` (with `--add-host=host.docker.internal:host-gateway`), with **Origin Server Name** and **No TLS Verify** ([Behind a Cloudflare Tunnel](/self-host/install#cloudflare-tunnel)). A proxied record: SSL/TLS encryption mode **Full** with internal TLS, **Full (strict)** with Let's Encrypt, never **Flexible** |
+| Cloudflare 502 | A tunnel's request to the server failed; a cloudflared container on a Docker network of its own without `host.docker.internal` among its extra hosts is named: Docker on Linux resolves that name only through `--add-host=host.docker.internal:host-gateway` | The tunnel route, as above; for that container, the extra host `host.docker.internal:host-gateway`: in docker compose `extra_hosts` on its service, started by `docker run` a second connector of the same tunnel with `--add-host` (a token, or the first one's credentials file and arguments) before the first is removed |
+| Cloudflare 521, 522, 523 | Cloudflare cannot connect to the server | Port 443 open at the firewall and forwarded by the router, or a tunnel |
+| Cloudflare 525 | Caddy has no certificate for the name | `harmony logs caddy` |
+| Cloudflare 526 | Full (strict) refuses Caddy's certificate | With internal TLS, mode **Full**; with Let's Encrypt, `harmony logs caddy` |
+| Cloudflare 530 | A tunnel without a running connector, or a hostname the tunnel does not route | Start `cloudflared`; check the tunnel's public hostnames |
+| Another proxy's 502, 503 or 504 | The proxy in front has no usable answer from Caddy | Its upstream for the name: `https://` the server, port 443, TLS server name the name; with internal TLS, certificate checks off or Caddy's root trusted |
+| A 401 or 403 | An address allowlist or access rule in front refuses the request (Cloudflare's WAF or Bot Fight Mode included) | Let every address reach the name without a login: other servers and the apps call it |
+| A redirect elsewhere | Usually a login in front of the instance, such as Cloudflare Access | Exempt the name from the login |
+| Any other code | The proxy in front answers, not Caddy | The proxy must pass the name to the server's port 443 |
+| No answer | The public URL does not reach the server from here | The domain's DNS, the firewall (80/443) or NAT |
+
+For an answer of another proxy, the check's line carries its HTTP code and its
+`Server` header when it sends one.
+
+With internal TLS, a domain on a LAN is checked through the server's own port
+only; one behind a proxy or tunnel (a public address that is not the server's)
+is requested publicly first. A public request whose certificate the system's
+roots refuse but Caddy's own root accepts reached the server's own Caddy. At a
+loopback or private address (the domain resolves to the server here, through
+`/etc/hosts` or the LAN), or at one the domain's public records do not hold,
+the check passes, noting `answered by this server's own Caddy`. At an address
+of the public records it FAILs: everyone who connects there gets the
+certificate of Caddy's own CA, which browsers and other servers refuse; the fix
+is a proxy or tunnel in front of that address, or Let's Encrypt. When the
+public records hold the server's own public address, that address is requested
+too; no answer there (a router without hairpin NAT) or another server's
+certificate (a proxy of your own) leaves the result to the server's own port.
+The public records are read over DNS-over-HTTPS; without an answer nothing
+FAILs on them. `SETUP=lan` passes at any address, and `SETUP=tunnel` skips the
+request to the server's own address.
+
+With a certificate and key of your own, requests through the server's own port,
+and public ones that reach a loopback or private address, pass whoever issued
+it: the server need not trust a Cloudflare Origin CA or a company CA. The TLS
+lines check that certificate. At a public address a certificate the system's
+roots refuse FAILs with the reason, except with `SETUP=lan`.
 
 | Check | Requests | Expects | Fix on failure |
 |---|---|---|---|
@@ -256,13 +311,13 @@ server's own port only.
 | `signup limits` | always | The auth service runs the sign-up hook with `Sb-Forwarded-For` on, and `public.before_user_created_hook` exists | WARN when the service lacks them: `docker compose up -d auth`. FAIL without the function, as every sign-up then fails, and WARN while the migration has not run and sign-ups work without limits: `bash bootstrap.sh --migrations-only`. OK says whether the network and domain caps observe or refuse, or that an admin turned the limits off |
 | `signup check` | always | With a captcha provider set: both keys, the `http` extension, and a dummy token sent to the provider from the database | OK when off, or when the provider accepts the secret key. WARN for a provider without both keys, a test key that passes any token, or sign-ups allowed unverified in the last 7 days. FAIL without the `http` extension, when the database cannot reach the provider on port 443, or when the provider refuses the secret key: asked sign-ups are then allowed unverified |
 | `storage-backend` | always | What the storage container runs with: with `STORAGE_BACKEND=s3`, a bucket other than `stub`, the stack's own value, and both AWS keys | WARN when one is missing: set the [`STORAGE_S3_*` keys](/self-host/configuration#supabase-env) in `supabase/.env`, then `docker compose up -d storage`. Credentials of the host (an instance role) need no keys |
-| `realtime` | always | A WebSocket upgrade at `wss://db.DOMAIN/realtime/v1/websocket` answers 101, on the server and, without internal TLS, through the public name | FAIL with the status on the server: 503, Realtime is down (`harmony logs realtime`); 401, `SUPABASE_ANON_KEY` differs from Kong's. FAIL through the public name only: with no answer, DNS, the firewall (80/443) or NAT, as for the federation checks; with another status, a proxy in front must pass WebSocket upgrades |
+| `realtime` | always | A WebSocket upgrade at `wss://db.DOMAIN/realtime/v1/websocket` answers 101, on the server and through the public name (with internal TLS, as for the federation checks) | FAIL with the status on the server: 503, Realtime is down (`harmony logs realtime`); 401, `SUPABASE_ANON_KEY` differs from Kong's. FAIL through the public name only: with a cause the answer names, as for the federation checks; with no answer, DNS, the firewall (80/443) or NAT, as for the federation checks; with another status, that status, and a proxy in front must pass WebSocket upgrades |
 | `bot-gateway` | bots on | `/bot-gateway/health` reports `"status": "ok"` through the public URL | FAIL: `harmony logs bot-gateway` |
 | `discord` | Discord bridge hosting on | `BRIDGE_HOST_SECRET` is at least 32 characters and equal in `bot-gateway.env` and `discord-bridge.env`; `discord-bridge-host` runs | FAIL: `bash configure.sh --non-interactive`, then `docker compose up -d`; `harmony logs discord-bridge-host` |
 | `matrix` | Matrix bridge hosting on | `MATRIX_BRIDGE_HOST_SECRET` in `bot-gateway.env` is at least 32 characters and equal to `BRIDGE_HOST_SECRET` in `matrix-bridge.env`; `matrix-bridge-host` runs | FAIL: `bash configure.sh --non-interactive`, then `docker compose up -d`; `harmony logs matrix-bridge-host` |
 | `livekit` | voice on | `livekit.yaml` exists and holds `LIVEKIT_API_KEY` and `LIVEKIT_API_SECRET` of `federation.env`; `LIVEKIT_URL` and `LIVEKIT_PUBLIC_URL` are set; `/api/livekit/health` reports healthy | FAIL for a key mismatch: delete `self-host/livekit.yaml`, run `bash configure.sh --non-interactive`, `docker compose up -d`. Otherwise `harmony logs livekit` |
 | `signalling` | voice on | `https://live.DOMAIN` answers 200 | FAIL: `harmony logs caddy`; `harmony logs livekit` |
-| `media tcp` | voice on | A TCP connection to the published 7881 on the public address | WARN: open 7881/tcp in the firewall and at the provider; test from another machine with `nc -vz ADDRESS 7881` |
+| `media tcp` | voice on | A TCP connection to the published 7881 on the public address | WARN: open 7881/tcp in the firewall and at the provider; test from another machine with `nc -vz ADDRESS 7881`. Behind a Cloudflare Tunnel, which carries no call media: forward 7881/tcp and 7882/udp at the router, or list a TURN relay under `rtc.turn_servers` |
 | `media udp` | voice on | UDP cannot be probed; with `ufw` active, a rule allowing 7882/udp | WARN when `ufw` lacks it: `ufw allow 7882/udp`. OK reminds you to open it at the provider's firewall too |
 
 ### Security
@@ -352,6 +407,10 @@ Brings an instance back after its disk filled:
    database keeps everything else. Once Redis is healthy, `federation-server`,
    `federation-worker` and `livekit` restart and connect to it.
 4. Runs `docker compose up -d` and prints the services' status.
+5. Once the database is healthy, points scheduled jobs on the instance's own
+   database at its port (`public.cron_local_port_repair()`). A restore from an
+   install whose Postgres listened on another port leaves every job failing.
+   `harmony update` and `harmony restore` do the same.
 
 Nothing else is deleted. Exit status: 0 once the stack is started, even when
 Redis stays unhealthy (a warning says so); 1 when the disk is still full.
@@ -645,7 +704,7 @@ defaults, and applies them:
 | Public domain for your instance | Changing it rewrites every URL derived from it; accounts other servers already know keep the old domain in their ids |
 | Instance display name | |
 | Admin email | Let's Encrypt and Web Push contact |
-| Public HTTPS via Let's Encrypt? | `y`: public DNS and ports 80/443 reachable. `n`: Caddy's local CA |
+| How will people reach this server? | `1` its own public IP, Let's Encrypt; `2` a Cloudflare Tunnel; `3` this network only. `2` and `3` use Caddy's local CA. Offers the configured kind; see [the installer's question](/self-host/install#the-questions) |
 | Enable voice/video? | LiveKit; needs the `live.` record, UDP 7882 and TCP 7881 |
 | Which bridges should this instance run? | `none`, `discord`, `matrix` or `both`; a bridge turns the bot gateway on. See [harmony bridges](#harmony-bridges) |
 | Enable the bot gateway? | Asked with `none`. Bots, and bridges people run themselves |
@@ -808,7 +867,7 @@ built-in sign-in provider without an entry in `PROVIDER_LINKING_DOMAINS` gets
 
 | Environment variable | Effect |
 |---|---|
-| `HARMONY_DOMAIN`, `HARMONY_INSTANCE_NAME`, `HARMONY_ADMIN_EMAIL`, `HARMONY_TLS`, `HARMONY_VOICE`, `HARMONY_BOTS`, `HARMONY_DISCORD`, `HARMONY_MATRIX`, `HARMONY_ANALYTICS`, `HARMONY_REGISTRATION`, `HARMONY_DB_DOMAIN`, `HARMONY_LIVEKIT_DOMAIN`, `HARMONY_SMTP_HOST`, `HARMONY_SMTP_PORT`, `HARMONY_SMTP_USER`, `HARMONY_SMTP_PASS`, `HARMONY_SMTP_SENDER` | Answers, as for the [installer](/self-host/install#scripted-installs); each defaults to the configured value. SMTP changes only when `HARMONY_SMTP_HOST` is set |
+| `HARMONY_DOMAIN`, `HARMONY_INSTANCE_NAME`, `HARMONY_ADMIN_EMAIL`, `HARMONY_SETUP`, `HARMONY_TLS`, `HARMONY_VOICE`, `HARMONY_BOTS`, `HARMONY_DISCORD`, `HARMONY_MATRIX`, `HARMONY_ANALYTICS`, `HARMONY_REGISTRATION`, `HARMONY_DB_DOMAIN`, `HARMONY_LIVEKIT_DOMAIN`, `HARMONY_SMTP_HOST`, `HARMONY_SMTP_PORT`, `HARMONY_SMTP_USER`, `HARMONY_SMTP_PASS`, `HARMONY_SMTP_SENDER` | Answers, as for the [installer](/self-host/install#scripted-installs); each defaults to the configured value. SMTP changes only when `HARMONY_SMTP_HOST` is set |
 | `HARMONY_VERSION` | Image tag; default from the checkout: `X.Y.Z` at tag `vX.Y.Z`, otherwise `edge` |
 | `HARMONY_BUILD` | `1` builds Harmony's images from the checkout (`docker-compose.build.yml`); `0` returns to published images |
 | `HARMONY_HTTP_PORT`, `HARMONY_HTTPS_PORT` | `[address:]port` Caddy publishes for 80 and 443 |
@@ -823,8 +882,14 @@ bash bootstrap.sh [--migrations-only]
 
 Applies each pending file of `db_schema/migrations/` in version order and
 records it in `supabase_migrations.schema_migrations`, the ledger the
-Supabase CLI also reads. A failing file is not recorded and stops the run,
-leaving the database at the last file that succeeded. It then removes the
+Supabase CLI also reads. A file that loses a deadlock (SQLSTATE `40P01`) or
+waits past its lock timeout (`55P03`), as under the traffic of a running
+instance, runs again from its start, five times in all, after 2, 4, 8 and
+16 seconds, each with a line such as `20261203100001_forum_channels.sql:
+deadlock (40P01); try 2 of 5 in 2 s`. Any other error, or the fifth such
+failure, leaves the file unrecorded and stops the run, leaving the database
+at the last file that succeeded; the failed one may be partly applied, and
+running it again completes it. It then removes the
 JWT secret from the database settings (`app.settings.jwt_secret`) unless a
 function reads it, and reloads PostgREST's schema cache.
 

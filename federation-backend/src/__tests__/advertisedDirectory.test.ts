@@ -277,11 +277,65 @@ describe('GET /directory/servers', () => {
     await get('/directory/servers')
     expect(safeFetch.mock.calls.length).toBe(calls)
     vi.setSystemTime(Date.now() + 2 * 60_000)
-    peers['down.test'].down = false
+    let open!: () => void
+    peers['down.test'] = { groups: [{ slug: 'x' }], gate: () => new Promise<void>((resolve) => { open = resolve }) }
     store.clear()
-    const back = await get('/directory/servers')
-    expect(back.body.items.map((i: any) => i.id)).toEqual(['https://a.test/servers/a1', 'https://down.test/servers/x'])
-    expect(back.body.failed).toEqual([])
+    const again = await get('/directory/servers')
+    expect(again.body.items.map((i: any) => i.id)).toEqual(['https://a.test/servers/a1'])
+    expect(again.body).toMatchObject({ failed: ['down.test'], pending: 0 })
+    await vi.waitFor(() => expect(pageReads('down.test')).toBe(1))
+    open()
+    await vi.waitFor(async () => {
+      const back = await get('/directory/servers')
+      expect(back.body.items.map((i: any) => i.id)).toEqual(['https://a.test/servers/a1', 'https://down.test/servers/x'])
+      expect(back.body.failed).toEqual([])
+    })
+  })
+
+  it('answers at once with the servers it holds while it reads an instance it holds nothing of', async () => {
+    peers['a.test'] = { groups: [{ slug: 'a1' }] }
+    tables.federated_instances = [known('a.test')]
+    expect((await get('/directory/servers')).body.items.map((i: any) => i.handle)).toEqual(['a1@a.test'])
+
+    let open!: () => void
+    peers['new.test'] = { groups: [{ slug: 'n1', members: 9 }], gate: () => new Promise<void>((resolve) => { open = resolve }) }
+    tables.federated_instances = [known('a.test'), known('new.test')]
+    const started = performance.now()
+    const res = await get('/directory/servers')
+    expect(performance.now() - started).toBeLessThan(1_000)
+    expect(res.body.items.map((i: any) => i.handle)).toEqual(['a1@a.test'])
+    expect(res.body).toMatchObject({ instances: 1, pending: 1, failed: [] })
+
+    await vi.waitFor(() => expect(pageReads('new.test')).toBe(1))
+    open()
+    await vi.waitFor(async () => {
+      const later = await get('/directory/servers')
+      expect(later.body.items.map((i: any) => i.handle)).toEqual(['n1@new.test', 'a1@a.test'])
+      expect(later.body).toMatchObject({ instances: 2, pending: 0 })
+    })
+  })
+
+  it('does not wait for an instance whose last read failed, and names it failed while reading it again', async () => {
+    fakeTimeouts()
+    const { advertisedServers, READ_DEADLINE_MS, RETRY_MS, WAIT_MS } = await import('../services/AdvertisedDirectoryService.js')
+    peers['dead.test'] = { stall: 'signal', groups: [{ slug: 'x' }] }
+    tables.federated_instances = [known('dead.test')]
+    const opts = { query: '', offset: 0, limit: 30 }
+
+    const first = advertisedServers(opts)
+    await vi.advanceTimersByTimeAsync(WAIT_MS)
+    expect(await first).toMatchObject({ items: [], pending: 1, failed: [] })
+    await vi.advanceTimersByTimeAsync(READ_DEADLINE_MS - WAIT_MS)
+    expect(stalled[0]?.signal?.aborted).toBe(true)
+
+    vi.setSystemTime(Date.now() + RETRY_MS)
+    store.clear()
+    let answered = false
+    const again = advertisedServers(opts).then((page) => { answered = true; return page })
+    await vi.advanceTimersByTimeAsync(100)
+    expect(answered).toBe(true)
+    expect(await again).toMatchObject({ items: [], pending: 0, failed: ['dead.test'] })
+    await vi.waitFor(() => expect(stalled).toHaveLength(2))
   })
 
   it('keeps an instance\'s servers 15 minutes, then serves them while reading again, until 6 hours old', async () => {

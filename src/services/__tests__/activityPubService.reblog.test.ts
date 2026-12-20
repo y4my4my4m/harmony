@@ -68,6 +68,19 @@ describe('ActivityPubService reblog/quote', () => {
     expect(quote.metadata.reblog_of).toBe('orig-1')
   })
 
+  // An id made here is /activities/<random uuid>: not the row's id, so GET of it found no
+  // post. The server names a boost /activities/<row id> and a quote /posts/<row id>.
+  it('a boost and a quote are inserted without an ap_id', async () => {
+    const db = seed()
+
+    await activityPubService.createQuoteReblog('orig-1', 'my take')
+    await activityPubService.reblogPost('orig-1')
+
+    const written = db.tables.posts.filter((p: any) => p.metadata?.reblog_of === 'orig-1')
+    expect(written).toHaveLength(2)
+    for (const row of written) expect(row.ap_id ?? null).toBeNull()
+  })
+
   // Bug #3: quote, then press Boost. The quote used to be the row the un-boost
   // branch soft-deleted, and trigger_queue_post_federation federated a Delete.
   it('quoting then boosting keeps the quote and adds a boost', async () => {

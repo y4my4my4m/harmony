@@ -1,7 +1,7 @@
 /**
  * The card says where an emoji comes from as the RPC answered it. 'unavailable' is one
  * generic line with nothing of a server; Join shows only for a joinable server; a reaction
- * card names its first reactors, users through DisplayName, and "and N others".
+ * card names its first reactors through DisplayName, users by profile id, and "and N others".
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
@@ -149,14 +149,16 @@ describe('EmojiInfoCard reactions', () => {
     expect(w.find('[data-testid="emoji-info-all-reactions"]').exists()).toBe(true)
   })
 
-  it('names a user reactor through DisplayName, others as text', async () => {
+  it('names every reactor through DisplayName, a user by profile id, others by name', async () => {
     const reactors = [
       { key: 'u', id: 'user-1', kind: 'user', displayName: ':fire: Ana' },
       { key: 'b', id: 'bot-1', kind: 'bot', displayName: 'Helper' },
     ] as ReactionUser[]
     const w = await render({ reactions: { count: () => 2, users: () => reactors } })
     const line = w.get('[data-testid="emoji-info-reactors"]')
-    expect(line.findAll('.display-name').map((n) => n.attributes('data-user-id'))).toEqual(['user-1'])
+    const names = line.findAll('.display-name')
+    expect(names.map((n) => n.attributes('data-user-id') ?? null)).toEqual(['user-1', null])
+    expect(names.map((n) => n.text())).toEqual([':fire: Ana', 'Helper'])
     expect(line.text()).toBe('Reacted by :fire: Ana, Helper')
   })
 

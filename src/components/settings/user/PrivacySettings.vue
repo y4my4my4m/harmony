@@ -64,6 +64,25 @@
       </div>
     </div>
 
+    <div v-if="presencePhoneSupported" class="settings-section">
+      <h3 class="section-title">{{ $t('settings.presencePhone.title') }}</h3>
+
+      <div class="setting-item">
+        <div class="setting-info">
+          <h4 class="setting-label" :id="`${a11yId}-phone`">{{ $t('settings.presencePhone.label') }}</h4>
+          <p class="setting-description" :id="`${a11yId}-phone-desc`">{{ $t('settings.presencePhone.description') }}</p>
+        </div>
+        <div class="setting-control">
+          <ToggleSwitch :labelledby="`${a11yId}-phone`" :describedby="`${a11yId}-phone-desc`"
+            v-model="showOnPhone"
+            :disabled="showOnPhoneSaving || !profile?.id"
+            data-testid="presence-phone-toggle"
+            @change="onShowOnPhoneChange"
+          />
+        </div>
+      </div>
+    </div>
+
     <!-- Encryption Settings -->
     <div class="settings-section security-section">
       <h3 class="section-title">
@@ -168,7 +187,7 @@
           <div class="user-info">
             <Avatar :src="user.avatar_url" size="sm" class="user-avatar" />
             <div class="user-details">
-              <span class="user-name">{{ user.display_name }}</span>
+              <span class="user-name"><DisplayName :user-id="user.id" :fallback="user.display_name" /></span>
               <span class="user-username">{{ user.username }}</span>
             </div>
           </div>
@@ -201,7 +220,7 @@
           <div class="user-info">
             <Avatar :src="user.avatar_url" size="sm" class="user-avatar" />
             <div class="user-details">
-              <span class="user-name">{{ user.display_name }}</span>
+              <span class="user-name"><DisplayName :user-id="user.id" :fallback="user.display_name" /></span>
               <span class="user-username">{{ user.username }}</span>
             </div>
           </div>
@@ -234,6 +253,7 @@ import { usePhotoDetailsSettingsStore } from '@/stores/photoDetailsSettings'
 // Components
 import ToggleSwitch from '@/components/common/ToggleSwitch.vue'
 import Avatar from '@/components/common/Avatar.vue'
+import DisplayName from '@/components/DisplayName.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import ShieldIcon from '@/components/icons/Shield.vue'
 import EncryptionSettings from '@/components/encryption/EncryptionSettings.vue'
@@ -262,6 +282,9 @@ const stripUrlTrackers = ref(true)
 const requireFollowApproval = ref(false)
 const followApprovalSaving = ref(false)
 const dmPolicySupported = hasCapability('instance-limits')
+const presencePhoneSupported = hasCapability('presence-platforms')
+const showOnPhone = ref(true)
+const showOnPhoneSaving = ref(false)
 const dmPolicy = ref('everyone')
 const dmPolicySaving = ref(false)
 let savedDmPolicy = 'everyone'
@@ -310,6 +333,38 @@ const untrustHost = async (host: string) => {
   } catch (error) {
     debug.error('Failed to remove trusted host:', error)
     toast.error(t('outsideLink.settings.saveFailed'))
+  }
+}
+
+// profiles.presence_show_mobile; the database publishes the change to everyone who sees this user.
+watch(() => props.profile?.id, async (profileId) => {
+  if (!profileId || !presencePhoneSupported) return
+  const { data, error } = await supabase
+    .from('profiles')
+    .select('presence_show_mobile')
+    .eq('id', profileId)
+    .maybeSingle()
+  if (error) debug.error('Failed to load the phone setting:', error)
+  else showOnPhone.value = data?.presence_show_mobile !== false
+}, { immediate: true })
+
+const onShowOnPhoneChange = async (value: boolean) => {
+  const profileId = props.profile?.id
+  if (!profileId) return
+  showOnPhoneSaving.value = true
+  try {
+    const { error } = await supabase
+      .from('profiles')
+      .update({ presence_show_mobile: value })
+      .eq('id', profileId)
+    if (error) throw error
+    toast.success(t('settings.toasts.privacyUpdated'))
+  } catch (error) {
+    debug.error('Failed to save the phone setting:', error)
+    showOnPhone.value = !value
+    toast.error(t('settings.presencePhone.failed'))
+  } finally {
+    showOnPhoneSaving.value = false
   }
 }
 

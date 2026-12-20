@@ -144,7 +144,7 @@
           <Avatar :src="row.avatar_url" :alt="row.display_name || row.username" size="sm" />
           <div class="signup-info">
             <div class="signup-name">
-              <span class="signup-display">{{ row.display_name || row.username }}</span>
+              <span class="signup-display"><DisplayName :user-id="row.id" :fallback="row.display_name || row.username" /></span>
               <span class="signup-handle">@{{ row.username }}</span>
               <span v-if="row.is_staff" class="badge admin">{{ t('adminSignups.rows.staff') }}</span>
               <span v-if="row.is_suspended" class="badge suspended">{{ t('adminSignups.rows.suspended') }}</span>
@@ -240,6 +240,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, useId, watch } from 'vue'
 import { useToast } from 'vue-toastification'
 import Avatar from '@/components/common/Avatar.vue'
+import DisplayName from '@/components/DisplayName.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import Icon from '@/components/common/Icon.vue'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'

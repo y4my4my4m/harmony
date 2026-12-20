@@ -218,10 +218,11 @@ useDialog({
   closeOnEscape: () => !deleting.value,
 })
 
+// An empty name (the server not loaded) confirms nothing.
+const nameMatches = () => !!props.serverName && confirmationText.value === props.serverName
+
 // Computed
-const isConfirmationValid = computed(() => {
-  return confirmationText.value === props.serverName && !confirmationError.value
-})
+const isConfirmationValid = computed(() => nameMatches() && !confirmationError.value)
 
 // Methods
 const showDeleteConfirmation = () => {
@@ -255,7 +256,7 @@ const validateConfirmation = () => {
 
 const confirmDeleteServer = async () => {
   if (deleting.value) return
-  if (confirmationText.value !== props.serverName) {
+  if (!nameMatches()) {
     confirmationError.value = t('server.deleteServerTypeExact')
     return
   }

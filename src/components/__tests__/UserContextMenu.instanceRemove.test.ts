@@ -32,6 +32,7 @@ vi.mock('@/composables/useUserData', () => ({
   useUserData: () => ({
     getCurrentUser: computed(() => ({ id: 'me' })),
     getUserDisplayName: () => computed(() => 'Bob'),
+    isUserLocal: () => computed(() => true),
   }),
 }))
 vi.mock('@/services/RoleService', () => ({
@@ -40,7 +41,18 @@ vi.mock('@/services/RoleService', () => ({
 }))
 vi.mock('@/services/AuthContextService', () => ({ authContextService: { getCurrentProfileId: vi.fn(async () => 'me') } }))
 vi.mock('@/composables/useMenu', () => ({ useMenu: vi.fn() }))
+vi.mock('@/components/DisplayName.vue', async () => {
+  const { defineComponent, h } = await import('vue')
+  return {
+    default: defineComponent({
+      name: 'DisplayName',
+      props: { userId: String, fallback: String },
+      setup: (props) => () => h('span', props.fallback),
+    }),
+  }
+})
 
+vi.mock('@/stores/useInstanceSettings', () => ({ useInstanceSettingsStore: () => ({ canFollowRemoteUsers: true }) }))
 import UserContextMenu from '../UserContextMenu.vue'
 
 enableAutoUnmount(afterEach)

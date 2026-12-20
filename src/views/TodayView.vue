@@ -195,7 +195,7 @@
                         :class="{ mentioned: channel.unreadMentions > 0 }"
                         :aria-label="channelLabel(channel)"
                       >
-                        <Icon :name="channel.type === 1 ? 'volume-2' : 'hash'" :size="12" aria-hidden="true" />
+                        <ChannelTypeIcon :type="channel.type" :size="12" />
                         <span class="today-chip-name">{{ channel.name }}</span>
                         <span v-if="channel.unreadMentions > 0" class="today-chip-mentions">@{{ channel.unreadMentions }}</span>
                         <span class="today-chip-count">{{ channel.unreadMessages > 99 ? '99+' : channel.unreadMessages }}</span>
@@ -520,6 +520,7 @@ import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useToast } from 'vue-toastification'
 import Icon from '@/components/common/Icon.vue'
+import ChannelTypeIcon from '@/components/common/ChannelTypeIcon.vue'
 import Avatar from '@/components/common/Avatar.vue'
 import ServerIcon from '@/components/common/ServerIcon.vue'
 import DisplayName from '@/components/DisplayName.vue'

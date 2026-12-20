@@ -504,6 +504,15 @@ describe('signer selection for background reads', () => {
     expect(writes).toEqual([])
   })
 
+  // chatServerType.ts
+  it('reads a chat server typed Organization, and no Organization account', async () => {
+    signedApFetch.mockResolvedValue(json({ type: 'Organization', id: GROUP, inbox: `${GROUP}/inbox`, name: 'R', 'harmony:type': 'ChatServer' }))
+    expect((await ServerDiscoveryService.fetchServerByUrl(GROUP))?.name).toBe('R')
+
+    signedApFetch.mockResolvedValue(json({ type: 'Organization', id: GROUP, inbox: `${GROUP}/inbox`, name: 'Acme' }))
+    expect(await ServerDiscoveryService.fetchServerByUrl(GROUP)).toBeNull()
+  })
+
   it('signs a Group fetch as the instance actor when no member is named', async () => {
     signedApFetch.mockResolvedValue(json({ type: 'Group', id: GROUP, inbox: `${GROUP}/inbox` }))
     await ServerDiscoveryService.fetchServerByUrl(GROUP)

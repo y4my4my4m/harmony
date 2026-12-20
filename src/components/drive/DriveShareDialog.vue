@@ -89,7 +89,7 @@
           <li v-for="person in people" :key="person.id">
             <button type="button" class="drive-share__result" role="option" :aria-selected="false" :disabled="busy" data-testid="drive-share-person" @click="addShare('user', person.id)">
               <Avatar :src="person.avatar_url" size="sm" class="drive-share__avatar" data-testid="drive-share-person-avatar" />
-              <span class="drive-share__person">{{ person.display_name || person.username }}</span>
+              <span class="drive-share__person"><DisplayName :user-id="person.id" :fallback="person.display_name || person.username" /></span>
               <span class="drive-share__handle">@{{ person.username }}</span>
             </button>
           </li>
@@ -104,7 +104,7 @@
             <option value="">{{ t('drive.share.wholeServer') }}</option>
             <option v-for="channel in channels" :key="channel.id" :value="channel.id">#{{ channel.name }}</option>
           </select>
-          <button type="button" class="drive-btn drive-btn--secondary" :disabled="!serverId || busy" data-testid="drive-share-add" @click="channelId ? addShare('channel', channelId) : addShare('server', serverId)">
+          <button type="button" class="drive-btn drive-btn--secondary" :disabled="!serverId || busy" data-testid="drive-share-add" @click="addTarget">
             {{ t('drive.share.add') }}
           </button>
         </div>
@@ -112,7 +112,9 @@
         <ul v-if="shares.length" class="drive-share__list" data-testid="drive-share-list">
           <li v-for="share in shares" :key="share.id" class="drive-share__item">
             <Icon :name="share.scope === 'user' ? 'user' : share.scope === 'server' ? 'server' : 'hash'" :size="15" />
-            <span class="drive-share__item-name">{{ share.target_name || share.target_id }}</span>
+            <span v-if="share.scope === 'user'" class="drive-share__item-name"><DisplayName :user-id="share.target_id" :fallback="share.target_name || share.target_id || undefined" /></span>
+            <!-- eslint-disable-next-line vue/no-restricted-syntax -- a server or a channel, not a person -->
+            <span v-else class="drive-share__item-name">{{ share.target_name || share.target_id }}</span>
             <span class="drive-share__item-kind">{{ t(`drive.share.scope.${share.scope}`) }}</span>
             <button type="button" class="drive-icon-btn" :aria-label="t('drive.share.remove', { name: share.target_name || '' })" @click="removeShare(share.id)">
               <Icon name="x" :size="15" />
@@ -141,6 +143,7 @@ import UnifiedModal from '@/components/shared/UnifiedModal.vue'
 import ToggleSwitch from '@/components/common/ToggleSwitch.vue'
 import Icon from '@/components/common/Icon.vue'
 import Avatar from '@/components/common/Avatar.vue'
+import DisplayName from '@/components/DisplayName.vue'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import DriveConfirmDialog from './DriveConfirmDialog.vue'
 import { supabase } from '@/supabase'
@@ -269,11 +272,22 @@ const addShare = (scope: 'user' | 'server' | 'channel', target: string) => run(a
 
 const removeShare = (id: string) => run(() => unshareDriveFile(id))
 
+// A channel is shared only while it is one of the selected server's.
+function addTarget(): void {
+  if (!serverId.value) return
+  if (!channelId.value) {
+    void addShare('server', serverId.value)
+    return
+  }
+  if (channels.value.some((c) => c.id === channelId.value)) void addShare('channel', channelId.value)
+}
+
 watch(serverId, async (id) => {
   channelId.value = ''
   channels.value = []
   if (!id) return
   const { data } = await supabase.from('channels').select('id, name, type').eq('server_id', id).order('order')
+  if (serverId.value !== id) return
   channels.value = (data ?? []).filter((c: { type: number | string }) => Number(c.type) === 0)
 })
 

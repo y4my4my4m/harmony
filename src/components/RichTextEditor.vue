@@ -56,6 +56,7 @@ import { userDataService } from '@/services/userDataService';
 import { currentPack, loadEmojiData, twemojiFileUrl, useUnifiedEmoji } from '@/services/unifiedEmojiService';
 import { hasEmojiSequence, splitEmojiSequences } from '@/utils/unicodeEmoji';
 import { roleService } from '@/services/RoleService';
+import { roleColor, roleColorWithAlpha } from '@/utils/profileColor';
 import { useServerChannelStore } from '@/stores/useServerChannel';
 import { useUndoRedo, type UndoState } from '@/composables/useUndoRedo';
 import { findEmojiByName } from '@/services/emojiShortcodeResolver';
@@ -149,7 +150,7 @@ async function resolveRoleDisplay(roleId: string): Promise<{ name: string; color
     try {
       const roles = await roleService.getRolesForServer(serverId);
       for (const role of roles) {
-        roleDisplayCache.set(role.id, { name: role.name.replace(/^@/, ''), color: role.color });
+        roleDisplayCache.set(role.id, { name: role.name.replace(/^@/, ''), color: roleColor(role.color) });
       }
       if (roleDisplayCache.has(roleId)) return roleDisplayCache.get(roleId)!;
     } catch { /* fall through */ }
@@ -157,7 +158,7 @@ async function resolveRoleDisplay(roleId: string): Promise<{ name: string; color
   try {
     const role = await roleService.getRole(roleId);
     if (role) {
-      const entry = { name: role.name.replace(/^@/, ''), color: role.color };
+      const entry = { name: role.name.replace(/^@/, ''), color: roleColor(role.color) };
       roleDisplayCache.set(roleId, entry);
       return entry;
     }
@@ -390,7 +391,7 @@ const processMentionsInText = (text: string): DocumentFragment => {
       const cached = getCachedRoleDisplay(roleId);
       const rawName = cached?.name || 'loading...';
       const roleName = rawName.replace(/^@/, '');
-      const roleColor = cached?.color;
+      const pillColor = cached?.color;
 
       const span = document.createElement('span');
       span.className = 'editor-mention editor-role-mention';
@@ -398,9 +399,9 @@ const processMentionsInText = (text: string): DocumentFragment => {
       span.setAttribute('data-role-id', roleId);
       span.setAttribute('data-display-text', match[0]); // @role:UUID for getPlainText
       span.textContent = `@${roleName}`;
-      if (roleColor) {
-        span.style.color = roleColor;
-        span.style.backgroundColor = roleColor + '1a';
+      if (pillColor) {
+        span.style.color = pillColor;
+        span.style.backgroundColor = roleColorWithAlpha(pillColor, '1a') ?? '';
       }
 
       // Uncached: resolve asynchronously, then patch the element in place.
@@ -414,7 +415,7 @@ const processMentionsInText = (text: string): DocumentFragment => {
                 el.textContent = `@${resolved.name.replace(/^@/, '')}`;
                 if (resolved.color) {
                   (el as HTMLElement).style.color = resolved.color;
-                  (el as HTMLElement).style.backgroundColor = resolved.color + '1a';
+                  (el as HTMLElement).style.backgroundColor = roleColorWithAlpha(resolved.color, '1a') ?? '';
                 }
               }
             }
@@ -1557,7 +1558,7 @@ async function prewarmRoles() {
   try {
     const roles = await roleService.getRolesForServer(serverId);
     for (const role of roles) {
-      roleDisplayCache.set(role.id, { name: role.name.replace(/^@/, ''), color: role.color });
+      roleDisplayCache.set(role.id, { name: role.name.replace(/^@/, ''), color: roleColor(role.color) });
     }
   } catch { /* non-critical */ }
 }

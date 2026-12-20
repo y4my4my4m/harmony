@@ -17,11 +17,15 @@ type Store = {
 }
 
 const perm = vi.hoisted(() => ({
-  asked: [] as Array<{ server: string; channel: string }>,
+  asked: [] as Array<{ server: string; channel: string; permission: string }>,
   pending: new Map<string, Deferred>(),
   store: null as unknown as Store,
+  forums: true,
 }))
 
+vi.mock('@/services/instanceCapabilities', () => ({
+  hasCapability: (name: string) => name !== 'forum-channels' || perm.forums,
+}))
 vi.mock('@/composables/useViewport', () => ({
   useViewport: () => ({ isMobileViewport: ref(false), isTouchOnly: false }),
 }))
@@ -63,9 +67,9 @@ vi.mock('@/stores/useInstanceSettings', () => ({
 // SEND and MANAGE of one server and channel share an answer.
 vi.mock('@/services/RoleService', () => ({
   roleService: {
-    hasPermission: vi.fn((_user: string, server: string, _permission: string, channel: string) => {
+    hasPermission: vi.fn((_user: string, server: string, permission: string, channel: string) => {
       const key = `${server}|${channel}`
-      perm.asked.push({ server, channel })
+      perm.asked.push({ server, channel, permission })
       let deferred = perm.pending.get(key)
       if (!deferred) {
         let resolve!: (value: boolean) => void
@@ -76,7 +80,10 @@ vi.mock('@/services/RoleService', () => ({
       return deferred.promise
     }),
   },
-  Permission: { SEND_MESSAGES: 'SEND_MESSAGES', MANAGE_MESSAGES: 'MANAGE_MESSAGES', SEND_MESSAGES_IN_THREADS: 'SEND_MESSAGES_IN_THREADS' },
+  Permission: {
+    SEND_MESSAGES: 'SEND_MESSAGES', MANAGE_MESSAGES: 'MANAGE_MESSAGES', SEND_MESSAGES_IN_THREADS: 'SEND_MESSAGES_IN_THREADS',
+    MANAGE_THREADS: 'MANAGE_THREADS', MANAGE_CHANNELS: 'MANAGE_CHANNELS',
+  },
 }))
 vi.mock('@/services/privateMedia', () => ({ mediaRoom: () => 'c/x', messageMediaPath: vi.fn(), uploadMessageMedia: vi.fn() }))
 vi.mock('@/services/messageMediaUpload', () => ({
@@ -161,6 +168,7 @@ async function inChannelA() {
 
 beforeEach(() => {
   perm.asked.length = 0
+  perm.forums = true
   perm.pending.clear()
   perm.store.channels = []
   perm.store.currentServerId = null
@@ -237,5 +245,33 @@ describe('MessageInput send permission on a server switch', () => {
     await answer(SERVER_B, CHANNEL_B, true)
     await answer(SERVER_B, CHANNEL_A, false)
     expect(refused(wrapper)).toBe(false)
+  })
+})
+
+describe('MessageInput in a locked thread', () => {
+  const lockedThread = async () => {
+    perm.store.channels = [row(CHANNEL_B, SERVER_B)]
+    perm.store.currentServerId = SERVER_B
+    // Composers of earlier tests are still mounted and ask again on the store change.
+    await flushPromises()
+    perm.asked.length = 0
+    const wrapper = mountInput({ threadId: THREAD_B, threadChannelId: CHANNEL_B, threadLocked: true })
+    await flushPromises()
+    return wrapper
+  }
+
+  // The send question, among the others the composer asks.
+  const sendAsk = () => new Set(perm.asked.map((q) => q.permission)
+    .filter((p) => ['MANAGE_THREADS', 'MANAGE_CHANNELS', 'SEND_MESSAGES_IN_THREADS'].includes(p)))
+
+  it('asks for Manage Threads', async () => {
+    await lockedThread()
+    expect([...sendAsk()]).toEqual(['MANAGE_THREADS'])
+  })
+
+  it('asks for Manage Channels on an instance before 1.9.10, as that instance decides', async () => {
+    perm.forums = false
+    await lockedThread()
+    expect([...sendAsk()]).toEqual(['MANAGE_CHANNELS'])
   })
 })

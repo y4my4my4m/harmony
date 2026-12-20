@@ -303,9 +303,12 @@ const emit = defineEmits<{
   open: [serverId: string]
 }>()
 
-/** Rereads while instances are still being read, this far apart, at most this often. */
+/**
+ * Rereads while instances are still being read, this far apart, at most this often. 60 s spans
+ * three rounds of the backend's 20 s read deadline (READ_DEADLINE_MS).
+ */
 const PENDING_RETRY_MS = 3_000
-const PENDING_RETRIES = 3
+const PENDING_RETRIES = 20
 const FILTER_DEBOUNCE_MS = 300
 /** MAX_LIMIT of GET /directory/servers. */
 const ADVERTISED_MAX_ROWS = 60

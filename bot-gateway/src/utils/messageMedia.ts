@@ -1,4 +1,5 @@
 import { supabase } from '../config/supabase.js'
+import { TTLCache } from './TTLCache.js'
 
 /**
  * Chat attachments in the private message_media bucket, for bots.
@@ -13,6 +14,31 @@ export const MESSAGE_MEDIA_BUCKET = 'message_media'
 export const BOT_MEDIA_URL_TTL_SECONDS = 7 * 24 * 60 * 60
 
 const SIGN_BATCH = 100
+// Rendition signing requests in flight at once.
+const RENDER_CONCURRENCY = 8
+// A URL signed for BOT_MEDIA_URL_TTL_SECONDS is handed out again for an hour: each one handed out
+// is valid at least 6 days 23 hours. 10,000 entries per cache, about 6 MB each at 600 bytes.
+const SIGNED_REUSE_MS = 60 * 60 * 1000
+const SIGNED_MAX = 10_000
+const signedUrls = new TTLCache<string, string>(SIGNED_MAX, SIGNED_REUSE_MS)
+const signedRenders = new TTLCache<string, string>(SIGNED_MAX, SIGNED_REUSE_MS)
+
+/** Drops the signed URLs kept for reuse. */
+export function forgetSignedMedia(): void {
+  signedUrls.clear()
+  signedRenders.clear()
+}
+
+/** Of `paths`, unique, those `cache` holds no URL for; the URLs it holds go into `out`. */
+function unsigned(paths: string[], ttlSeconds: number, cache: TTLCache<string, string>, out: Map<string, string>): string[] {
+  const unique = [...new Set(paths)]
+  if (ttlSeconds !== BOT_MEDIA_URL_TTL_SECONDS) return unique
+  return unique.filter((path) => {
+    const url = cache.get(path)
+    if (url) out.set(path, url)
+    return !url
+  })
+}
 
 // render_url of a message's still images: a bounded rendition for consumers with upload limits
 // (Discord). The web client downscales the same extensions (src/services/privateMedia.ts).
@@ -46,7 +72,7 @@ export async function signMessageMediaPaths(
   ttlSeconds: number = BOT_MEDIA_URL_TTL_SECONDS,
 ): Promise<Map<string, string>> {
   const out = new Map<string, string>()
-  const unique = [...new Set(paths)]
+  const unique = unsigned(paths, ttlSeconds, signedUrls, out)
   for (let i = 0; i < unique.length; i += SIGN_BATCH) {
     const batch = unique.slice(i, i + SIGN_BATCH)
     const { data, error } = await supabase.storage.from(MESSAGE_MEDIA_BUCKET).createSignedUrls(batch, ttlSeconds)
@@ -55,7 +81,10 @@ export async function signMessageMediaPaths(
       continue
     }
     for (const row of data || []) {
-      if (row.path && row.signedUrl && !row.error) out.set(row.path, publicStorageUrl(row.signedUrl))
+      if (!row.path || !row.signedUrl || row.error) continue
+      const url = publicStorageUrl(row.signedUrl)
+      out.set(row.path, url)
+      if (ttlSeconds === BOT_MEDIA_URL_TTL_SECONDS) signedUrls.set(row.path, url)
     }
   }
   return out
@@ -70,25 +99,31 @@ export async function signMessageMediaRenders(
   ttlSeconds: number = BOT_MEDIA_URL_TTL_SECONDS,
 ): Promise<Map<string, string>> {
   const out = new Map<string, string>()
-  for (const path of new Set(paths)) {
+  const sign = async (path: string) => {
     try {
       const { data, error } = await supabase.storage
         .from(MESSAGE_MEDIA_BUCKET)
         .createSignedUrl(path, ttlSeconds, { transform: { ...BOT_RENDER_TRANSFORM } })
       if (error || !data?.signedUrl) {
         console.warn(`Signing a message media rendition failed: ${error?.message ?? 'no URL'}`)
-        continue
+        return
       }
-      out.set(path, publicStorageUrl(data.signedUrl))
+      const url = publicStorageUrl(data.signedUrl)
+      out.set(path, url)
+      if (ttlSeconds === BOT_MEDIA_URL_TTL_SECONDS) signedRenders.set(path, url)
     } catch (error) {
       console.warn('Signing a message media rendition failed:', error)
     }
+  }
+  const unique = unsigned(paths, ttlSeconds, signedRenders, out)
+  for (let i = 0; i < unique.length; i += RENDER_CONCURRENCY) {
+    await Promise.all(unique.slice(i, i + RENDER_CONCURRENCY).map(sign))
   }
   return out
 }
 
 /**
- * Message content for bots: file parts of the message's room carry a fresh signed `url`; image
+ * Message content for bots: file parts of the message's room carry a signed `url`; image
  * parts of a .jpg, .jpeg or .png object also carry `render_url`, a signed BOT_RENDER_TRANSFORM
  * rendition, absent when it fails to sign.
  */
@@ -96,24 +131,39 @@ export async function withSignedMessageMedia(
   content: unknown,
   message: { channel_id?: string | null; conversation_id?: string | null },
 ): Promise<unknown> {
-  if (!Array.isArray(content)) return content
-  const room = messageMediaRoom(message)
-  const roomParts = content.filter((part) => part?.type === 'file' && isRoomMediaPath(part.path, room))
-  if (roomParts.length === 0) return content
+  const [out] = await withSignedMessageMediaAll([{ channel_id: message.channel_id, conversation_id: message.conversation_id, content }])
+  return out
+}
+
+/**
+ * withSignedMessageMedia for many messages, in order, with one signing pass over all their room
+ * files: one batch request per 100 files, plus one per rendition.
+ */
+export async function withSignedMessageMediaAll(
+  messages: ReadonlyArray<{ content: unknown; channel_id?: string | null; conversation_id?: string | null }>,
+): Promise<unknown[]> {
   const renderable = (part: any) => part.fileType === 'image' && RENDERABLE_IMAGE.test(part.path)
+  const rooms = messages.map((message) => messageMediaRoom(message))
+  const isRoomPart = (part: any, room: string | null) => part?.type === 'file' && isRoomMediaPath(part.path, room)
+  const roomParts = messages.flatMap((message, i) =>
+    Array.isArray(message.content) ? message.content.filter((part) => isRoomPart(part, rooms[i])) : [])
+  if (roomParts.length === 0) return messages.map((message) => message.content)
   const [signed, renders] = await Promise.all([
     signMessageMediaPaths(roomParts.map((part) => part.path as string)),
     signMessageMediaRenders(roomParts.filter(renderable).map((part) => part.path as string)),
   ])
-  return content.map((part) => {
-    if (part?.type !== 'file' || !isRoomMediaPath(part.path, room)) return part
-    const url = signed.get(part.path)
-    const renderUrl = renderable(part) ? renders.get(part.path) : undefined
-    return {
-      ...part,
-      ...(url ? { url } : {}),
-      ...(renderUrl ? { render_url: renderUrl } : {}),
-    }
+  return messages.map(({ content }, i) => {
+    if (!Array.isArray(content) || !content.some((part) => isRoomPart(part, rooms[i]))) return content
+    return content.map((part) => {
+      if (!isRoomPart(part, rooms[i])) return part
+      const url = signed.get(part.path)
+      const renderUrl = renderable(part) ? renders.get(part.path) : undefined
+      return {
+        ...part,
+        ...(url ? { url } : {}),
+        ...(renderUrl ? { render_url: renderUrl } : {}),
+      }
+    })
   })
 }
 

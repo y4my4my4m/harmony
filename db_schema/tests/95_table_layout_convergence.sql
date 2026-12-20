@@ -53,7 +53,7 @@ SELECT is((SELECT confdeltype::text FROM pg_constraint
           'n', 'deleting a message keeps its replies');
 SELECT is((SELECT confdeltype::text FROM pg_constraint
             WHERE conrelid = 'public.messages'::regclass AND conname = 'messages_thread_id_fkey'),
-          'n', 'deleting a thread keeps its messages');
+          'n', 'messages_thread_id_fkey sets NULL; delete_thread_messages removes the rows before it');
 SELECT is((SELECT confdeltype::text FROM pg_constraint
             WHERE conrelid = 'public.servers'::regclass AND conname = 'servers_owner_fkey'),
           'n', 'deleting a profile keeps the servers it owns');

@@ -1,5 +1,9 @@
 <template>
-  <div class="server-settings">
+  <div
+    class="server-settings"
+    @compositionstart="fieldIme.compositionStart()"
+    @compositionend="fieldIme.compositionEnd($event)"
+  >
     <!-- Mobile Navigation Header -->
     <div class="mobile-nav" v-if="isMobile" ref="mobileNavEl">
       <button
@@ -107,7 +111,8 @@
       ></div>
 
       <div class="server-settings-main">
-        <div ref="contentEl" class="settings-container">
+        <!-- Keyed: every section of another server starts from that server's own state. -->
+        <div ref="contentEl" :key="serverId" class="settings-container">
           <!-- Mobile Save Actions (shown at top on mobile when needed) -->
           <div v-if="isMobile && showGlobalSave" class="mobile-save-actions">
             <button 
@@ -267,11 +272,12 @@
 
           <!-- Advanced Settings Section -->
           <template v-if="activeSection === 'advanced'">
+            <!-- The stored name of the server loaded for serverId, not an unsaved edit. -->
             <ServerAdvancedSettings
               :server-id="serverId"
-              :server-name="server.name"
+              :server-name="originalServer?.name ?? ''"
               :created-at="server.created_at"
-              :loading="loading"
+              :loading="loading || !originalServer"
               :permissions="{ canDeleteServer: permissions.canDeleteServer }"
             />
             <ServerTemplateExport
@@ -305,6 +311,7 @@
 
 <script setup lang="ts">
 import { hasOpenLayer } from '@/utils/a11y/layers'
+import { createImeKeyFilter } from '@/utils/editorShortcuts'
 import { hasCapability } from '@/services/instanceCapabilities'
 import { onMounted, ref, shallowRef, computed, watch, onUnmounted, defineAsyncComponent, nextTick, useId } from 'vue'
 import { badgeCount, refreshServerPendingReports, useReportQueueCounts } from '@/composables/useReportQueueCounts'
@@ -415,7 +422,7 @@ const { toggleAttrs: drawerToggleAttrs } = useDrawer({
 })
 
 // Server state
-const server = ref<Server>({
+const blankServer = (): Server => ({
   id: '',
   name: '',
   description: '',
@@ -426,8 +433,11 @@ const server = ref<Server>({
   public: false,
   created_at: undefined,
 })
+const server = ref<Server>(blankServer())
 
 const originalServer = ref<Server | null>(null)
+// The latest load of a server's settings; an answer of an earlier one is dropped.
+let loadSeq = 0
 type EncryptionSettings = InstanceType<typeof ServerEncryptionSettings>
 const encryptionSettingsRef = shallowRef<EncryptionSettings | null>(null)
 // Vue clears a template ref when KeepAlive deactivates the component; the kept instance stays
@@ -466,8 +476,10 @@ const automodStatus = ref<AutoModState['status'] | null>(null)
 
 const loadAutoModStatus = async () => {
   if (!permissions.value.canEditBasicInfo) return
+  const serverId = props.serverId
   try {
-    automodStatus.value = (await getServerAutoMod(props.serverId)).status
+    const status = (await getServerAutoMod(serverId)).status
+    if (serverId === props.serverId) automodStatus.value = status
   } catch (error) {
     debug.warn('AutoMod status unavailable:', error)
   }
@@ -579,34 +591,35 @@ const sectionGroups = computed(() => SECTION_GROUPS
 
 // ?section= opens that section once it is available: permissions can load after the view does.
 // A section the user picked first stays. discord-bridge and matrix-bridge open a Bridges tab.
-const { section: requestedSection, bridgeTab: requestedBridgeTab } = requestedSettingsSection(route.query)
-const bridgesTab = ref(requestedBridgeTab)
+let requested = requestedSettingsSection(route.query)
+const bridgesTab = ref(requested.bridgeTab)
 let requestedSectionApplied = false
-watch(
-  availableSections,
-  (sections) => {
-    if (!requestedSection || requestedSectionApplied || !sections.some(s => s.id === requestedSection)) return
-    requestedSectionApplied = true
-    if (activeSection.value !== 'overview') return
-    activeSection.value = requestedSection
-    showSidebar.value = false
-  },
-  { immediate: true }
-)
+function applyRequestedSection(sections: SettingsSection[]) {
+  const section = requested.section
+  if (!section || requestedSectionApplied || !sections.some(s => s.id === section)) return
+  requestedSectionApplied = true
+  if (activeSection.value !== 'overview') return
+  activeSection.value = section
+  showSidebar.value = false
+}
+watch(availableSections, applyRequestedSection, { immediate: true })
 
 // ?linked=1 / ?link_error=: the Discord instance bot's OAuth2 return, read once and dropped from
 // the URL. It applies to the first visit of the Bridges section only.
-const bridgeLinkReturn = ref(parseBridgeLinkReturn(route.query))
-if (bridgeLinkReturn.value) {
+const bridgeLinkReturn = ref<ReturnType<typeof parseBridgeLinkReturn>>(null)
+function readBridgeLinkReturn() {
+  bridgeLinkReturn.value = parseBridgeLinkReturn(route.query)
+  if (!bridgeLinkReturn.value) return
   const { linked: _linked, link_error: _linkError, ...rest } = route.query
   void router.replace({ query: rest })
 }
+readBridgeLinkReturn()
 watch(activeSection, (_section, previous) => {
   if (previous === BRIDGES_SECTION) bridgeLinkReturn.value = null
 })
 
 const generalHasChanges = computed(() => {
-  if (!originalServer.value) return false
+  if (!originalServer.value || originalServer.value.id !== props.serverId) return false
   return (
     server.value.name !== originalServer.value.name ||
     server.value.description !== originalServer.value.description ||
@@ -667,15 +680,17 @@ const setActiveSection = async (sectionId: string) => {
   await nextTick()
   focusSectionHeading(contentEl.value)
 }
-const fetchServer = async () => {
+const fetchServer = async (serverId: string, seq: number) => {
   try {
     loading.value = true
-    const data = await serverStore.getServer(props.serverId)
+    const data = await serverStore.getServer(serverId)
+    if (seq !== loadSeq) return
     if (data) {
       server.value = { ...data }
       originalServer.value = { ...data }
 
       const owner = server.value.owner ? await getProfileWithAvatarUrl(server.value.owner) : null
+      if (seq !== loadSeq) return
       ownerName.value = owner?.username ?? 'Unknown User'
       copyOwner.value = owner
         ? {
@@ -685,26 +700,56 @@ const fetchServer = async () => {
         : null
     }
   } catch (error) {
+    if (seq !== loadSeq) return
     debug.error('Error fetching server:', error)
     toast.error(t('server.failedToLoadServerSettings'))
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 
-const fetchEmojis = async () => {
+const fetchEmojis = async (serverId: string, seq: number) => {
   try {
-    const cached = emojiCacheStore.getServerEmojis(props.serverId)
+    const cached = emojiCacheStore.getServerEmojis(serverId)
     if (cached.length > 0) {
       emojis.value = cached
       return
     }
-    await emojiCacheStore.loadEmojisForServers([props.serverId])
-    emojis.value = emojiCacheStore.getServerEmojis(props.serverId)
+    await emojiCacheStore.loadEmojisForServers([serverId])
+    if (seq !== loadSeq) return
+    emojis.value = emojiCacheStore.getServerEmojis(serverId)
   } catch (error) {
+    if (seq !== loadSeq) return
     debug.error('Error fetching emojis:', error)
     toast.error(t('server.failedToLoadEmojis'))
   }
+}
+
+const loadServer = (serverId: string) => {
+  const seq = ++loadSeq
+  return Promise.all([fetchServer(serverId, seq), fetchEmojis(serverId, seq)])
+}
+
+/** Another server's settings: nothing loaded or edited for the one before carries over. */
+const resetForServer = () => {
+  loadSeq++
+  server.value = blankServer()
+  originalServer.value = null
+  emojis.value = []
+  selectedFile.value = null
+  selectedBannerFile.value = null
+  ownerName.value = ''
+  copyOwner.value = null
+  automodStatus.value = null
+  rolesDirty.value = false
+  serverRemoved.value = false
+  loading.value = false
+  activeSection.value = 'overview'
+  requested = requestedSettingsSection(route.query)
+  requestedSectionApplied = false
+  bridgesTab.value = requested.bridgeTab
+  readBridgeLinkReturn()
+  applyRequestedSection(availableSections.value)
 }
 
 const syncSavedRules = (titles: string[]) => {
@@ -747,28 +792,30 @@ const handleSave = async () => {
     return
   }
 
+  // A save outlived by a switch to another server's settings writes nothing to its view.
+  const serverId = props.serverId
+  const seq = loadSeq
   try {
     loading.value = true
 
     if (generalHasChanges.value) {
-      const changes = { id: props.serverId, ...diffServerSettings(originalServer.value ?? {}, server.value) }
+      const changes = { id: serverId, ...diffServerSettings(originalServer.value ?? {}, server.value) }
       const success = await serverStore.updateServer(changes, selectedFile.value || undefined, selectedBannerFile.value || undefined)
-      if (success) {
-        // Re-fetch so uploaded file paths (banner, icon) are reflected in UI
-        const freshData = await serverStore.getServer(props.serverId)
-        if (freshData) {
-          server.value = { ...freshData }
-        }
-        originalServer.value = { ...server.value }
-        selectedFile.value = null
-        selectedBannerFile.value = null
-      } else {
-        throw new Error('Update failed')
+      if (!success) throw new Error('Update failed')
+      // Re-fetch so uploaded file paths (banner, icon) are reflected in UI
+      const freshData = await serverStore.getServer(serverId)
+      if (seq !== loadSeq) return
+      if (freshData) {
+        server.value = { ...freshData }
       }
+      originalServer.value = { ...server.value }
+      selectedFile.value = null
+      selectedBannerFile.value = null
     }
 
     if (encryptionSettingsRef.value?.hasChanges) {
       await encryptionSettingsRef.value.saveSettings()
+      if (seq !== loadSeq) return
       // saveSettings reports its own failure inline, which another section hides.
       if (encryptionSettingsRef.value?.hasChanges) throw new Error('Encryption settings not saved')
     }
@@ -781,7 +828,7 @@ const handleSave = async () => {
     debug.error('Error updating server:', error)
     toast.error(t('server.failedToUpdateServer'))
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 
@@ -799,9 +846,10 @@ watch(
   },
 )
 
-// Back, the Android back gesture and links ask as the close buttons do.
+// Back, the Android back gesture, links and another server's settings ask as the close buttons do.
 const { confirmLeave } = useUnsavedLeaveGuard({
   dirty: () => hasUnsavedEdits.value && !serverRemoved.value,
+  params: ['serverId'],
   ask: () => confirm({
     title: t('settings.unsaved.title'),
     message: t('settings.unsaved.message'),
@@ -824,9 +872,12 @@ const handleBeforeUnload = (e: BeforeUnloadEvent) => {
 }
 
 // Escape closes the server settings view (matches the close-button
-// behavior). Skipped if a modal-overlay is currently open above us.
+// behavior). Skipped if a modal-overlay is currently open above us. Escape that cancels an input
+// method's conversion stays in the field (ImeKeyFilter: Chromium's isComposing, WebKit's keyCode
+// 229 just after compositionend).
+const fieldIme = createImeKeyFilter()
 const handleSettingsKeydown = (event: KeyboardEvent) => {
-  if (event.key !== 'Escape') return
+  if (event.key !== 'Escape' || fieldIme.isImeKey(event)) return
   const target = event.target as HTMLElement | null
   // A dialog, menu or drawer above the view owns this Escape (utils/a11y/layers.ts).
   if (event.defaultPrevented || hasOpenLayer() || target?.closest('.modal-overlay')) return
@@ -841,7 +892,13 @@ onMounted(async () => {
     document.addEventListener('keydown', handleSettingsKeydown)
   }
 
-  await Promise.all([fetchServer(), fetchEmojis()])
+  await loadServer(props.serverId)
+})
+
+// The route reuses this view for another server's settings (/server/:serverId).
+watch(() => props.serverId, (serverId) => {
+  resetForServer()
+  void loadServer(serverId)
 })
 
 onUnmounted(() => {

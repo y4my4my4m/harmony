@@ -1,6 +1,11 @@
 <template>
   <!-- Full-screen overlay: edge swipes would open the layout's drawers behind it. -->
-  <div class="user-settings" data-block-sidebar-gestures>
+  <div
+    class="user-settings"
+    data-block-sidebar-gestures
+    @compositionstart="fieldIme.compositionStart()"
+    @compositionend="fieldIme.compositionEnd($event)"
+  >
     <div class="user-settings-container">
       <div v-if="isMobile" ref="mobileNavEl" class="mobile-nav">
         <button
@@ -229,6 +234,7 @@
 
 <script setup lang="ts">
 import { hasOpenLayer } from '@/utils/a11y/layers'
+import { createImeKeyFilter } from '@/utils/editorShortcuts'
 import { ref, onMounted, computed, watch, onUnmounted, nextTick, useId, provide } from 'vue'
 import { badgeCount, refreshInstancePendingReports, useReportQueueCounts } from '@/composables/useReportQueueCounts'
 import { debug } from '@/utils/debug'
@@ -730,9 +736,11 @@ watch(() => props.section, (newSection) => {
 }, { immediate: true })
 
 // Escape closes the settings view, as the close button does, from any field;
-// unsaved My account edits ask first.
+// unsaved My account edits ask first. Escape that cancels an input method's conversion stays in
+// the field (ImeKeyFilter: Chromium's isComposing, WebKit's keyCode 229 just after compositionend).
+const fieldIme = createImeKeyFilter()
 const handleSettingsKeydown = (event: KeyboardEvent) => {
-  if (event.key !== 'Escape') return
+  if (event.key !== 'Escape' || fieldIme.isImeKey(event)) return
   const target = event.target as HTMLElement | null
   // A dialog, menu or drawer above the view owns this Escape (utils/a11y/layers.ts).
   if (event.defaultPrevented || hasOpenLayer() || target?.closest('.modal-overlay')) return

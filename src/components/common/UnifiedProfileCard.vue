@@ -12,6 +12,7 @@
           alt=""
           :size="isCompact ? 'md' : 'lg'"
           :status="chatUserStatus"
+          :is-mobile="isOnPhone(user.id).value"
           :interactive="isInteractive"
         />
         <div v-if="hasSpecialBadge" class="badge-overlay">
@@ -24,14 +25,14 @@
     <div class="profile-info">
       <div class="name-section">
         <!-- Keyboard and screen-reader way in; the card is the pointer target. -->
-        <h3 class="user-name" :style="{ color: user.color || undefined }">
+        <h3 class="user-name" :style="{ color: profileColor(user.color) ?? undefined }">
           <button v-if="isInteractive" type="button" class="card-name-btn" @click.stop="handleClick">
-            <DisplayName v-if="user.id" :user-id="user.id" :fallback="displayName" :color="user.color || undefined" />
-            <template v-else>{{ displayName }}</template>
+            <DisplayName v-if="user.id" :user-id="user.id" :fallback="displayName" :color="profileColor(user.color) ?? undefined" />
+            <DisplayName v-else :fallback="displayName" />
           </button>
           <template v-else>
-            <DisplayName v-if="user.id" :user-id="user.id" :fallback="displayName" :color="user.color || undefined" />
-            <template v-else>{{ displayName }}</template>
+            <DisplayName v-if="user.id" :user-id="user.id" :fallback="displayName" :color="profileColor(user.color) ?? undefined" />
+            <DisplayName v-else :fallback="displayName" />
           </template>
         </h3>
         <p class="user-handle">{{ displayHandle }}</p>
@@ -56,7 +57,7 @@
           v-for="role in userRoles"
           :key="role.id"
           class="role-badge"
-          :style="{ backgroundColor: role.color, borderColor: role.color + '33' }"
+          :style="{ backgroundColor: roleColor(role.color) ?? undefined, borderColor: roleColorWithAlpha(role.color, '33') ?? undefined }"
         >
           {{ role.name }}
         </div>
@@ -180,6 +181,7 @@ import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { useActivityPubStore } from '@/stores/useActivityPub'
 import { useUserData } from '@/composables/useUserData'
+import { profileColor, roleColor, roleColorWithAlpha } from '@/utils/profileColor'
 import { services } from '@/services'
 import Avatar from './Avatar.vue'
 import DisplayName from '@/components/DisplayName.vue'
@@ -233,7 +235,7 @@ const emit = defineEmits<{
 const router = useRouter()
 const activityPubStore = useActivityPubStore()
 
-const { getPresenceAwareStatus, getCurrentUser } = useUserData()
+const { getPresenceAwareStatus, getCurrentUser, isOnPhone } = useUserData()
 
 // State
 const isFollowLoading = ref(false)

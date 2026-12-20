@@ -298,17 +298,9 @@ const providerLabel = computed(() => {
     case 'harmony-drive':
       return t('embeds.driveFile');
     case 'fediverse-post': {
+      // 'fediverse': NodeInfo named no software.
       const platform = props.payload.fediverse?.platform;
-      const names: Record<string, string> = {
-        mastodon: 'Mastodon',
-        misskey: 'Misskey',
-        pleroma: 'Pleroma',
-        gotosocial: 'GoToSocial',
-        pixelfed: 'Pixelfed',
-        harmony: 'Harmony',
-        lemmy: 'Lemmy',
-      };
-      const name = names[platform || ''];
+      const name = platform && platform !== 'fediverse' ? softwareDisplayName(platform) : '';
       return name ? t('embeds.platformPost', { platform: name }) : t('embeds.fediversePost');
     }
     case 'youtube':

@@ -316,6 +316,8 @@ SELECT is_empty($q$
            'messages.a_messages_deleted_recipient_guard',
            'messages.a_messages_dm_block_edit_guard',
            'messages.a_messages_dm_block_guard',
+           'messages.a_messages_forum_notice_delete',
+           'messages.a_messages_forum_top_level',
            'messages.a_messages_matrix_author_guard',
            'messages.a_messages_media_path_guard',
            'messages.a_messages_poll_guard',
@@ -342,11 +344,17 @@ SELECT is_empty($q$
            'messages.trigger_unpin_on_delete',
            'messages.z_messages_drive_name',
            'messages.z_messages_empty_thread_delete',
+           'messages.z_messages_forum_post_search_delete',
+           'messages.z_messages_forum_post_search_insert',
+           'messages.z_messages_forum_post_search_update',
            'messages.z_messages_media_cleanup',
            'messages.z_messages_moderator_delete_audit',
+           'threads.A_threads_delete_messages',
            'threads.a_threads_bridge_deleted',
            'threads.a_threads_client_write_guard',
-           'threads.sanitize_thread_name_trigger'])
+           'threads.sanitize_thread_name_trigger',
+           'threads.z_threads_forum_post_search_insert',
+           'threads.z_threads_forum_post_search_update'])
 $q$, 'every trigger on messages and threads consults the import flag or is listed as running during an import');
 
 SELECT * FROM finish();

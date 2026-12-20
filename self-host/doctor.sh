@@ -51,7 +51,14 @@ DOMAIN="$(env_get "$ENV_FILE" DOMAIN)"
 DB_DOMAIN="$(env_get "$ENV_FILE" DB_DOMAIN)"; DB_DOMAIN="${DB_DOMAIN:-db.$DOMAIN}"
 LIVEKIT_DOMAIN="$(env_get "$ENV_FILE" LIVEKIT_DOMAIN)"; LIVEKIT_DOMAIN="${LIVEKIT_DOMAIN:-live.$DOMAIN}"
 TLS="$(env_get "$ENV_FILE" CADDY_TLS)"
-INTERNAL_TLS=false; [[ "$TLS" == internal ]] && INTERNAL_TLS=true
+# docker-compose.yml passes internal for an empty or absent CADDY_TLS. Two words are a certificate
+# and key file pair (Caddyfile tls CERT KEY): the admin's own certificate, which Caddy neither
+# obtains nor renews.
+INTERNAL_TLS=false; OWN_TLS=false
+case "${TLS:-internal}" in
+	internal) INTERNAL_TLS=true ;;
+	*[[:space:]]*) OWN_TLS=true ;;
+esac
 VOICE=false; truthy "$(env_get "$ENV_FILE" ENABLE_VOICE)" && VOICE=true
 BOTS=false; truthy "$(env_get "$ENV_FILE" ENABLE_BOTS)" && BOTS=true
 DISCORD=false; truthy "$(env_get "$ENV_FILE" ENABLE_DISCORD_BRIDGE)" && DISCORD=true
@@ -67,7 +74,14 @@ if [[ "$https_pub" == *:* ]]; then
 	case "$LOCAL_ADDR" in 0.0.0.0|"") LOCAL_ADDR=127.0.0.1 ;; "[::]") LOCAL_ADDR="[::1]" ;; esac
 fi
 
-printf '%sHarmony doctor%s  %s  (images %s, TLS %s)\n' "$c_bold" "$c_reset" "https://$DOMAIN" "${VERSION:-?}" "$( $INTERNAL_TLS && echo "internal CA" || echo "Let's Encrypt")"
+# How people reach the server: public, tunnel or lan (lib.sh setup_installed).
+SETUP="$(setup_installed "$DOMAIN" "$($OFFLINE || echo doh)")"
+# SETUP=lan in .env: only devices that trust Caddy's CA connect. setup_installed also reads lan from
+# an internal CA without that answer.
+LAN_ANSWER=false; [[ "$(setup_kind "$(env_get "$ENV_FILE" SETUP)")" == lan ]] && LAN_ANSWER=true
+reached="$(case "$SETUP" in public) echo "public IP, " ;; tunnel) echo "Cloudflare Tunnel, " ;; lan) echo "LAN, " ;; esac)"
+
+printf '%sHarmony doctor%s  %s  (images %s, %sTLS %s)\n' "$c_bold" "$c_reset" "https://$DOMAIN" "${VERSION:-?}" "$reached" "$(if $INTERNAL_TLS; then echo "internal CA"; elif $OWN_TLS; then echo "own certificate"; else echo "Let's Encrypt"; fi)"
 
 PUBLIC4=""; PUBLIC6=""
 if ! $OFFLINE && command -v curl >/dev/null; then
@@ -75,8 +89,10 @@ if ! $OFFLINE && command -v curl >/dev/null; then
 	PUBLIC6="$(public_ip6)"
 fi
 
-# Caddy's local root, to verify internal certificates.
+# Caddy's local root, to verify internal certificates. An own certificate may come from a CA this
+# host does not trust (a Cloudflare Origin CA, a company's): -k, check_tls judges it.
 CA_ARGS=()
+$OWN_TLS && CA_ARGS=(-k)
 if $INTERNAL_TLS && [[ -n "$(svc_id caddy)" ]]; then
 	if docker exec "$(svc_id caddy)" cat /data/caddy/pki/authorities/local/root.crt > "$TMP/root.crt" 2>/dev/null; then
 		CA_ARGS=(--cacert "$TMP/root.crt")
@@ -84,17 +100,185 @@ if $INTERNAL_TLS && [[ -n "$(svc_id caddy)" ]]; then
 fi
 
 # fetch public|local URL OUTFILE [curl args]: HTTP status on stdout ("000"
-# when no answer).
+# when no answer). A public fetch writes the response headers to OUTFILE.hdr and verifies against
+# the system's roots: through a proxy or tunnel the certificate is the proxy's. With internal TLS,
+# a public fetch whose certificate fails that check (curl exit 60) is repeated with Caddy's root
+# (CA_ARGS): answered then, the request reached this server's own Caddy, and OUTFILE.own holds
+# the address curl connected to (%{remote_ip}). With an own certificate (-k) OUTFILE.own names the
+# address of whichever server answered.
 fetch() {
-	local where="$1" url="$2" outfile="$3" host
+	local where="$1" url="$2" outfile="$3" host code rc=0 own
 	shift 3
 	host="${url#https://}"; host="${host%%/*}"
 	local -a args=(-sS -o "$outfile" -w '%{http_code}' --max-time 15 -H 'Accept: application/json' "$@")
 	if [[ "$where" == local ]]; then
-		args+=(--resolve "$host:$LOCAL_PORT:$LOCAL_ADDR")
+		args+=(--resolve "$host:$LOCAL_PORT:$LOCAL_ADDR" ${CA_ARGS[@]+"${CA_ARGS[@]}"})
 		url="https://$host:$LOCAL_PORT${url#https://"$host"}"
+	else
+		: > "$outfile.hdr"
+		rm -f "$outfile.own"
+		args+=(-D "$outfile.hdr")
 	fi
-	curl "${args[@]}" ${CA_ARGS[@]+"${CA_ARGS[@]}"} "$url" 2>"$outfile.err" || true
+	code="$(curl "${args[@]}" "$url" 2>"$outfile.err")" || rc=$?
+	if [[ "$where" == public && $rc == 60 && ${#CA_ARGS[@]} -gt 0 ]]; then
+		# A WebSocket upgrade answers 101 and holds the connection until --max-time: exit 28.
+		own="$(curl "${args[@]}" -w '%{http_code} %{remote_ip}' "${CA_ARGS[@]}" "$url" 2>/dev/null)"
+		if [[ "${own%% *}" =~ ^[1-5][0-9][0-9]$ ]]; then
+			code="${own%% *}"
+			printf '%s' "${own#* }" > "$outfile.own"
+		fi
+	fi
+	printf '%s' "$code"
+}
+
+# public_records NAME: NAME's A and AAAA records in public DNS (lib.sh doh_records), one per line,
+# read once per run; empty without an answer.
+public_records() {
+	[[ -f "$TMP/dns.$1" ]] || { doh_records "$1" A; doh_records "$1" AAAA; } > "$TMP/dns.$1"
+	cat "$TMP/dns.$1"
+}
+
+# fail_own_public CHECK URL OUTFILE: FAIL when a public fetch of URL reached this server's own
+# Caddy (OUTFILE.own) at an address of the public records: everyone who connects there gets the
+# certificate of Caddy's own CA. A loopback or private address, or one only this network's DNS
+# gives, is the path of this host and its network only; SETUP=lan serves that network. An own
+# certificate that fails verification at a public address is refused there too, with the reason
+# curl gives (OUTFILE.err). Status 1 when nothing is reported.
+fail_own_public() {
+	local addr host="${2#*://}"
+	host="${host%%/*}"
+	[[ -f "$3.own" ]] && ! $LAN_ANSWER || return 1
+	addr="$(cat "$3.own")"
+	[[ -n "$addr" ]] && ! is_private_addr "$addr" || return 1
+	if $OWN_TLS; then
+		report FAIL "$1" "$2 answers at $addr, a public address, with a certificate that visitors and other servers refuse: $(sed -n '1s/^curl: ([0-9]*) //p' "$3.err")" \
+			"a certificate from a public CA in CADDY_TLS, or a proxy that accepts this one in front of $host (a Cloudflare Origin CA certificate: a Proxied record)"
+		return
+	fi
+	[[ " $(public_records "$host" | tr '\n' ' ') " == *" $addr "* ]] || return 1
+	report FAIL "$1" "$2 answers from this server's own Caddy at $addr, a public address: visitors and other servers that connect there get a certificate from Caddy's own CA and refuse it" \
+		"route $host through a proxy or a Cloudflare Tunnel instead of straight to $addr, or use Let's Encrypt (harmony config, answer 1)"
+}
+
+# fail_own_record CHECK URL: with internal TLS, fail_own_public for each public record of URL's
+# host that is this server's address, requested there once per run. Status 1 when nothing is
+# reported: no answer (a router without hairpin NAT) and another certificate (a proxy on that
+# address) leave the result to the other requests.
+fail_own_record() {
+	local addr out host="${2#*://}"
+	host="${host%%/*}"
+	$INTERNAL_TLS && ! $LAN_ANSWER && [[ "$SETUP" != tunnel && -n "$PUBLIC4$PUBLIC6" ]] || return 1
+	for addr in $(public_records "$host"); do
+		[[ "$addr" == "$PUBLIC4" || "$addr" == "$PUBLIC6" ]] || continue
+		out="$TMP/own.$host.$addr"
+		[[ -f "$out.hdr" ]] || fetch public "https://$host/" "$out" --resolve "$host:443:$addr" --connect-timeout 5 >/dev/null
+		fail_own_public "$1" "$2" "$out" && return
+	done
+	return 1
+}
+
+# behind_proxy NAME: NAME resolves to public addresses, none of them this server's: a proxy or a
+# tunnel answers for it, and a request from here takes the path everyone else's takes. False
+# while this server's address is unknown.
+behind_proxy() {
+	local addr public=false
+	[[ -n "$PUBLIC4$PUBLIC6" ]] || return 1
+	dns_addrs "$1" "$($OFFLINE || echo doh)"
+	for addr in $DNS4 $DNS6; do
+		is_private_addr "$addr" && continue
+		[[ "$addr" == "$PUBLIC4" || "$addr" == "$PUBLIC6" ]] && return 1
+		public=true
+	done
+	$public
+}
+
+# public_path NAME: whether a check requests NAME through DNS. With internal TLS only a name
+# behind a proxy or tunnel: a LAN name is checked through this server's own port.
+public_path() {
+	if $INTERNAL_TLS; then
+		behind_proxy "$1"
+	else
+		[[ -n "$(resolve4 "$1")$(resolve6 "$1")" ]]
+	fi
+}
+
+# explain_public CODE OUTFILE URL: the cause of a failed public request that got an HTTP answer,
+# in PUBLIC_WHY and PUBLIC_FIX; both empty for no answer (000). cf-ray in OUTFILE.hdr marks
+# Cloudflare, which answers 502 for a tunnel origin that fails (a cloudflared container that
+# cannot resolve host.docker.internal among the causes), 521-523 for an origin it cannot
+# connect to, 525/526 for a failed origin handshake or certificate, and 530 for a tunnel without
+# a connector. A proxy that connects to Caddy over HTTP receives Caddy's redirect to the same URL
+# over HTTPS. Any other answer is the proxy's in front of this server, PUBLIC_WHY carrying its
+# code and Server header: 502-504 it has no usable answer from Caddy, 401/403 an access rule
+# refuses the request, a redirect elsewhere is a login; PUBLIC_FIX is empty for other codes.
+explain_public() {
+	local code="$1" out="$2" url="$3" host loc srv cf=false tunnel proxy="the proxy in front of this server" unresolved
+	PUBLIC_WHY=""; PUBLIC_FIX=""
+	[[ "$code" =~ ^[1-5][0-9][0-9]$ ]] || return 0
+	host="${url#https://}"; host="${host%%/*}"
+	grep -qi '^cf-ray:' "$out.hdr" 2>/dev/null && cf=true
+	loc="$(sed -n 's/^[Ll]ocation: *//p' "$out.hdr" 2>/dev/null | tr -d '\r' | tail -1)"
+	srv="$(sed -n 's/^[Ss]erver: *//p' "$out.hdr" 2>/dev/null | tr -d '\r' | tail -1)"
+	$cf && tunnel="a Cloudflare Tunnel: public hostname $host to https://$(cloudflared_host):$LOCAL_PORT, Origin Server Name $host, No TLS Verify on"
+	case "$code" in
+		301|302|307|308)
+			if [[ -n "$loc" && "${loc%%\?*}" == "${url%%\?*}" ]]; then
+				PUBLIC_WHY="HTTP $code to the same URL, a redirect loop (browsers: too many redirects): the proxy in front connects to Caddy over HTTP, which Caddy redirects to HTTPS"
+				if $cf; then
+					PUBLIC_FIX="$tunnel; a proxied record: Cloudflare, SSL/TLS, encryption mode $(if $INTERNAL_TLS; then echo "Full"; elif $OWN_TLS; then echo "Full (strict), or Full for a certificate whose CA Cloudflare does not trust"; else echo "Full (strict)"; fi), not Flexible"
+				else
+					PUBLIC_FIX="the proxy in front must connect to Caddy over HTTPS, port $LOCAL_PORT"
+				fi
+			fi ;;
+		502)
+			if $cf; then
+				PUBLIC_WHY="Cloudflare has no usable answer from this server (HTTP 502)"
+				PUBLIC_FIX="$tunnel"
+				if unresolved="$(cloudflared_unresolved)"; then
+					PUBLIC_FIX+="; cloudflared's container $unresolved cannot resolve host.docker.internal: $(cloudflared_add_host "$unresolved")"
+				fi
+			fi ;;
+		521|522|523)
+			if $cf; then
+				PUBLIC_WHY="Cloudflare cannot connect to this server (HTTP $code)"
+				PUBLIC_FIX="port 443 open to the internet at the firewall and the router; or $tunnel"
+			fi ;;
+		525)
+			if $cf; then
+				PUBLIC_WHY="Cloudflare's TLS handshake with Caddy fails (HTTP 525)"
+				PUBLIC_FIX="harmony logs caddy: Caddy holds no certificate for $host"
+			fi ;;
+		526)
+			if $cf; then
+				PUBLIC_WHY="Cloudflare refuses the certificate Caddy serves (HTTP 526)"
+				if $INTERNAL_TLS; then
+					PUBLIC_FIX="Cloudflare, SSL/TLS: encryption mode Full, not Full (strict); Caddy's certificates come from its own CA"
+				elif $OWN_TLS; then
+					PUBLIC_FIX="the certificate CADDY_TLS names has expired, does not cover $host, or comes from a CA Cloudflare does not trust: replace it (a public CA, or a Cloudflare Origin CA certificate), or Cloudflare, SSL/TLS: encryption mode Full"
+				else
+					PUBLIC_FIX="harmony logs caddy: the Let's Encrypt certificate is missing or expired"
+				fi
+			fi ;;
+		530)
+			if $cf; then
+				PUBLIC_WHY="Cloudflare finds no origin for $host (HTTP 530): a tunnel without a running connector, or a hostname the tunnel does not route"
+				PUBLIC_FIX="start cloudflared, then check the tunnel's public hostnames in Cloudflare Zero Trust"
+			fi ;;
+	esac
+	[[ -z "$PUBLIC_WHY" ]] || return 0
+	$cf && proxy=Cloudflare
+	PUBLIC_WHY="HTTP $code${srv:+ (Server: $srv)} from $proxy"
+	case "$code" in
+		502|503|504)
+			PUBLIC_WHY+=", which has no usable answer from Caddy"
+			PUBLIC_FIX="the proxy's upstream for $host: https://<this server>:$LOCAL_PORT, TLS server name $host$($INTERNAL_TLS && echo ", certificate check off or Caddy's root trusted")" ;;
+		401|403)
+			PUBLIC_WHY+=", which refuses the request: an address allowlist or an access rule"
+			PUBLIC_FIX="let every address reach $host without a login (an IP allowlist, a WAF rule, Bot Fight Mode, Cloudflare Access): other servers and the apps call it" ;;
+		301|302|303|307|308)
+			PUBLIC_WHY+=", a redirect${loc:+ to ${loc%%\?*}}: usually a login in front of the instance"
+			PUBLIC_FIX="exempt $host from the login (Cloudflare Access, an SSO proxy): other servers and the apps call it without one" ;;
+	esac
 }
 
 # --- host ----------------------------------------------------------------------
@@ -307,6 +491,45 @@ check_activity_purge() {
 	fi
 }
 
+# pg_cron connects to each job's recorded nodename:nodeport. A restore from an install on another
+# port keeps that port and every run fails with "connection failed". Fields: active jobs on this
+# server with another port | active jobs | active jobs whose latest run failed, unless it started
+# over a day ago, with the start of its message.
+#
+# The latest run is the highest runid: a run that failed to connect can carry NULL start_time and
+# end_time (pg_cron.c, CRON_TASK_ERROR). A job scheduled without a name has a NULL jobname.
+check_scheduled_jobs() {
+	local row wrong active failing
+	row="$(db_sql <<'SQL' 2>/dev/null
+SELECT count(*) FILTER (WHERE j.nodeport <> current_setting('port')::integer
+                          AND (j.nodename IN (coalesce(nullif(current_setting('cron.host', true), ''), 'localhost'),
+                                              'localhost', '127.0.0.1', '::1', '')
+                               OR j.nodename LIKE '/%')),
+       count(*),
+       coalesce(string_agg(coalesce(j.jobname, 'job ' || j.jobid) || ' (' || last.msg || ')', ', '
+                           ORDER BY j.jobname, j.jobid)
+                  FILTER (WHERE last.status = 'failed'
+                            AND (last.start_time IS NULL OR last.start_time > now() - interval '1 day')), '')
+  FROM cron.job j
+  LEFT JOIN LATERAL (
+        SELECT d.status, d.start_time,
+               left(regexp_replace(coalesce(d.return_message, ''), '[|\s]+', ' ', 'g'), 40) AS msg
+          FROM cron.job_run_details d
+         WHERE d.jobid = j.jobid
+         ORDER BY d.runid DESC LIMIT 1) last ON true
+ WHERE j.active;
+SQL
+)" || { report WARN "scheduled jobs" "could not read cron.job: is pg_cron installed?" "harmony logs db"; return; }
+	IFS='|' read -r wrong active failing <<<"$row"
+	if [[ "${wrong:-0}" != 0 ]]; then
+		report FAIL "scheduled jobs" "$wrong of $active connect to another port than this database's ($(db_sql -c 'SHOW port' 2>/dev/null)): every run fails, and presence never times out, voice rosters keep people who left, purges stop" "harmony repair"
+	elif [[ -n "$failing" ]]; then
+		report WARN "scheduled jobs" "latest run failed: $failing" "harmony logs db"
+	else
+		report OK "scheduled jobs" "$active active, none failing in the last day"
+	fi
+}
+
 # --- database ------------------------------------------------------------------
 # supabase/volumes/db/roles.sql sets authenticator's password when Postgres creates the database;
 # the image skips its init scripts on every later start.
@@ -448,6 +671,7 @@ check_database() {
 
 	check_storage_origin
 	check_activity_purge
+	check_scheduled_jobs
 
 	local cfg_domain
 	cfg_domain="$(db_sql -c "SELECT config_value #>> '{}' FROM public.instance_config WHERE config_key = 'domain'" 2>/dev/null)"
@@ -512,19 +736,41 @@ check_dns() {
 	section "DNS"
 	local name a4 a6 level
 	$INTERNAL_TLS && level=WARN || level=FAIL
+	$OWN_TLS && [[ "$SETUP" == lan ]] && level=WARN
 	if [[ -z "$PUBLIC4" ]]; then
 		$OFFLINE || report WARN "public IP" "could not determine this server's public address" "HARMONY_PUBLIC_IP=x.x.x.x harmony doctor"
 	fi
-	local doh=doh create
+	local doh=doh create route
 	$OFFLINE && doh=""
 	create="create: A NAME -> ${PUBLIC4:-<this server address>}"
 	$INTERNAL_TLS && create="create: A NAME -> this server's address, or behind a Cloudflare Tunnel a Proxied CNAME to <tunnel id>.cfargotunnel.com"
+	# A tunnel install is public: its names fail like Let's Encrypt ones.
+	case "$SETUP" in
+		tunnel)
+			level=FAIL
+			route="add NAME to the Cloudflare Tunnel as a public hostname (https://$(cloudflared_host):$LOCAL_PORT, Origin Server Name NAME, No TLS Verify on), which creates its Proxied record"
+			create="$route" ;;
+		lan) create="resolve NAME to this server on the network: a local DNS server, the router's DNS, or /etc/hosts on each device" ;;
+	esac
+	# With the app public, a missing API or voice name fails whatever the TLS mode: browsers
+	# everywhere call it. A tunnel name set to DNS only is meant to be public.
+	local addr app_public=false app_proxied=false
+	dns_addrs "$DOMAIN" "$doh"
+	for addr in $DNS4 $DNS6; do is_private_addr "$addr" || app_public=true; done
+	if tunnel_dns_only "$DOMAIN" "$doh"; then
+		app_public=true; app_proxied=true
+	elif $app_public && behind_proxy "$DOMAIN"; then
+		app_proxied=true
+	fi
 	while read -r name; do
 		[[ -n "$name" ]] || continue
 		dns_addrs "$name" "$doh"
 		a4="$DNS4"; a6="$DNS6"
-		local addr public=false hosts=""
-		for addr in $a4 $a6; do is_private_addr "$addr" || public=true; done
+		local public=false hosts="" cfonly=true
+		for addr in $a4 $a6; do
+			is_private_addr "$addr" || public=true
+			is_cloudflare_addr "$addr" || cfonly=false
+		done
 		[[ -n "$DNS_LOCAL" ]] && hosts=" (public DNS; /etc/hosts here: $DNS_LOCAL)"
 		if tunnel_dns_only "$name" "$doh"; then
 			# The tunnel serves only proxied names.
@@ -536,16 +782,41 @@ check_dns() {
 			report FAIL "$name" "Cloudflare proxies it but has no certificate for it: Universal SSL covers $EDGE_ZONE and *.$EDGE_ZONE, one level deep" "$rename"
 		elif [[ -z "$a4$a6" && -n "$DNS_LOCAL" ]]; then
 			report WARN "$name" "this server's /etc/hosts maps it to $DNS_LOCAL, which hides its public records" "run doctor without --offline, or from another machine: dig +short $name"
+		elif [[ -z "$a4$a6" && "$name" != "$DOMAIN" ]] && $app_public; then
+			local use="sign-in, data, uploads and live updates" fix="${create//NAME/$name}" var=HARMONY_DB_DOMAIN
+			[[ "$name" == "$LIVEKIT_DOMAIN" ]] && use="voice and video" && var=HARMONY_LIVEKIT_DOMAIN
+			if $app_proxied && [[ -n "$doh" ]] && edge_flat "$name"; then
+				fix="$var=$EDGE_FLAT harmony install, with $EDGE_FLAT routed like $DOMAIN: Cloudflare's free certificate covers $EDGE_ZONE and *.$EDGE_ZONE only; or $name routed like $DOMAIN with an Advanced certificate"
+			elif [[ "$SETUP" == tunnel ]]; then
+				fix="${route//NAME/$name}"
+			elif $app_proxied; then
+				fix="create $name, routed like $DOMAIN (the same tunnel, or a proxied record)"
+			fi
+			report FAIL "$name" "no DNS record; the app at https://$DOMAIN calls it for $use" "$fix"
 		elif [[ -z "$a4$a6" ]]; then
-			report "$level" "$name" "no DNS record" "${create/NAME/$name}"
+			report "$level" "$name" "no DNS record" "${create//NAME/$name}"
+		elif [[ "$SETUP" == tunnel ]] && ! $cfonly; then
+			local mine=""
+			for addr in $a4 $a6; do [[ "$addr" == "$PUBLIC4" || "$addr" == "$PUBLIC6" ]] && mine="$addr"; done
+			if [[ -n "$mine" ]]; then
+				report WARN "$name" "points at this server ($mine), not at the Cloudflare Tunnel this instance is set up for$hosts" "delete the A and AAAA records of $name, then ${route//NAME/$name}"
+			else
+				report WARN "$name" "points to ${a4:-$a6}, not Cloudflare: not through the Cloudflare Tunnel this instance is set up for$hosts" "delete the A and AAAA records of $name, then ${route//NAME/$name}"
+			fi
+		elif [[ "$SETUP" == tunnel ]]; then
+			report OK "$name" "${a4:-$a6}: Cloudflare, Proxied$hosts"
 		elif ! $public; then
 			report WARN "$name" "resolves only to private addresses (${a4:-$a6}): reachable on this network only, not by other instances or from outside" "point $name at a public address, or proxy it"
 		elif [[ -n "$PUBLIC4" && " $a4 " != *" $PUBLIC4 "* ]] && $INTERNAL_TLS; then
 			report OK "$name" "${a4:-$a6}, not this server ($PUBLIC4): served through a proxy or tunnel, which internal TLS allows$hosts"
+		elif [[ -n "$PUBLIC4" && " $a4 " != *" $PUBLIC4 "* ]] && $OWN_TLS; then
+			report OK "$name" "${a4:-$a6}, not this server ($PUBLIC4): served through a proxy, which a certificate of your own allows$hosts"
 		elif [[ -n "$PUBLIC4" && " $a4 " != *" $PUBLIC4 "* ]]; then
 			report "$level" "$name" "points to ${a4:-$a6}, this server is $PUBLIC4$hosts" "set: A $name -> $PUBLIC4 (DNS only, not proxied, while certificates are issued)"
 		elif [[ -n "$a6" && -n "$PUBLIC6" && " $a6 " != *" $PUBLIC6 "* ]]; then
 			report WARN "$name" "AAAA $a6, this server's IPv6 is $PUBLIC6" "set: AAAA $name -> $PUBLIC6, or remove the AAAA record"
+		elif [[ -n "$a6" && -z "$PUBLIC6" && -n "$PUBLIC4" ]] && $OWN_TLS; then
+			report WARN "$name" "has AAAA $a6 but this server has no public IPv6: clients that try IPv6 first do not reach it" "remove the AAAA record of $name"
 		elif [[ -n "$a6" && -z "$PUBLIC6" && -n "$PUBLIC4" ]]; then
 			report WARN "$name" "has AAAA $a6 but this server has no public IPv6: Let's Encrypt tries IPv6 first" "remove the AAAA record of $name"
 		else
@@ -554,20 +825,26 @@ check_dns() {
 	done < <(instance_names)
 }
 
+# served_cert HOST:PORT NAME: the certificate HOST:PORT serves for NAME (SNI), PEM; empty without one.
+served_cert() { timeout 15 openssl s_client -connect "$1" -servername "$2" </dev/null 2>/dev/null | openssl x509 2>/dev/null; }
+
 check_tls() {
 	section "TLS certificates"
-	local name end days issuer cert
+	local name end days issuer cert own_fix="replace the certificate and key CADDY_TLS names, then docker compose restart caddy"
 	while read -r name; do
 		[[ -n "$name" ]] || continue
 		cert=""
-		if ! $INTERNAL_TLS && [[ -n "$(resolve4 "$name")" ]]; then
-			cert="$(timeout 15 openssl s_client -connect "$name:443" -servername "$name" </dev/null 2>/dev/null | openssl x509 2>/dev/null)"
+		# A certificate of one's own is checked where Caddy serves it: a proxy in front serves another.
+		if ! $INTERNAL_TLS && ! $OWN_TLS && [[ -n "$(resolve4 "$name")" ]]; then
+			cert="$(served_cert "$name:443" "$name")"
 		fi
+		[[ -n "$cert" ]] || cert="$(served_cert "$LOCAL_ADDR:$LOCAL_PORT" "$name")"
 		if [[ -z "$cert" ]]; then
-			cert="$(timeout 15 openssl s_client -connect "$LOCAL_ADDR:$LOCAL_PORT" -servername "$name" </dev/null 2>/dev/null | openssl x509 2>/dev/null)"
-		fi
-		if [[ -z "$cert" ]]; then
-			report FAIL "$name" "no certificate served" "harmony logs caddy (Let's Encrypt needs DNS and ports 80/443 reaching this server)"
+			if $OWN_TLS; then
+				report FAIL "$name" "no certificate served" "harmony logs caddy: Caddy loads the certificate and key CADDY_TLS names, paths inside the caddy container"
+			else
+				report FAIL "$name" "no certificate served" "harmony logs caddy (Let's Encrypt needs DNS and ports 80/443 reaching this server)"
+			fi
 			continue
 		fi
 		end="$(printf '%s\n' "$cert" | openssl x509 -noout -enddate | sed 's/^notAfter=//')"
@@ -576,35 +853,51 @@ check_tls() {
 		if [[ "$issuer" == *"Caddy Local Authority"* ]]; then
 			if $INTERNAL_TLS; then
 				report OK "$name" "Caddy's internal CA (short-lived, renewed by Caddy; devices must trust its root)"
+			elif $OWN_TLS; then
+				report FAIL "$name" "served by Caddy's internal CA, not the certificate CADDY_TLS names" "harmony logs caddy"
 			else
 				report FAIL "$name" "served by Caddy's internal CA, not Let's Encrypt" "check DNS and ports 80/443, then harmony logs caddy"
 			fi
+		elif $OWN_TLS && [[ "$(printf '%s\n' "$cert" | openssl x509 -noout -checkhost "$name" 2>/dev/null)" != *" does match "* ]]; then
+			report FAIL "$name" "the certificate CADDY_TLS names does not cover it ($issuer)" "$own_fix, with $name among its names (a wildcard covers one level)"
+		elif (( days < 7 )) && $OWN_TLS; then
+			report FAIL "$name" "expires in $days days ($issuer); Caddy does not renew a certificate of your own" "$own_fix"
 		elif (( days < 7 )); then
 			report FAIL "$name" "expires in $days days ($issuer)" "harmony logs caddy: renewal is failing"
+		elif (( days < 21 )) && $OWN_TLS; then
+			report WARN "$name" "expires in $days days; Caddy does not renew a certificate of your own" "$own_fix"
 		elif (( days < 21 )); then
 			report WARN "$name" "expires in $days days; Caddy renews 30 days ahead" "harmony logs caddy"
 		else
-			report OK "$name" "valid $days more days ($(printf '%s' "$issuer" | sed -n 's/.*O *= *\([^,]*\).*/\1/p'))"
+			report OK "$name" "valid $days more days ($(printf '%s' "$issuer" | sed -n 's/.*O *= *\([^,]*\).*/\1/p'))$($OWN_TLS && echo ", a certificate of your own")"
 		fi
 	done < <(instance_names)
 }
 
 # --- federation and services ---------------------------------------------------
-# probe "check" PATH VALIDATOR-REGEX FIX: public first, then local.
+# probe "check" PATH VALIDATOR-REGEX FIX: public first (public_path), then local.
 probe() {
-	local check="$1" path="$2" expect="$3" fix="$4" code where
-	if ! $INTERNAL_TLS && [[ -n "$(resolve4 "$DOMAIN")$(resolve6 "$DOMAIN")" ]]; then
-		code="$(fetch public "https://$DOMAIN$path" "$TMP/body")"
+	local check="$1" path="$2" expect="$3" fix="$4" code public=false
+	local where="https://$DOMAIN$path"
+	PUBLIC_WHY=""; PUBLIC_FIX=""
+	fail_own_record "$check" "$where" && return
+	if public_path "$DOMAIN"; then
+		public=true
+		code="$(fetch public "$where" "$TMP/body")"
+		fail_own_public "$check" "$where" "$TMP/body" && return
 		if [[ "$code" == 200 ]] && grep -qE "$expect" "$TMP/body"; then
-			report OK "$check" "https://$DOMAIN$path"
+			report OK "$check" "$where$($INTERNAL_TLS && [[ -f "$TMP/body.own" ]] && echo " (answered by this server's own Caddy)")"
 			return
 		fi
+		explain_public "$code" "$TMP/body" "$where"
 	fi
-	code="$(fetch local "https://$DOMAIN$path" "$TMP/body")"
-	where="https://$DOMAIN$path"
+	code="$(fetch local "$where" "$TMP/body")"
 	if [[ "$code" == 200 ]] && grep -qE "$expect" "$TMP/body"; then
-		if $INTERNAL_TLS; then
+		if $INTERNAL_TLS && ! $public; then
 			report OK "$check" "$where (internal TLS; checked through $LOCAL_ADDR:$LOCAL_PORT)"
+		elif [[ -n "$PUBLIC_WHY" ]]; then
+			report FAIL "$check" "answers on this server but not at $where from here: $PUBLIC_WHY" \
+				"${PUBLIC_FIX:-the proxy in front must pass $DOMAIN to this server: https://<this server>:$LOCAL_PORT, TLS server name $DOMAIN}"
 		else
 			report FAIL "$check" "answers on this server but not at $where from here" "DNS of $DOMAIN, the firewall (80/443) or NAT"
 		fi
@@ -617,7 +910,7 @@ probe() {
 # for a wrong anon key and 503 when Realtime is down; 000 is no answer. Without it live updates,
 # presence, typing and calls fail (CHANNEL_ERROR / TIMED_OUT in the browser console).
 check_realtime_socket() {
-	local path code where anon
+	local path code where anon own=""
 	anon="$(env_get "$ENV_FILE" SUPABASE_ANON_KEY)"
 	path="/realtime/v1/websocket?apikey=$anon&vsn=1.0.0"
 	where="wss://$DB_DOMAIN/realtime/v1/websocket"
@@ -629,9 +922,16 @@ check_realtime_socket() {
 			"harmony logs realtime; harmony logs kong (503: Realtime is down; 401: SUPABASE_ANON_KEY differs from Kong's)"
 		return
 	fi
-	if ! $INTERNAL_TLS && [[ -n "$(resolve4 "$DB_DOMAIN")$(resolve6 "$DB_DOMAIN")" ]]; then
+	fail_own_record realtime "$where" && return
+	if public_path "$DB_DOMAIN"; then
 		code="$(fetch public "https://$DB_DOMAIN$path" "$TMP/realtime" "${upgrade[@]}")"
-		if [[ "$code" == 000 ]]; then
+		fail_own_public realtime "$where" "$TMP/realtime" && return
+		[[ "$code" == 101 ]] || explain_public "$code" "$TMP/realtime" "https://$DB_DOMAIN$path"
+		if [[ "$code" != 101 && -n "$PUBLIC_WHY" ]]; then
+			report FAIL realtime "upgrades on this server but not at $where from here: $PUBLIC_WHY" \
+				"${PUBLIC_FIX:-a proxy in front of Caddy must pass WebSocket upgrades (Cloudflare: Network, WebSockets on)}"
+			return
+		elif [[ "$code" == 000 ]]; then
 			report FAIL realtime "upgrades on this server but $where does not answer from here" \
 				"DNS of $DB_DOMAIN, the firewall (80/443) or NAT"
 			return
@@ -640,8 +940,9 @@ check_realtime_socket() {
 				"a proxy in front of Caddy must pass WebSocket upgrades (Cloudflare: Network, WebSockets on)"
 			return
 		fi
+		$INTERNAL_TLS && [[ -f "$TMP/realtime.own" ]] && own=" (answered by this server's own Caddy)"
 	fi
-	report OK realtime "$where upgrades"
+	report OK realtime "$where upgrades$own"
 }
 
 check_federation() {
@@ -986,7 +1287,9 @@ check_voice() {
 	if [[ -n "$pub" ]] && timeout 6 bash -c "exec 3<>/dev/tcp/$addr/${pub##*:}" 2>/dev/null; then
 		report OK "media tcp" "$addr:${pub##*:} accepts connections"
 	else
-		report WARN "media tcp" "${addr}:${pub##*:} (7881/tcp) not reachable from this server" "open 7881/tcp in the firewall (ufw allow 7881/tcp) and at the provider; test from another machine: nc -vz $addr 7881"
+		local fix="open 7881/tcp in the firewall (ufw allow 7881/tcp) and at the provider; test from another machine: nc -vz $addr 7881"
+		[[ "$SETUP" != tunnel ]] || fix="the Cloudflare Tunnel carries no call media: forward 7881/tcp and 7882/udp to this server at the router, or list a TURN relay under rtc.turn_servers in self-host/livekit.yaml"
+		report WARN "media tcp" "${addr}:${pub##*:} (7881/tcp) not reachable from this server" "$fix"
 	fi
 	local fw=""
 	if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q '^Status: active'; then

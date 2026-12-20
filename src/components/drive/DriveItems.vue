@@ -85,7 +85,7 @@
         <div class="drive-tile__meta">
           <span class="drive-tile__name" :title="nameOf(entry.file)">{{ nameOf(entry.file) }}</span>
           <span class="drive-tile__sub">
-            <template v-if="entry.owner">{{ entry.owner.display_name || entry.owner.username }} · </template>{{ formatBytes(entry.file.size_bytes, locale.value) }}
+            <template v-if="entry.owner"><DisplayName :user-id="entry.owner.id" :fallback="entry.owner.display_name || entry.owner.username" /> · </template>{{ formatBytes(entry.file.size_bytes, locale.value) }}
           </span>
         </div>
       </template>
@@ -98,7 +98,7 @@
           </span>
         </span>
         <span class="drive-row__where">
-          <template v-if="entry.owner">{{ entry.owner.display_name || entry.owner.username }}</template>
+          <DisplayName v-if="entry.owner" :user-id="entry.owner.id" :fallback="entry.owner.display_name || entry.owner.username" />
           <template v-else>{{ kindLabel(entry.file.kind) }}</template>
         </span>
         <span class="drive-row__size">{{ formatBytes(entry.file.size_bytes, locale.value) }}</span>
@@ -111,6 +111,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import Icon from '@/components/common/Icon.vue'
+import DisplayName from '@/components/DisplayName.vue'
 import { useT } from '@/composables/useT'
 import type { DriveFile, DriveFileKind, DriveFolder, DriveListEntry, DriveView } from '@/services/drive/driveService'
 import { driveFileDisplayName } from '@/services/drive/driveService'

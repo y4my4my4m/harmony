@@ -34,6 +34,7 @@ vi.mock('@/composables/useUserData', async () => {
       getCurrentUser: ref({ id: 'me' }),
       subscribeToDMPresence: vi.fn(),
       getPresenceAwareStatus: () => ref('online'),
+      isOnPhone: () => ref(false),
     }),
   }
 })

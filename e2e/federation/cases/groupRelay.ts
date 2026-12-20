@@ -6,7 +6,8 @@
 // of B's activity at its copy of the server, and checks it as a strict receiver does: the
 // keyId is the Group's, the Group document this instance serves publishes that key, digest
 // and signature verify. B gets none of its own activities back, and an instance D known to
-// run Mastodon gets nothing.
+// run Mastodon gets nothing. With C answering each POST 4 s late, B's message, reaction and
+// Undo are each taken in under 2 s, and C receives them in that order.
 //
 // Receiving: the peer hosts its private Group, copied here with fx_bob as a member, and
 // relays the activities of a user on instance B, signed with the Group's key. This instance
@@ -52,6 +53,8 @@ function rsaKeyPair() {
 export class Instance {
   readonly keys = new Map<string, { publicKey: string; privateKey: string }>()
   readonly captured: Captured[] = []
+  /** Milliseconds each POST is held before its answer. */
+  holdMs = 0
   base = ''
   private server?: http.Server
 
@@ -73,7 +76,7 @@ export class Instance {
       req.on('end', () => {
         if (req.method === 'POST') {
           this.captured.push({ method: 'POST', url: req.url ?? '', headers: req.headers as Record<string, string>, raw: Buffer.concat(chunks) })
-          res.writeHead(202, { 'Content-Type': 'application/json' }).end('{}')
+          setTimeout(() => res.writeHead(202, { 'Content-Type': 'application/json' }).end('{}'), this.holdMs)
           return
         }
         const user = /^\/users\/([^/?]+)$/.exec(req.url ?? '')?.[1]
@@ -259,7 +262,50 @@ async function hosting(
   eq((await row())?.is_deleted, true, 'the message is deleted here')
   await checkRelay(del, 'delete')
 
-  const relayedIds = new Set([createAct.id, updateAct.id, like.id, undo.id, del.id])
+  // Harmony before 1.9.10 on B mints the channel URL on B's host. The relay names the channel
+  // under the Group's id, which a receiver before 1.9.10 requires.
+  const mintedNote = {
+    type: 'Note', id: `${peer.base}/messages/${crypto.randomUUID()}`, attributedTo: peer.actorUrl, content: '<p>from an older B</p>',
+    context: `${peer.base}/servers/${ids.hostedServer}/channels/${ids.hostedChannel}`, 'harmony:serverId': ids.hostedServer,
+  }
+  const mintedAct = { id: `${peer.actorUrl}/activities/${crypto.randomUUID()}`, type: 'Create', object: mintedNote }
+  eq(await send(mintedAct), 202, 'a message naming the channel on B\'s host is taken (202)')
+  const mintedGot = await waitFor(relayOf(mintedAct.id))
+  assert(mintedGot, 'C receives it at its copy of the server')
+  if (mintedGot) {
+    const relayed = body(mintedGot).object
+    eq(relayed.object?.context, `${group}/channels/${ids.hostedChannel}`, 'naming the channel under the Group\'s id')
+    assert(JSON.stringify({ ...relayed, object: { ...relayed.object, context: mintedNote.context } })
+      === JSON.stringify({ '@context': AS, actor: peer.actorUrl, ...mintedAct }),
+      'and otherwise unchanged', JSON.stringify(relayed).slice(0, 300))
+    const refusal = await strictReceiverRefusal(mintedGot, localUrl, instanceDomain)
+    assert(refusal === null, 'a strict receiver verifies it as signed by the Group', refusal)
+  }
+
+  // A slow reader: the server inbox answers B without waiting on C, and C keeps B's order.
+  c.holdMs = 4000
+  const slowNoteId = `${peer.base}/messages/${crypto.randomUUID()}`
+  const slowCreate = { id: `${peer.actorUrl}/activities/${crypto.randomUUID()}`, type: 'Create', object: { ...note, id: slowNoteId, content: '<p>while C is slow</p>' } }
+  const slowLike = { id: `${peer.actorUrl}/likes/${crypto.randomUUID()}`, type: 'Like', object: slowNoteId, content: '🎉' }
+  const slowUndo = { id: `${peer.actorUrl}/activities/${crypto.randomUUID()}`, type: 'Undo', object: { ...slowLike, actor: peer.actorUrl } }
+  const slowIds = [slowCreate.id, slowLike.id, slowUndo.id]
+  try {
+    for (const [activity, what] of [[slowCreate, 'message'], [slowLike, 'reaction'], [slowUndo, 'reaction removal']] as const) {
+      const started = Date.now()
+      eq(await send(activity), 202, `B's ${what} is taken while C answers 4 s late (202)`)
+      const ms = Date.now() - started
+      assert(ms < 2000, `in under 2 s, without waiting on C`, `${ms} ms`)
+    }
+    const order = await waitFor(() => {
+      const got = c.captured.filter((x) => x.url === copyInbox).map((x) => body(x).object?.id).filter((id) => slowIds.includes(id))
+      return got.length === slowIds.length ? got : undefined
+    }, 30_000)
+    eq(JSON.stringify(order ?? null), JSON.stringify(slowIds), 'C receives the message, the reaction and its Undo in that order')
+  } finally {
+    c.holdMs = 0
+  }
+
+  const relayedIds = new Set([createAct.id, updateAct.id, like.id, undo.id, del.id, mintedAct.id, ...slowIds])
   const backToB = peer.captured.filter((x) => x.url === copyInbox && relayedIds.has(body(x).object?.id))
   eq(backToB.length, 0, 'B gets none of its own activities back')
   eq(d.captured.length, 0, 'D, known to run Mastodon, is sent nothing')
@@ -370,7 +416,48 @@ async function receiving(ctx: GroupRelayContext, b: Instance): Promise<void> {
     'the Group\'s relay is taken at the shared inbox too (202)')
   assert(await stored(viaShared.id as string), 'and its message is stored')
 
+  // The Note names its server by the Group's id in `audience`; harmony:serverId is not required.
+  const byAudience = noteBy(userB, { audience: peer.groupUrl, 'harmony:serverId': undefined })
+  eq(await asGroup(copyInbox(ids.remoteRef), announce(peer.groupUrl, createBy(userB, byAudience))), 202,
+    'a relayed Note naming the Group in audience alone is taken (202)')
+  assert(await stored(byAudience.id as string), 'and its message is stored')
+
+  // Harmony before 1.9.10 on B mints the channel URL on B's host.
+  const mintedOnB = noteBy(userB, { context: `${new URL(userB).origin}/servers/${ids.remoteRef}/channels/${ids.remoteChannel}` })
+  eq(await asGroup(copyInbox(ids.remoteRef), announce(peer.groupUrl, createBy(userB, mintedOnB))), 202,
+    'a relayed Note whose channel URL B minted on its own host is taken (202)')
+  assert(await stored(mintedOnB.id as string), 'and its message is stored')
+
+  // Sent from here: a local member's message in the copy names the Group as the Group's host
+  // does, so the relay of it passes the same check on a third instance.
+  const backend = (p: string): Promise<any> => import(pathToFileURL(path.join(ctx.backendRoot, 'src', p)).href)
+  const { handleChannelMessageFederation } = await backend('listeners/ChannelMessageHandler.ts')
+  const { relayRefusal } = await backend('activitypub/groupRelay.ts')
+  const sentId = crypto.randomUUID()
+  const sent = await db.from('messages').insert({
+    id: sentId, channel_id: ids.remoteChannel, user_id: ids.bob, content: [{ type: 'text', text: 'from a member instance' }],
+  })
+  assert(!sent.error, 'fx_bob posts in the copy', sent.error?.message)
+  await handleChannelMessageFederation({
+    message_id: sentId, channel_id: ids.remoteChannel, server_id: ids.remoteRef, channel_name: 'general', author_id: ids.bob,
+  })
+  const toHost = await waitFor(() => peer.captured.find((x) =>
+    x.url.endsWith(`/servers/${ids.remoteRef}/inbox`) && body(x).object?.id === `https://${instanceDomain}/messages/${sentId}`))
+  assert(toHost, 'fx_bob\'s message is delivered to the Group\'s inbox')
+  const sentCreate = toHost ? body(toHost) : {}
+  eq(sentCreate.object?.audience, peer.groupUrl, 'it names the Group in audience')
+  eq(sentCreate.object?.context, peer.channelUrl(ids.remoteChannel), 'and its channel under the Group\'s id')
+  eq(JSON.stringify(sentCreate.to), JSON.stringify([`${peer.groupUrl}/members`]), 'and is addressed to the Group\'s members')
+  eq(relayRefusal({ id: ids.remoteRef, ap_id: peer.groupUrl, is_local_server: false },
+    { type: 'Announce', actor: peer.groupUrl, object: sentCreate }, 'third.test'), null,
+    'a third instance takes the Group\'s relay of it')
+
   // Refused.
+  const otherAudience = noteBy(userB, { audience: group2 })
+  eq(await asGroup(copyInbox(ids.remoteRef), announce(peer.groupUrl, createBy(userB, otherAudience))), 202,
+    'a relayed Note whose audience is another Group is acknowledged (202)')
+  eq(await stored(otherAudience.id as string), null, 'and stores nothing')
+
   const forged = noteBy(userB)
   const forgedJson = announce(peer.groupUrl, createBy(userB, forged))
   const asUser = (url: string) => deliver(ctx.post, ctx.signedHeaders, url, forgedJson, peer.key.privateKey, `${peer.actorUrl}#main-key`)

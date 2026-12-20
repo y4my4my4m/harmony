@@ -44,6 +44,16 @@ vi.mock('@/composables/useServerPermissions', async () => {
   }
 })
 
+vi.mock('@/composables/useThreadModeration', async () => {
+  const { computed } = await import('vue')
+  const manage = computed(() => permissions.manage)
+  return {
+    useThreadModeration: () => ({
+      canRename: manage, canClose: manage, canLock: manage, canDelete: manage, canModerate: manage,
+    }),
+  }
+})
+
 import ChannelContextMenu from '../ChannelContextMenu.vue'
 import CategoryContextMenu from '../CategoryContextMenu.vue'
 import ThreadContextMenu from '../threads/ThreadContextMenu.vue'

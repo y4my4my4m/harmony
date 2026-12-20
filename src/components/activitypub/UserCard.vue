@@ -153,6 +153,7 @@ import SocialMenu from './SocialMenu.vue';
 import { getBannerUrl } from '@/utils/bannerUtils';
 import { contextStaffBadge } from '@/utils/instanceBadge';
 import { runtimeConfig } from '@/services/runtimeConfig';
+import { profileColor } from '@/utils/profileColor';
 
 const { t } = useI18n();
 // Props
@@ -181,7 +182,10 @@ const staffBadge = computed(() => contextStaffBadge(props.user, null, runtimeCon
 const bannerFailed = ref(false);
 const hasBanner = computed(() => props.showBanner && !props.isCompact);
 const bannerSrc = computed(() => bannerFailed.value ? null : getBannerUrl(props.user.banner_url, { width: 640, height: 112 }));
-const bannerStyle = computed(() => (props.user.color ? { backgroundColor: props.user.color } : {}));
+const bannerStyle = computed(() => {
+  const colour = profileColor(props.user.color);
+  return colour ? { backgroundColor: colour } : {};
+});
 
 // Emits
 const emit = defineEmits<{

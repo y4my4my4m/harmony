@@ -258,6 +258,23 @@ describe('GET /directory/peers', () => {
     expect(safeFetch).not.toHaveBeenCalledWith('https://peer.test/.well-known/nodeinfo', expect.anything())
   })
 
+  it('reads a peer whose NodeInfo went unanswered again an hour later, not at each listing', async () => {
+    const { refreshPeerDirectories } = await import('../services/RemoteDirectoryService.js')
+    tables.federated_instances = [{ domain: 'quiet.test', software: 'harmony', is_blocked: false, metadata: {} }]
+    safeFetch.mockImplementation(async () => response({}, 503))
+    const reads = () => safeFetch.mock.calls.filter(([url]) => url === 'https://quiet.test/.well-known/nodeinfo').length
+    const now = Date.now()
+
+    await refreshPeerDirectories(now)
+    expect(reads()).toBe(1)
+    await refreshPeerDirectories(now + 59 * 60_000)
+    expect(reads()).toBe(1)
+    serve('quiet.test', 'https://quiet.test/servers/directory', {})
+    await refreshPeerDirectories(now + 60 * 60_000)
+    expect(reads()).toBe(2)
+    expect(rpc).toHaveBeenCalledWith('record_instance_directory', { p_domain: 'quiet.test', p_directory: 'https://quiet.test/servers/directory' })
+  })
+
   it('lists nothing while federation is off, and nothing without a session', async () => {
     switches.outbound = false
     expect((await get('/directory/peers')).body).toEqual({ peers: [], federationOff: true })
@@ -283,5 +300,10 @@ describe('directory domain and entry', () => {
       'harmony:memberCount': -1, 'harmony:category': 'gaming',
     }), 'peer.test')
     expect(entry).toMatchObject({ icon: null, summary: 'line\nnext x', memberCount: null, category: 'gaming' })
+  })
+
+  it('lists an item typed Organization, and no other type', () => {
+    expect(directoryEntry(group('https://peer.test/servers/a', { type: 'Organization' }), 'peer.test')?.id).toBe('https://peer.test/servers/a')
+    expect(directoryEntry(group('https://peer.test/servers/a', { type: 'Person' }), 'peer.test')).toBeNull()
   })
 })

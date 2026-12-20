@@ -55,7 +55,7 @@
                 :fallback="currentUser?.display_name || currentUser?.username"
                 :truncate="true"
               />
-              <template v-else>{{ currentUser?.display_name || currentUser?.username }}</template>
+              <DisplayName v-else :fallback="currentUser?.display_name || currentUser?.username" />
             </h3>
             <p class="user-handle">{{ currentUserHandle }}</p>
           </div>

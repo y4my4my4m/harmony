@@ -95,6 +95,8 @@ export interface AutoSuggestConfig {
 export interface BotCommandTarget {
   channelId: string;
   threadId: string | null;
+  /** A channel of a copy: its commands are the host's. */
+  remote?: boolean;
 }
 
 /** A bot command picked from the '/' list, waiting for its option values. */
@@ -106,6 +108,7 @@ export interface ActiveBotCommand {
   bot: BotCommandBot;
   channelId: string;
   threadId: string | null;
+  remote: boolean;
 }
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -691,7 +694,7 @@ export function useAutoSuggest(
     const target = finalConfig.botCommandTarget?.() ?? null;
     return isBotCommandTarget(target) ? target : null;
   };
-  const botTargetKey = (target: BotCommandTarget) => `${target.channelId}:${target.threadId ?? ''}`;
+  const botTargetKey = (target: BotCommandTarget) => `${target.channelId}:${target.threadId ?? ''}${target.remote ? ':remote' : ''}`;
 
   // Asked on every '/' keystroke; botCommandService answers from its 60 s cache.
   /**
@@ -717,7 +720,7 @@ export function useAutoSuggest(
   const loadBotCommands = (target: BotCommandTarget) => {
     const key = botTargetKey(target);
     const request = ++botCommandsRequest;
-    void getChannelBotCommands(target.channelId, target.threadId).then((commands) => {
+    void getChannelBotCommands(target.channelId, target.threadId, target.remote === true).then((commands) => {
       if (request !== botCommandsRequest) return;
       botCommands.value = { key, items: flattenBotCommands(commands) };
     });
@@ -727,8 +730,15 @@ export function useAutoSuggest(
     const target = currentBotTarget();
     const loaded = botCommands.value;
     if (!target || !loaded || loaded.key !== botTargetKey(target)) return [];
-    return loaded.items
-      .filter(item => item.command.name.toLowerCase().includes(query))
+    // A command whose name holds the query, then every command of a bot whose name starts with it:
+    // "/ody" lists Ody's commands.
+    const byName = (item: (typeof loaded.items)[number]) => item.command.name.toLowerCase().includes(query);
+    const byBot = (item: (typeof loaded.items)[number]) => {
+      if (!query) return false;
+      const bot = item.command.bot;
+      return [bot.username, bot.display_name].some(name => name?.trim().toLowerCase().startsWith(query));
+    };
+    return [...loaded.items.filter(byName), ...loaded.items.filter(item => !byName(item) && byBot(item))]
       .map(item => {
         const bot = item.command.bot;
         return {
@@ -847,6 +857,7 @@ export function useAutoSuggest(
       try {
         const readBots = (columns: string) => supabase
           .from('bot_server_permissions')
+          // eslint-disable-next-line no-restricted-syntax -- reads bot_type and bridge_platform; draws no bot
           .select(`bot:bots(${columns})`)
           .eq('server_id', serverId)
           .eq('is_active', true);
@@ -1189,6 +1200,7 @@ export function useAutoSuggest(
           bot: item.command.bot,
           channelId: target.channelId,
           threadId: target.threadId,
+          remote: target.remote === true,
         };
         if (updateText) {
           updateText('', 0);

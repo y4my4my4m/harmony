@@ -228,6 +228,7 @@ import Icon from '@/components/common/Icon.vue';
 import ServerCategoryPicker from '@/components/common/ServerCategoryPicker.vue';
 import { usePublicServersStore } from '@/stores/usePublicServers';
 import { isServerCategory, type ServerCategory } from '@/utils/serverDiscovery';
+import { hasCapability } from '@/services/instanceCapabilities';
 import {
   SERVER_TEMPLATE_LIMITS,
   ServerTemplateError,
@@ -348,7 +349,7 @@ const handleTemplatePick = async (event: Event) => {
     return;
   }
 
-  const parsed = parseServerTemplate(await file.text());
+  const parsed = parseServerTemplate(await file.text(), { forums: hasCapability('forum-channels') });
   if (!parsed.ok) {
     templateError.value = templateErrorText(parsed.error);
     return;

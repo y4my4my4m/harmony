@@ -13,7 +13,11 @@ import type { Message } from '@/types'
 import { threadService, type ThreadWithDetails } from '@/services/ThreadService'
 import { findOptimisticMatchIndex, getRandomId, isOptimisticId } from '@/stores/shared/optimisticMessages'
 import { insertMessageSorted, placeStoredRow } from '@/stores/shared/messageCacheUtils'
+import { gapCursor, noteAnswered, noteDelivered } from '@/stores/shared/gapFill'
+import { cursorOf } from '@/utils/messageWindow'
 import { debug } from '@/utils/debug'
+import { forgetJoinedThread, isJoinedThread } from '@/stores/shared/joinedThreads'
+import { useProfileStore } from '@/stores/useProfile'
 
 export const OPTIMISTIC_THREAD_PREFIX = 'temp-thread-'
 
@@ -27,7 +31,15 @@ export interface ThreadClientFields {
   pending_replies?: number
 }
 
-export type StoredThread = ThreadWithDetails & ThreadClientFields
+/** threads columns the idle sweep reads and writes; absent on an instance before 1.9.10. */
+export interface ThreadIdleFields {
+  /** The idle sweep archived the thread (auto_archive_threads). */
+  auto_archived?: boolean
+  /** Last change of name, archive state, lock, pin or tags. */
+  state_changed_at?: string | null
+}
+
+export type StoredThread = ThreadWithDetails & ThreadClientFields & ThreadIdleFields
 
 export interface ThreadBroadcast {
   type?: string
@@ -59,10 +71,15 @@ function byActivity(a: StoredThread, b: StoredThread): number {
   return bt - at
 }
 
-/** Auto-archive expiry, evaluated client-side between server sweeps. */
+/**
+ * Auto-archive expiry, evaluated client-side between server sweeps. As auto_archive_threads():
+ * idle counts from the later of the last message and the last state change, so a reopened
+ * thread gets a full window.
+ */
 export function isThreadExpired(thread: StoredThread, now = Date.now()): boolean {
   if (!thread.last_message_at || !thread.auto_archive_duration) return false
-  return timeOf(thread.last_message_at) + thread.auto_archive_duration * 60_000 <= now
+  const active = Math.max(timeOf(thread.last_message_at), timeOf(thread.state_changed_at))
+  return active + thread.auto_archive_duration * 60_000 <= now
 }
 
 /**
@@ -103,11 +120,23 @@ export function mergeFreshThreadMessages(
  * other reply is added by created_at. False when `list` held it already.
  */
 export function landThreadReply(list: Message[], reply: Message): boolean {
+  noteDelivered([reply])
   if (list.some(m => m.id === reply.id)) return false
   const pending = findOptimisticMatchIndex(list, reply)
   if (pending !== -1) placeStoredRow(list, list[pending].id, reply)
   else insertMessageSorted(list, reply)
   return true
+}
+
+/**
+ * noteAnswered for a reply its send answer places, unless realtime or a read placed it first: in
+ * `shown`, the view's list of the thread (null while it shows another), or in the thread's message
+ * cache. A delivered row noted as answered-only holds the gap cursor before it.
+ */
+export function noteAnsweredReply(threadId: string, id: string, shown: readonly Message[] | null): void {
+  const delivered = !!shown?.some(m => m.id === id)
+    || !!threadService.getCachedMessages(threadId, { allowStale: true })?.messages.some(m => m.id === id)
+  if (!delivered) noteAnswered(id)
 }
 
 /** One page of a thread's replies (ThreadService.getThreadMessages). */
@@ -116,23 +145,22 @@ export type ThreadReplyRead = (options: { after?: string; force?: boolean }) =>
 
 /**
  * Replies a Realtime gap kept from a thread's list. `list` returns the list on screen, or null once
- * the view shows another thread. Replies newer than the newest stored one land by landThreadReply,
- * in place. A full page is the thread's newest page and may leave missed replies behind it: it
- * then replaces the stored rows and `hasMore` is set. Rows that arrive during the read stay.
- * Null when the view moved on.
+ * the view shows another thread. Replies newer than the newest delivered one (gapCursor), or than
+ * `from`, land by landThreadReply, in place. A full page is the thread's newest page and may leave
+ * missed replies behind it: it then replaces the stored rows and `hasMore` is set. Rows that arrive
+ * during the read stay. Null when the view moved on.
  */
 export async function fillThreadGap(
   list: () => Message[] | null,
   read: ThreadReplyRead,
+  from?: Pick<Message, 'id' | 'created_at'>,
 ): Promise<{ messages: Message[]; added: Message[]; hasMore?: boolean } | null> {
   const held = list()
   if (!held) return null
   const heldIds = new Set(held.map(m => m.id))
-  const newest = [...held].reverse().find(m => !isOptimisticId(m.id))
-  const after = newest
-    ? newest.created_at instanceof Date ? newest.created_at.toISOString() : String(newest.created_at)
-    : undefined
+  const after = cursorOf(from ?? gapCursor(held))
   const page = await read(after ? { after } : { force: true })
+  noteDelivered(page.messages)
   const now = list()
   if (!now) return null
   if (!after || page.has_more) {
@@ -147,6 +175,23 @@ export async function fillThreadGap(
 }
 
 const channelLoads = new Map<string, Promise<void>>()
+
+/**
+ * Window, in ms, of a thread's restricted reads: the first event reads at once, the events after
+ * it within the window make one read at its end.
+ */
+export const RESTRICTED_READ_DELAY = 3000
+
+// Open restricted-read windows by thread id. `trailing`: events arrived since the window's read
+// started, after its snapshot or not; `insert`: an insert is among them.
+const restrictedReads = new Map<string, { timer: ReturnType<typeof setTimeout>; trailing: boolean; insert: boolean }>()
+// thread:delete count by thread id: a read that spans one drops what it read.
+const threadDeletes = new Map<string, number>()
+// Restricted threads a read returned as stubs: held nowhere, and read again on the update that
+// settles them.
+const restrictedStubs = new Set<string>()
+// Channels whose thread list loadChannelThreads read.
+const listedChannels = new Set<string>()
 
 /** Page size of the channel read; a full page may be truncated. */
 export const CHANNEL_THREAD_PAGE = 50
@@ -280,6 +325,7 @@ export const useThreadsStore = defineStore('threads', {
     patch(threadId: string, fields: Partial<StoredThread>): void {
       const thread = this.byId[threadId]
       if (thread) Object.assign(thread, fields)
+      if (fields.is_member === false) forgetJoinedThread(threadId)
     },
 
     /**
@@ -315,44 +361,138 @@ export const useThreadsStore = defineStore('threads', {
           limit: CHANNEL_THREAD_PAGE,
         })
         this.ingestChannel(channelId, rows, { ...options, complete: rows.length < CHANNEL_THREAD_PAGE })
+        listedChannels.add(channelId)
       })().finally(() => channelLoads.delete(key))
       channelLoads.set(key, run)
       return run
     },
 
     /**
-     * server-structure `thread:*` event. Restricted events carry ids only. No event carries
-     * this account's membership. A thread first seen here has none until thread:joined says so,
-     * except one an update reopens: the sidebar's read holds unarchived threads only, so its
-     * membership is read. A restricted update does not say whether it reopens, and is read too.
+     * server-structure `thread:*` event. Restricted events carry ids and channel_id only; one
+     * without channel_id is read. No event carries this account's membership. A thread
+     * first seen here has none until thread:joined says so, except one an update reopens: the
+     * sidebar's read holds unarchived threads only, so its membership is read. A restricted update
+     * does not say whether it reopens, and is read too. A restricted event of a channel `canView`
+     * refuses is dropped unread: threads RLS follows the channel's. A stub (federation_status
+     * 'stub') is in no list (ThreadService NOT_STUB_THREAD); the update that settles it adds it.
+     *
+     * A restricted thread:update fires per reply. It is read for a thread held here or read as a
+     * stub, of a channel whose threads a list here holds, or one this account is a member of (a
+     * reply can reopen a thread no read holds; the sidebar reads unarchived threads only); an insert
+     * is always read. A thread's first event reads at once; the events after it within
+     * RESTRICTED_READ_DELAY make one read at the window's end.
      */
-    async applyBroadcast(event: ThreadBroadcast): Promise<void> {
+    async applyBroadcast(event: ThreadBroadcast, canView?: (channelId: string) => boolean): Promise<void> {
       const type = event?.type
       if (!type) return
       if (type === 'thread:delete') {
         const id = event.old?.id
-        if (id) this.remove(id)
+        if (id) {
+          const open = restrictedReads.get(id)
+          if (open) clearTimeout(open.timer)
+          restrictedReads.delete(id)
+          threadDeletes.set(id, (threadDeletes.get(id) ?? 0) + 1)
+          restrictedStubs.delete(id)
+          this.remove(id)
+        }
         return
       }
       const id = event.new?.id
       if (!id) return
-      if (!event.restricted) {
-        this.upsert(event.new as Partial<StoredThread> & { id: string })
-      } else {
-        try {
-          const row = await threadService.getThreadRow(id)
-          if (row) this.upsert(row)
-          else this.remove(id)
-        } catch (error) {
-          debug.warn('Restricted thread refresh failed:', error)
-        }
+      if (event.restricted) {
+        const channelId = event.new?.channel_id
+        if (channelId && canView && !canView(channelId)) return
+        const insert = type === 'thread:insert'
+        if (this._joinRestrictedWindow(id, insert)) return
+        const read = insert || !!this.byId[id] || restrictedStubs.has(id) || !channelId || this._listsChannel(channelId)
+        const member = !read && await this._joinedIn(channelId!, id)
+        if (!read && !member) return
+        // Events during the membership read join the window the first of them opens.
+        if (!read && this._joinRestrictedWindow(id, insert)) return
+        this._openRestrictedWindow(id)
+        await this._readRestricted(id, insert, member)
+        return
       }
+      if (event.new?.federation_status === 'stub') return
+      this.upsert(event.new as Partial<StoredThread> & { id: string })
       const thread = this.byId[id]
       if (!thread || thread.is_member !== undefined) return
-      const reopened = type === 'thread:update'
-        && (!!event.restricted || (event.old?.archived === true && event.new?.archived === false))
+      const reopened = type === 'thread:update' && event.old?.archived === true && event.new?.archived === false
       if (reopened) await this.readMembership(id)
       else thread.is_member = false
+    },
+
+    /** A thread list here holds the threads of `channelId`: the channel's own, or entries of it. */
+    _listsChannel(channelId: string): boolean {
+      return listedChannels.has(channelId) || Object.values(this.byId).some(t => t.channel_id === channelId)
+    },
+
+    /**
+     * This account is a member of thread `id` of `channelId`, by one read of its memberships in the
+     * channel per session (isJoinedThread). A failed read counts as none.
+     */
+    async _joinedIn(channelId: string, id: string): Promise<boolean> {
+      const profileId = useProfileStore().profileId
+      if (!profileId) return false
+      try {
+        return await isJoinedThread(profileId, channelId, id)
+      } catch (error) {
+        debug.warn('Joined thread read failed:', error)
+        return false
+      }
+    },
+
+    /** An event of a thread whose restricted-read window is open: the window's end reads it. */
+    _joinRestrictedWindow(id: string, insert: boolean): boolean {
+      const open = restrictedReads.get(id)
+      if (!open) return false
+      open.trailing = true
+      open.insert ||= insert
+      return true
+    },
+
+    _openRestrictedWindow(id: string): void {
+      const timer = setTimeout(() => this._closeRestrictedWindow(id), RESTRICTED_READ_DELAY)
+      restrictedReads.set(id, { timer, trailing: false, insert: false })
+    },
+
+    /** Events within the window make one read, which opens the next window. */
+    _closeRestrictedWindow(id: string): void {
+      const open = restrictedReads.get(id)
+      if (!open) return
+      restrictedReads.delete(id)
+      if (!open.trailing) return
+      this._openRestrictedWindow(id)
+      void this._readRestricted(id, open.insert)
+    },
+
+    /**
+     * One read of a restricted thread. A thread:delete during it drops what it read. `member`: the
+     * membership read found this account a member.
+     */
+    async _readRestricted(id: string, insert: boolean, member = false): Promise<void> {
+      const deletes = threadDeletes.get(id) ?? 0
+      let row: Awaited<ReturnType<typeof threadService.getThreadRow>> = null
+      let failed = false
+      try {
+        row = await threadService.getThreadRow(id)
+      } catch (error) {
+        failed = true
+        debug.warn('Restricted thread refresh failed:', error)
+      }
+      if (failed || (threadDeletes.get(id) ?? 0) !== deletes) return
+      if (row?.federation_status === 'stub') {
+        restrictedStubs.add(id)
+        return
+      }
+      restrictedStubs.delete(id)
+      if (row) this.upsert(row)
+      else this.remove(id)
+      const thread = this.byId[id]
+      if (!thread || thread.is_member !== undefined) return
+      if (member) thread.is_member = true
+      else if (insert) thread.is_member = false
+      else await this.readMembership(id)
     },
 
     /** Reads this account's membership of a held thread whose membership is unknown. */

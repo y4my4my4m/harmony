@@ -121,7 +121,7 @@
         <ul v-else class="queue-list">
           <li v-for="item in items" :key="item.id" class="queue-item">
             <div class="queue-head">
-              <span class="queue-actor">{{ item.actor_display_name || item.actor_username || item.actor_uri }}</span>
+              <span class="queue-actor"><DisplayName :fallback="item.actor_display_name || item.actor_username || item.actor_uri || undefined" /></span>
               <span class="queue-domain">{{ item.actor_domain }}</span>
               <span class="badge" :class="item.action">{{ actionLabel(item.action) }}</span>
               <span class="badge kind">{{ item.kind === 'federation_dm' ? $t('admin.antiSpam.queue.kindDm') : $t('admin.antiSpam.queue.kindMention') }}</span>
@@ -156,6 +156,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useToast } from 'vue-toastification'
 import Icon from '@/components/common/Icon.vue'
+import DisplayName from '@/components/DisplayName.vue'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import { debug } from '@/utils/debug'
 import { useProfileStore } from '@/stores/useProfile'

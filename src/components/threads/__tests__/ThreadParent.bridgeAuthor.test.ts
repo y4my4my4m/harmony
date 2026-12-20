@@ -33,6 +33,7 @@ vi.mock('@/services/ThreadService', async original => ({
 import ThreadView from '../ThreadView.vue'
 import ThreadFullView from '@/views/ThreadFullView.vue'
 import { useDraftsStore } from '@/stores/drafts'
+import { DisplayNameStub } from '../../../../tests/helpers/displayNameStub'
 
 const Display = defineComponent({ name: 'MessageDisplay', setup(_, { slots, expose }) {
   expose({ scrollToStart: state.scrollStart, scrollToBottom: vi.fn() })
@@ -52,7 +53,7 @@ async function open(kind: 'panel' | 'full', parent: any, draft = false) {
   wrapper = shallowMount(kind === 'panel' ? ThreadView : ThreadFullView, {
     props: kind === 'panel' ? draft ? { isVisible: true, draftParentMessage: parent, channelId: 'channel' } : { isVisible: true, initialThread: state.thread } : { serverId: 'server', threadId: 'thread' },
     attachTo: document.body,
-    global: { mocks: { $t: (key: string) => key }, directives: { 'click-outside': {} }, stubs: { Teleport: true, Transition: false, MessageDisplay: Display } },
+    global: { mocks: { $t: (key: string) => key }, directives: { 'click-outside': {} }, stubs: { Teleport: true, Transition: false, MessageDisplay: Display, DisplayName: DisplayNameStub } },
   })
   await flushPromises()
   return wrapper.get('[data-testid="thread-parent-message"]')
@@ -66,7 +67,8 @@ for (const kind of ['panel', 'full'] as const) describe(`${kind} thread parent l
     expect(row.getComponent({ name: 'BridgeSourceBadge' }).props('source')).toBe(parent.source)
     expect(row.getComponent({ name: 'Avatar' }).props('interactive')).toBe(false)
     expect(row.getComponent({ name: 'Avatar' }).props('src')).toBe('/default_avatar.webp')
-    expect(row.findComponent({ name: 'DisplayName' }).exists()).toBe(false)
+    // Drawn as a name of no profile: its emoji resolve, no profile is looked up.
+    expect(row.getComponent({ name: 'DisplayName' }).props()).toMatchObject({ userId: null, fallback: parent.name })
     expect(state.nativeName).not.toHaveBeenCalled()
     expect(state.nativeAvatar).not.toHaveBeenCalled()
     expect(state.nativeColor).not.toHaveBeenCalled()

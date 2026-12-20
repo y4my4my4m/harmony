@@ -96,6 +96,16 @@ async function idbDelete(storeName: string, key: IDBValidKey): Promise<void> {
   })
 }
 
+async function idbClear(storeName: string): Promise<void> {
+  const db = await openDB()
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(storeName, 'readwrite')
+    const req = tx.objectStore(storeName).clear()
+    req.onsuccess = () => resolve()
+    req.onerror = () => reject(req.error)
+  })
+}
+
 async function idbGetAll<T>(storeName: string): Promise<T[]> {
   const db = await openDB()
   return new Promise((resolve, reject) => {
@@ -209,5 +219,17 @@ export async function removeCachedServerEmojis(serverId: string): Promise<void> 
     await idbDelete(STORES.SERVER_EMOJIS, serverId)
   } catch (e) {
     debug.warn('Failed to remove server emojis from IndexedDB:', e)
+  }
+}
+
+/**
+ * Sign-out: every server's row goes. Rows carry no server visibility, and the store is the
+ * device's, not the account's.
+ */
+export async function clearCachedServerEmojis(): Promise<void> {
+  try {
+    await idbClear(STORES.SERVER_EMOJIS)
+  } catch (e) {
+    debug.warn('Failed to clear server emojis from IndexedDB:', e)
   }
 }

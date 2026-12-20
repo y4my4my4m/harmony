@@ -184,7 +184,7 @@ const { ActivityProcessor } = await import('../activitypub/ActivityProcessor.js'
 const { processServerInboxActivity } = await import('../activitypub/ServerInboxHandler.js')
 const { authorizeChannelWrite } = await import('../activitypub/channelWriteAuthz.js')
 const { DeliveryQueue } = await import('../activitypub/DeliveryQueue.js')
-const { relayRefusal, groupAnnounce, copyInboxUrl, __resetRelayMembershipCache } = await import('../activitypub/groupRelay.js')
+const { relayRefusal, relayedForm, groupAnnounce, copyInboxUrl, relaysSettled, __resetRelayMembershipCache } = await import('../activitypub/groupRelay.js')
 const { handleChannelMessageUpdate } = await import('../listeners/ChannelMessageHandler.js')
 const { handleChannelReactionFederation } = await import('../listeners/ChannelReactionHandler.js')
 
@@ -335,7 +335,10 @@ describe('host: the Group relays a member\'s activity', () => {
     software['masto.test'] = 'mastodon'
     software['reader.test'] = 'harmony'
   }
-  const enqueued = () => vi.mocked(DeliveryQueue.enqueue).mock.calls.map(([activity, inbox, signer]) => ({ activity, inbox, signer }))
+  const enqueued = async () => {
+    await relaysSettled()
+    return vi.mocked(DeliveryQueue.enqueue).mock.calls.map(([activity, inbox, signer]) => ({ activity, inbox, signer }))
+  }
 
   it('sends a Create as the Group\'s Announce to each Harmony reader instance but the sender\'s', async () => {
     readers()
@@ -349,7 +352,7 @@ describe('host: the Group relays a member\'s activity', () => {
       },
     }
     await processServerInboxActivity(S, activity)
-    const sent = enqueued()
+    const sent = await enqueued()
     expect(sent.map((s) => s.inbox)).toEqual([`https://reader.test/servers/${S}/inbox`])
     expect(sent[0].signer).toEqual({ serverId: S })
     expect(sent[0].activity).toMatchObject({
@@ -360,6 +363,51 @@ describe('host: the Group relays a member\'s activity', () => {
       cc: [`${HOSTED_GROUP}/members`],
     })
     expect(sent[0].activity.id).toBe(groupAnnounce(S, activity, []).id)
+  })
+
+  // Harmony before 1.9.10 on a member's instance mints the channel URL on that instance, and a
+  // receiver before 1.9.10 takes a Create only with the channel under the Group's id.
+  it('relays a Note that names the channel on its author\'s host under the Group\'s id', async () => {
+    readers()
+    const activity = {
+      id: 'https://peer.test/activities/2',
+      type: 'Create',
+      actor: EVE,
+      object: {
+        type: 'Note', id: `https://peer.test/messages/${uuid(0xfb)}`, content: '<p>hello</p>',
+        context: `https://peer.test/servers/${S}/channels/${C}`, 'harmony:serverId': S,
+      },
+    }
+    await processServerInboxActivity(S, activity)
+    const sent = await enqueued()
+    expect(sent.map((s) => s.inbox)).toEqual([`https://reader.test/servers/${S}/inbox`])
+    expect(sent[0].activity.object).toEqual({ ...activity, object: { ...activity.object, context: `${HOSTED_GROUP}/channels/${C}` } })
+    expect(sent[0].activity.id).toBe(groupAnnounce(S, activity, []).id)
+    expect(activity.object.context).toBe(`https://peer.test/servers/${S}/channels/${C}`)
+  })
+
+  it('writes the host\'s channel URL and server id into a relayed Note and leaves the rest as received', () => {
+    const channel = `${HOSTED_GROUP}/channels/${C}`
+    const noteOf = (extra: Row = {}) => ({ type: 'Note', id: EVE_NOTE, context: channel, 'harmony:serverId': S, ...extra })
+
+    const own = { id: 'a', type: 'Create', actor: EVE, object: noteOf() }
+    expect(relayedForm(S, C, own)).toBe(own)
+
+    // A copy stored under an id of its own sends that id.
+    const edit = { id: 'b', type: 'Update', actor: EVE, object: noteOf({ 'harmony:serverId': uuid(0xee) }) }
+    expect(relayedForm(S, C, edit)).toEqual({ ...edit, object: noteOf() })
+
+    const bare = { id: 'c', type: 'Update', actor: EVE, object: { type: 'Note', id: EVE_NOTE } }
+    expect(relayedForm(S, C, bare).object).toEqual({ type: 'Note', id: EVE_NOTE, context: channel, 'harmony:serverId': S })
+
+    for (const other of [
+      { id: 'd', type: 'Like', actor: EVE, object: EVE_NOTE },
+      { id: 'e', type: 'Delete', actor: EVE, object: EVE_NOTE },
+      { id: 'f', type: 'Undo', actor: EVE, object: { type: 'Like', actor: EVE, object: EVE_NOTE } },
+      { id: 'g', type: 'Create', actor: EVE, object: { type: 'Question', id: EVE_NOTE, context: 'https://peer.test/x' } },
+    ]) {
+      expect(relayedForm(S, C, other)).toBe(other)
+    }
   })
 
   it('relays an edit, a reaction, its Undo and a delete; the Undo removes the reaction here', async () => {
@@ -376,7 +424,7 @@ describe('host: the Group relays a member\'s activity', () => {
     await processServerInboxActivity(S, { id: 'd1', type: 'Delete', actor: EVE, object: EVE_NOTE })
     expect(tables.messages!.find((m) => m.id === M_EVE)!.is_deleted).toBe(true)
 
-    expect(enqueued().map((s) => [s.activity.object.type, s.inbox])).toEqual([
+    expect((await enqueued()).map((s) => [s.activity.object.type, s.inbox])).toEqual([
       ['Update', `https://reader.test/servers/${S}/inbox`],
       ['Like', `https://reader.test/servers/${S}/inbox`],
       ['Undo', `https://reader.test/servers/${S}/inbox`],
@@ -392,6 +440,52 @@ describe('host: the Group relays a member\'s activity', () => {
     expect(tables.reactions!.map((r) => r.custom_emoji_content)).toEqual(['👍'])
   })
 
+  const noteCreate = (n: number) => ({
+    id: `https://peer.test/activities/order-${n}`, type: 'Create', actor: EVE,
+    object: {
+      type: 'Note', id: `https://peer.test/messages/${uuid(0xe0 + n)}`, content: `<p>${n}</p>`,
+      context: `${HOSTED_GROUP}/channels/${C}`, 'harmony:serverId': S,
+    },
+  })
+
+  it('takes a member\'s message without waiting for a reader instance to answer', async () => {
+    readers()
+    let release = () => {}
+    vi.mocked(DeliveryQueue.enqueue).mockImplementationOnce(() => new Promise<void>((resolve) => { release = resolve }))
+    const answered = await Promise.race([
+      processServerInboxActivity(S, noteCreate(1)).then(() => 'answered'),
+      new Promise((resolve) => setTimeout(() => resolve('held'), 1000)),
+    ])
+    expect(answered).toBe('answered')
+    expect(tables.messages!.some((m) => m.metadata?.ap_id === noteCreate(1).object.id)).toBe(true)
+    await vi.waitFor(() => expect(DeliveryQueue.enqueue).toHaveBeenCalled())
+    release()
+    expect((await enqueued()).map((s) => s.activity.object.id)).toEqual([noteCreate(1).id])
+  })
+
+  it('sends each reader instance a channel\'s activities in the order taken, one at a time', async () => {
+    readers()
+    channelReaders[C].push({ instance: 'fast.test', member_ap_ids: ['https://fast.test/users/f'], member_count: 1, shared_inbox: 'https://fast.test/inbox' })
+    software['fast.test'] = 'harmony'
+    const log: string[] = []
+    vi.mocked(DeliveryQueue.enqueue).mockImplementation(async (activity: any, inbox: string) => {
+      const host = new URL(inbox).host
+      log.push(`${host} start ${activity.object.type}`)
+      if (host === 'reader.test') await new Promise((resolve) => setTimeout(resolve, activity.object.type === 'Like' ? 60 : 5))
+      log.push(`${host} end ${activity.object.type}`)
+    })
+    const like = { id: 'https://peer.test/likes/order', type: 'Like', actor: EVE, object: EVE_NOTE, content: '🎉' }
+    await processServerInboxActivity(S, like)
+    await processServerInboxActivity(S, { id: 'https://peer.test/activities/undo-order', type: 'Undo', actor: EVE, object: like })
+    await relaysSettled()
+    vi.mocked(DeliveryQueue.enqueue).mockReset()
+
+    const reader = log.filter((line) => line.startsWith('reader.test'))
+    expect(reader).toEqual(['reader.test start Like', 'reader.test end Like', 'reader.test start Undo', 'reader.test end Undo'])
+    // fast.test does not wait on reader.test's slow Like.
+    expect(log.indexOf('fast.test end Undo')).toBeLessThan(log.indexOf('reader.test end Like'))
+  })
+
   it('relays nothing it refused', async () => {
     readers()
     grants[`eve:${C}`] = new Set(['VIEW_CHANNEL'])
@@ -399,7 +493,7 @@ describe('host: the Group relays a member\'s activity', () => {
       id: 'x', type: 'Create', actor: EVE,
       object: { type: 'Note', id: `https://peer.test/messages/${uuid(0xfa)}`, content: '<p>no</p>', context: `${HOSTED_GROUP}/channels/${C}`, 'harmony:serverId': S },
     })
-    expect(enqueued()).toHaveLength(0)
+    expect(await enqueued()).toHaveLength(0)
   })
 
   it('addresses an instance\'s copy on the origin of its shared inbox', () => {

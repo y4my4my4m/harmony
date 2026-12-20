@@ -30,6 +30,8 @@ const pendingLoads = new Map<string, Promise<ServerNotificationSettings | null>>
 const writeTails = new Map<string, Promise<unknown>>()
 const writeSeq = new Map<string, number>()
 let unsubscribeChanged: (() => void) | null = null
+// Advances at reset (sign-out). A read or write begun under an earlier value applies nothing.
+let generation = 0
 
 export const useServerNotificationSettingsStore = defineStore('serverNotificationSettings', {
   state: () => ({
@@ -62,16 +64,18 @@ export const useServerNotificationSettingsStore = defineStore('serverNotificatio
       const pending = pendingLoads.get(serverId)
       if (pending) return pending
 
+      const began = generation
       const request = (async () => {
         try {
           const settings = await getServerNotificationSettings(serverId)
+          if (began !== generation) return null
           this.apply(settings)
           return settings
         } catch (error) {
           debug.warn('Notification settings unavailable:', error)
           return null
         } finally {
-          pendingLoads.delete(serverId)
+          if (began === generation) pendingLoads.delete(serverId)
         }
       })()
       pendingLoads.set(serverId, request)
@@ -113,23 +117,27 @@ export const useServerNotificationSettingsStore = defineStore('serverNotificatio
       before: ServerNotificationSettings | undefined,
       write: () => Promise<ServerNotificationSettings>,
     ): Promise<boolean> {
+      const began = generation
       const seq = (writeSeq.get(serverId) ?? 0) + 1
       writeSeq.set(serverId, seq)
       const task = (writeTails.get(serverId) ?? Promise.resolve()).catch(() => {}).then(write)
       writeTails.set(serverId, task)
       this.saving++
+      const current = () => began === generation && writeSeq.get(serverId) === seq
       try {
         const settings = await task
-        if (writeSeq.get(serverId) === seq) this.apply(settings)
+        if (current()) this.apply(settings)
         return true
       } catch (error) {
         debug.error('Failed to save notification settings:', error)
-        if (before && writeSeq.get(serverId) === seq) this.apply(before)
-        useToast().error(i18n.global.t('notificationSettings.saveFailed'))
+        if (before && current()) this.apply(before)
+        if (began === generation) useToast().error(i18n.global.t('notificationSettings.saveFailed'))
         return false
       } finally {
-        this.saving--
-        if (writeTails.get(serverId) === task) writeTails.delete(serverId)
+        if (began === generation) {
+          this.saving--
+          if (writeTails.get(serverId) === task) writeTails.delete(serverId)
+        }
       }
     },
 
@@ -178,6 +186,20 @@ export const useServerNotificationSettingsStore = defineStore('serverNotificatio
 
     removeOverride(serverId: string, target: OverrideTarget): Promise<boolean> {
       return this.updateOverride(serverId, target, { level: null, muted: false })
+    },
+
+    /**
+     * Sign-out: the account's settings leave, reads and writes under way apply nothing, and the
+     * next sign-in listens again (UserEventChannel.disconnect drops every handler).
+     */
+    reset(): void {
+      generation++
+      unsubscribeChanged?.()
+      unsubscribeChanged = null
+      pendingLoads.clear()
+      writeTails.clear()
+      writeSeq.clear()
+      this.$reset()
     },
   },
 })

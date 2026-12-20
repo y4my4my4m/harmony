@@ -68,7 +68,8 @@ export const MAX_EMOJIS = 1000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** Shortcode characters every federation path reads (utils/emojiResolvers.ts); emojis.name holds 64. */
 const EMOJI_NAME = /^[A-Za-z0-9_+-]{1,64}$/;
-const COLOR = /^#[0-9a-f]{6}$/i;
+/** A role colour: #rgb, #rrggbb or #rrggbbaa, as server_role_color_checked (20261216100002) stores. */
+const COLOR = /^#(?:[0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
 const MAX_NAME = 100;
 const MAX_EMOJI = 32;
 const MAX_URL = 2048;

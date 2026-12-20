@@ -18,7 +18,17 @@
  *     list is a partial mirror;
  *   - on a local server, VIEW_CHANNEL and the kind's permission through
  *     has_permission, and ATTACH_FILES for a message or edit carrying new
- *     uploads (federatedUploadUrls);
+ *     uploads (federatedUploadUrls). In a forum (channels.type 15) a post opens
+ *     with SEND_MESSAGES and a top-level message is refused; a message in a known
+ *     thread needs what channel_send_permission names (MANAGE_THREADS in a locked
+ *     thread), SEND_MESSAGES for the creator's first message of a post and
+ *     SEND_MESSAGES_IN_THREADS for any other. A message naming a thread not held here
+ *     opens it ('thread_starter'): elsewhere it needs SEND_MESSAGES_IN_THREADS and
+ *     CREATE_PUBLIC_THREADS. In a forum it opens an unsettled post (threadStubs.ts),
+ *     whose creator is not known yet: it and any message to the post before it settles
+ *     need SEND_MESSAGES or SEND_MESSAGES_IN_THREADS, and the post's settle removes a
+ *     message its author's role there does not allow (postMessagesRefused); a post no
+ *     ChatThread settles as it opens needs its opener's SEND_MESSAGES (mayOpenPost);
  *   - on a remote server's local copy, a signer on the server's host, or a relay
  *     by the server's Group (`relayedBy`, groupRelay.ts) for an actor elsewhere,
  *     and no block of the copy on this instance (instanceServerBlocks.ts).
@@ -31,6 +41,8 @@ import { logger } from '../utils/logger.js';
 import { sameUrl } from '../utils/apOrigin.js';
 import { isServerBlockedHere } from './instanceServerBlocks.js';
 import type { RelayServer } from './groupRelay.js';
+import { FORUM_CHANNEL_TYPE } from './forumFederation.js';
+import { senderDriveUrl } from '../utils/inboundContent.js';
 
 type Supabase = ReturnType<typeof getSupabaseClient>;
 
@@ -43,6 +55,7 @@ export const THREAD_STUB_STATUS = 'stub';
 export type ChannelWriteKind =
   | 'message'
   | 'thread_message'
+  | 'thread_starter'
   | 'thread_create'
   | 'reaction'
   | 'edit';
@@ -51,6 +64,7 @@ export type ChannelWriteKind =
 const KIND_PERMISSIONS: Record<ChannelWriteKind, string[][]> = {
   message: [['SEND_MESSAGES']],
   thread_message: [['SEND_MESSAGES_IN_THREADS']],
+  thread_starter: [['SEND_MESSAGES_IN_THREADS'], ['CREATE_PUBLIC_THREADS']],
   // Harmony threads are public; CREATE_PRIVATE_THREADS grants no thread, as create_thread.
   thread_create: [['CREATE_PUBLIC_THREADS']],
   reaction: [['ADD_REACTIONS']],
@@ -78,19 +92,37 @@ function attachmentUrl(attachment: any): string | null {
   return typeof first?.href === 'string' ? first.href : null;
 }
 
+// Capability URL path of a Drive object (u/<owner>/..., privateMedia.ts).
+const DRIVE_CAPABILITY_PATH = /\/media\/u\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\//i;
+
+/**
+ * A file part standing for a Drive link of `senderUrl`'s instance (driveLinkFiles.ts): a Drive
+ * capability URL whose driveUrl is a link of the sender's host. A link, as on that instance.
+ */
+function isSenderDriveLink(part: any, senderUrl: string): boolean {
+  try {
+    return senderDriveUrl(part?.driveUrl, new URL(senderUrl).hostname.toLowerCase())
+      && DRIVE_CAPABILITY_PATH.test(new URL(part.url).pathname);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Objects a federated Note uploaded: file parts of its Harmony content whose url is a media
  * capability URL of the sending instance. A file part with any other url (a picker GIF,
- * remote media) is a link, as message_upload_paths treats a part without path. A Note
- * without Harmony content counts every attachment.
+ * remote media) is a link, as message_upload_paths treats a part without path, and so is the
+ * file of a Drive link of `senderUrl`'s instance. A Note without Harmony content counts every
+ * attachment.
  */
-export function federatedUploadUrls(object: any): string[] {
+export function federatedUploadUrls(object: any, senderUrl?: string): string[] {
   const parts = Array.isArray(object?.['harmony:rawContent'])
     ? object['harmony:rawContent']
     : Array.isArray(object?.content) ? object.content : null;
   if (parts) {
     return parts
-      .filter((p: any) => p && typeof p === 'object' && p.type === 'file' && isCapabilityUrl(p.url))
+      .filter((p: any) => p && typeof p === 'object' && p.type === 'file' && isCapabilityUrl(p.url)
+        && !(senderUrl && isSenderDriveLink(p, senderUrl)))
       .map((p: any) => p.url as string);
   }
   const attachments = Array.isArray(object?.attachment) ? object.attachment : object?.attachment ? [object.attachment] : [];
@@ -116,12 +148,81 @@ export interface ChannelWriteServer {
   suspended_at?: string | null;
 }
 
+/** A message to a forum post whose creator is not known yet: as its creator's or as a reply. */
+const UNSETTLED_POST_MESSAGE = ['SEND_MESSAGES', 'SEND_MESSAGES_IN_THREADS'];
+
+/**
+ * The role of `userId`'s next message in forum post `threadId`: 'unsettled' while the post is a
+ * stub, 'starter' for its creator's first message, else 'reply'. channel_send_permission names
+ * the creator's first message only while the post holds none; a reply can arrive first over
+ * federation. Null when a read failed.
+ */
+async function postRole(supabase: Supabase, threadId: string, userId: string): Promise<'unsettled' | 'starter' | 'reply' | null> {
+  const { data: thread, error } = await supabase
+    .from('threads')
+    .select('created_by, federation_status')
+    .eq('id', threadId)
+    .maybeSingle();
+  if (error || !thread) return null;
+  if (thread.federation_status === THREAD_STUB_STATUS) return 'unsettled';
+  if (thread.created_by !== userId) return 'reply';
+  const { data: own, error: ownError } = await supabase
+    .from('messages')
+    .select('id')
+    .eq('thread_id', threadId)
+    .eq('user_id', userId)
+    .limit(1)
+    .maybeSingle();
+  if (ownError) return null;
+  return own ? 'reply' : 'starter';
+}
+
+/**
+ * Messages of forum post `threadId`, newly settled under creator `creatorId`, that their authors
+ * could not send there: the creator's first needs SEND_MESSAGES, every other message
+ * SEND_MESSAGES_IN_THREADS (VIEW_CHANNEL for all). Deleted messages are not read. Throws when a
+ * read fails.
+ */
+export async function postMessagesRefused(
+  supabase: Supabase,
+  post: { id: string; serverId: string; channelId: string; creatorId: string | null },
+): Promise<string[]> {
+  const { data: messages, error } = await supabase
+    .from('messages')
+    .select('id, user_id, created_at')
+    .eq('thread_id', post.id)
+    .not('user_id', 'is', null)
+    .not('is_deleted', 'is', true)
+    .order('created_at', { ascending: true });
+  if (error) throw new Error(`messages of post ${post.id} not read: ${error.message}`);
+  const first = (messages ?? []).find((m: any) => m.user_id === post.creatorId)?.id;
+  const answers = new Map<string, boolean>();
+  const refused: string[] = [];
+  for (const message of (messages ?? []) as Array<{ id: string; user_id: string }>) {
+    const needed = message.id === first ? 'SEND_MESSAGES' : 'SEND_MESSAGES_IN_THREADS';
+    const key = `${message.user_id}:${needed}`;
+    if (!answers.has(key)) {
+      const granted = await channelPermissionsAnswer(supabase, message.user_id, post.serverId, post.channelId,
+        [['VIEW_CHANNEL'], [needed]]);
+      if (granted === null) throw new Error(`permissions of ${message.user_id} in post ${post.id} not read`);
+      answers.set(key, granted);
+    }
+    if (!answers.get(key)) refused.push(message.id);
+  }
+  return refused;
+}
+
 /** Kinds that add a message; a suspended server refuses them, as its messages insert guard. */
-const NEW_MESSAGE_KINDS: ReadonlySet<ChannelWriteKind> = new Set(['message', 'thread_message', 'thread_create']);
+const NEW_MESSAGE_KINDS: ReadonlySet<ChannelWriteKind> = new Set(['message', 'thread_message', 'thread_starter', 'thread_create']);
 
 export type ChannelWriteDecision =
-  | { ok: true; userId: string; server: ChannelWriteServer }
-  | { ok: false; reason: string };
+  /**
+   * `forum`: the channel is a forum (channels.type 15). `unsettled`: a message to a post of a
+   * forum hosted here that is a stub, or that the message opens.
+   */
+  | { ok: true; userId: string; server: ChannelWriteServer; forum: boolean; unsettled?: true }
+  /** `temporary`: a lookup failed; the write is not refused, only undecided. */
+  | { ok: false; reason: string; temporary?: true };
 
 function hostOf(url: string | null | undefined): string | null {
   if (!url) return null;
@@ -143,14 +244,14 @@ export function remoteServerHosts(server: ChannelWriteServer): Set<string> {
   return hosts;
 }
 
-/** Every listed permission group holds; any error denies. */
-export async function hasChannelPermissions(
+/** Every listed permission group holds; null when a has_permission call failed. */
+async function channelPermissionsAnswer(
   supabase: Supabase,
   userId: string,
   serverId: string,
   channelId: string,
   groups: string[][],
-): Promise<boolean> {
+): Promise<boolean | null> {
   for (const group of groups) {
     let granted = false;
     for (const permission of group) {
@@ -160,7 +261,7 @@ export async function hasChannelPermissions(
         p_permission: permission,
         p_channel_id: channelId,
       });
-      if (error) return false;
+      if (error) return null;
       if (data === true) {
         granted = true;
         break;
@@ -169,6 +270,30 @@ export async function hasChannelPermissions(
     if (!granted) return false;
   }
   return true;
+}
+
+/**
+ * `userId` may open a post in forum `channelId` with its first message: VIEW_CHANNEL and
+ * SEND_MESSAGES, as create_forum_post asks of a local member. Null when a read failed.
+ */
+export async function mayOpenPost(
+  supabase: Supabase,
+  userId: string,
+  serverId: string,
+  channelId: string,
+): Promise<boolean | null> {
+  return channelPermissionsAnswer(supabase, userId, serverId, channelId, [['VIEW_CHANNEL'], ['SEND_MESSAGES']]);
+}
+
+/** Every listed permission group holds; any error denies. */
+export async function hasChannelPermissions(
+  supabase: Supabase,
+  userId: string,
+  serverId: string,
+  channelId: string,
+  groups: string[][],
+): Promise<boolean> {
+  return (await channelPermissionsAnswer(supabase, userId, serverId, channelId, groups)) === true;
 }
 
 export async function authorizeChannelWrite(
@@ -182,39 +307,47 @@ export async function authorizeChannelWrite(
     newUploads?: number;
     /** Group whose verified Announce carried the write; only a remote server's own Group passes. */
     relayedBy?: string;
+    /** Thread of a 'thread_message' already held here. */
+    threadId?: string | null;
   },
 ): Promise<ChannelWriteDecision> {
   const { actorUrl, serverId, channelId, kind } = target;
   if (!actorUrl || !serverId || !channelId) return { ok: false, reason: 'incomplete target' };
 
-  const { data: server } = await supabase
+  const undecided = (what: string): ChannelWriteDecision => ({ ok: false, reason: `${what} lookup failed`, temporary: true });
+  const { data: server, error: serverError } = await supabase
     .from('servers')
     .select('id, is_local_server, ap_id, host_domain, federation_domain, suspended_at, federation_metadata')
     .eq('id', serverId)
     .maybeSingle();
+  if (serverError) return undecided('server');
   if (!server) return { ok: false, reason: 'unknown server' };
   if (server.suspended_at && NEW_MESSAGE_KINDS.has(kind)) return { ok: false, reason: 'server suspended' };
   if (server.is_local_server === false && await isServerBlockedHere(supabase, serverId)) {
     return { ok: false, reason: 'server is blocked on this instance' };
   }
 
-  const { data: channel } = await supabase
+  const { data: channel, error: channelError } = await supabase
     .from('channels')
-    .select('id, server_id')
+    .select('id, server_id, type')
     .eq('id', channelId)
     .eq('server_id', serverId)
     .maybeSingle();
+  if (channelError) return undecided('channel');
   if (!channel) return { ok: false, reason: 'channel is not in the server' };
+  const forum = Number(channel.type) === FORUM_CHANNEL_TYPE;
 
-  const { data: author } = await supabase
+  const { data: author, error: authorError } = await supabase
     .from('profiles')
     .select('id, is_suspended')
     .eq('federated_id', actorUrl)
     .maybeSingle();
+  if (authorError) return undecided('author');
   if (!author) return { ok: false, reason: 'unknown author' };
   if (author.is_suspended === true) return { ok: false, reason: 'suspended' };
 
   const isLocal = server.is_local_server !== false;
+  let unsettled = isLocal && forum && kind === 'thread_starter';
   if (target.relayedBy !== undefined) {
     if (isLocal || !server.ap_id || !sameUrl(target.relayedBy, server.ap_id)) {
       return { ok: false, reason: 'relayed by a Group that does not host the server' };
@@ -232,7 +365,7 @@ export async function authorizeChannelWrite(
     .eq('server_id', serverId)
     .eq('user_id', author.id)
     .maybeSingle();
-  if (membershipError) return { ok: false, reason: 'membership lookup failed' };
+  if (membershipError) return undecided('membership');
   if (membership?.status !== 'accepted') {
     // Only a write the host signed; a relay's standing is settled before it gets here.
     if (isLocal || membership || target.relayedBy !== undefined) {
@@ -249,7 +382,7 @@ export async function authorizeChannelWrite(
     .eq('server_id', serverId)
     .eq('user_id', author.id)
     .maybeSingle();
-  if (banError) return { ok: false, reason: 'ban lookup failed' };
+  if (banError) return undecided('ban');
   if (ban) return { ok: false, reason: 'banned' };
 
   // A timeout (moderator or AutoMod) blocks every channel write until it lapses.
@@ -260,21 +393,41 @@ export async function authorizeChannelWrite(
     .eq('user_id', author.id)
     .gt('until', new Date().toISOString())
     .maybeSingle();
-  if (timeoutError) return { ok: false, reason: 'timeout lookup failed' };
+  if (timeoutError) return undecided('timeout');
   if (timeout) return { ok: false, reason: 'timed out' };
 
   if (isLocal) {
-    const groups = [['VIEW_CHANNEL'], ...KIND_PERMISSIONS[kind]];
-    if (!(await hasChannelPermissions(supabase, author.id, serverId, channelId, groups))) {
-      return { ok: false, reason: `missing permission for ${kind}` };
+    if (forum && kind === 'message') return { ok: false, reason: 'a forum takes posts, not messages' };
+    let kindGroups = KIND_PERMISSIONS[kind];
+    if (forum && kind === 'thread_create') kindGroups = [['SEND_MESSAGES']];
+    if (unsettled) kindGroups = [UNSETTLED_POST_MESSAGE];
+    if (kind === 'thread_message' && target.threadId) {
+      const { data: needed, error: neededError } = await supabase.rpc('channel_send_permission', {
+        p_thread_id: target.threadId,
+        p_user_id: author.id,
+      });
+      if (neededError || typeof needed !== 'string') return undecided('thread permission');
+      kindGroups = [[needed]];
+      if (forum && needed !== 'MANAGE_THREADS') {
+        const role = await postRole(supabase, target.threadId, author.id);
+        if (role === null) return undecided('post');
+        unsettled = role === 'unsettled';
+        if (unsettled) kindGroups = [UNSETTLED_POST_MESSAGE];
+        if (role === 'starter') kindGroups = [['SEND_MESSAGES']];
+      }
     }
-    if ((target.newUploads ?? 0) > 0
-      && !(await hasChannelPermissions(supabase, author.id, serverId, channelId, [['ATTACH_FILES']]))) {
-      return { ok: false, reason: 'missing ATTACH_FILES for uploads' };
+    const groups = [['VIEW_CHANNEL'], ...kindGroups];
+    const granted = await channelPermissionsAnswer(supabase, author.id, serverId, channelId, groups);
+    if (granted === null) return undecided('permission');
+    if (!granted) return { ok: false, reason: `missing permission for ${kind}` };
+    if ((target.newUploads ?? 0) > 0) {
+      const attach = await channelPermissionsAnswer(supabase, author.id, serverId, channelId, [['ATTACH_FILES']]);
+      if (attach === null) return undecided('permission');
+      if (!attach) return { ok: false, reason: 'missing ATTACH_FILES for uploads' };
     }
   }
 
-  return { ok: true, userId: author.id, server: server as ChannelWriteServer };
+  return { ok: true, userId: author.id, server: server as ChannelWriteServer, forum, ...(unsettled ? { unsettled } : {}) };
 }
 
 /**

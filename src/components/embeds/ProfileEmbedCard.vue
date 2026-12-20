@@ -28,7 +28,7 @@
       <div class="profile-embed__body">
         <div class="profile-embed__name" data-testid="profile-embed-name">
           <DisplayName v-if="account.id" :user-id="account.id" :fallback="displayName" :truncate="true" />
-          <template v-else>{{ displayName }}</template>
+          <DisplayName v-else :fallback="displayName" />
           <Icon v-if="account.locked" name="lock" :size="12" class="profile-embed__lock" :title="t('activitypub.lockedAccount')" />
         </div>
         <div class="profile-embed__handle" data-testid="profile-embed-handle">{{ handle }}</div>

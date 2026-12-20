@@ -548,6 +548,22 @@ describe('Matrix room control and consenting native members', () => {
     }
     forgetBridgeConsent(); platform = 'matrix'; db.rows('bot_server_permissions')[0].send_messages = false
     expect((await supertest(app()).get(base + '/bridge-members')).status).toBe(403)
+    Object.assign(db.rows('bot_server_permissions')[0], { send_messages: true, read_messages: false })
+    expect((await supertest(app()).get(base + '/bridge-members')).status).toBe(403)
+  })
+  it('answers 503 to a binding, a file and an avatar while the channel\'s access cannot be read', async () => {
+    mocks.rpc.mockClear()
+    for (const table of ['channels', 'bot_server_permissions', 'server_roles', 'channel_permission_overrides']) {
+      db.failures[table] = { message: 'upstream timed out' }
+      const answers = [
+        await supertest(app()).put(base + '/bridge-room').send({ room_id: '!opaqueRoom', initial_sender_mode: 'relay' }),
+        await supertest(app()).post(base + '/bridge-files').set('Content-Type', 'application/octet-stream').set('X-File-Name', 'a.txt').send(Buffer.from('x')),
+        await supertest(app()).post(base + '/bridge-avatar').send({ data: 'AA==', content_type: 'image/png' }),
+      ]
+      expect([table, ...answers.map(r => r.status)]).toEqual([table, 503, 503, 503])
+      delete db.failures[table]
+    }
+    expect(mocks.rpc).not.toHaveBeenCalledWith('matrix_bridge_bind_room', expect.anything())
   })
   it('returns only the member projection and no avatars after opt-out', async () => {
     vi.stubEnv('PUBLIC_URL', 'https://harmony.example')

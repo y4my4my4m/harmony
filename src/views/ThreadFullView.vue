@@ -67,42 +67,52 @@
 
       <div class="options-divider"></div>
 
-      <button v-if="canManageThread" @click="editThread" class="option-item">
+      <button v-if="canRename" @click="editThread" class="option-item">
         <svg width="16" height="16" viewBox="0 0 24 24">
           <path fill="currentColor" d="M20.71,7.04C21.1,6.65 21.1,6 20.71,5.63L18.37,3.29C18,2.9 17.35,2.9 16.96,3.29L15.12,5.12L18.87,8.87M3,17.25V21H6.75L17.81,9.93L14.06,6.18L3,17.25Z"/>
         </svg>
         {{ t('chatNav.thread.edit') }}
       </button>
 
-      <button v-if="canManageThread && !thread?.archived" @click="closeThread" class="option-item">
+      <button v-if="canEditTags && postTagsRef?.hasTags" @click="startTagEdit" class="option-item" data-testid="forum-post-edit-tags">
+        <Icon name="tag" :size="16" aria-hidden="true" />
+        {{ t('forum.post.editTags') }}
+      </button>
+
+      <button v-if="canPin" @click="togglePinned" class="option-item" data-testid="forum-post-pin">
+        <Icon :name="thread?.pinned ? 'pin-off' : 'pin'" :size="16" aria-hidden="true" />
+        {{ thread?.pinned ? t('forum.post.unpin') : t('forum.post.pin') }}
+      </button>
+
+      <button v-if="canClose && !thread?.archived" @click="closeThread" class="option-item">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
           <path d="M20.54 5.23l-1.39-1.68C18.88 3.21 18.47 3 18 3H6c-.47 0-.88.21-1.16.55L3.46 5.23C3.17 5.57 3 6.02 3 6.5V19c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V6.5c0-.48-.17-.93-.46-1.27zM12 17.5L6.5 12H10v-2h4v2h3.5L12 17.5zM5.12 5l.81-1h12l.94 1H5.12z"/>
         </svg>
         {{ t('chatNav.thread.close') }}
       </button>
 
-      <button v-if="canManageThread && thread?.archived" @click="reopenThread" class="option-item">
+      <button v-if="canClose && thread?.archived" @click="reopenThread" class="option-item">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
           <path d="M20.54 5.23l-1.39-1.68C18.88 3.21 18.47 3 18 3H6c-.47 0-.88.21-1.16.55L3.46 5.23C3.17 5.57 3 6.02 3 6.5V19c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V6.5c0-.48-.17-.93-.46-1.27zM12 6.5L17.5 12H14v2h-4v-2H6.5L12 6.5zM5.12 5l.81-1h12l.94 1H5.12z"/>
         </svg>
         {{ t('chatNav.thread.reopen') }}
       </button>
 
-      <button v-if="canManageThread && !thread?.locked" @click="lockThread" class="option-item">
+      <button v-if="canLock && !thread?.locked" @click="lockThread" class="option-item">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
           <path d="M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zm-6 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zm3.1-9H8.9V6c0-1.71 1.39-3.1 3.1-3.1 1.71 0 3.1 1.39 3.1 3.1v2z"/>
         </svg>
         {{ t('chatNav.thread.lock') }}
       </button>
 
-      <button v-if="canManageThread && thread?.locked" @click="unlockThread" class="option-item">
+      <button v-if="canLock && thread?.locked" @click="unlockThread" class="option-item">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
           <path d="M12 17c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm6-9h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6h1.9c0-1.71 1.39-3.1 3.1-3.1 1.71 0 3.1 1.39 3.1 3.1v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zm0 12H6V10h12v10z"/>
         </svg>
         {{ t('chatNav.thread.unlock') }}
       </button>
 
-      <button v-if="canManageThread" @click="deleteThread" class="option-item danger">
+      <button v-if="canDelete" @click="deleteThread" class="option-item danger">
         <svg width="16" height="16" viewBox="0 0 24 24">
           <path fill="currentColor" d="M19,4H15.5L14.5,3H9.5L8.5,4H5V6H19M6,19A2,2 0 0,0 8,21H16A2,2 0 0,0 18,19V7H6V19Z"/>
         </svg>
@@ -138,6 +148,15 @@
       </button>
     </div>
 
+    <!-- Forum post: its tags, and the tag editor -->
+    <ForumPostTags
+      v-if="isForumPost"
+      ref="postTagsRef"
+      :post="thread"
+      :can-moderate="canManageThreads"
+      @updated="(applied: string[]) => { if (thread) thread.applied_tags = applied }"
+    />
+
     <!-- Thread Messages - Reuse MessageDisplay component (DRY) -->
     <div class="messages-section" ref="messagesContainer">
       <!-- Use the same MessageDisplay component as the main chat -->
@@ -149,6 +168,7 @@
         :thread-id="props.threadId"
         :is-loading="loading"
         :hide-thread-actions="true"
+        :thread-has-older="hasMore"
         :enable-read-divider="false"
         @send-reaction="handleSendReaction"
         @toggle-emoji-list="handleToggleEmojiList"
@@ -171,11 +191,11 @@
               />
               <div class="message-content">
                 <div class="message-header">
-                  <span v-if="parentForeignAuthor" class="username">
-                    {{ parentForeignAuthor.name }}
+                  <span v-if="parentForeignAuthor" class="username" :style="{ color: parentAuthor.usernameColor.value }">
+                    <DisplayName :fallback="parentForeignAuthor.name" />
                     <BridgeSourceBadge v-if="getBridgeSource(thread.parent_message)" :source="getBridgeSource(thread.parent_message)!" />
                   </span>
-                  <span v-else class="username" :style="{ color: getColor(getHarmonyProfileUserId(thread.parent_message)).value }">
+                  <span v-else class="username" :style="{ color: parentAuthor.usernameColor.value }">
                     <DisplayName :userId="getHarmonyProfileUserId(thread.parent_message)" />
                     <FederatedUserBadge :user-id="getHarmonyProfileUserId(thread.parent_message)" />
                   </span>
@@ -197,7 +217,7 @@
               </div>
             </div>
 
-          <div class="thread-divider">
+          <div v-if="!isForumPost" class="thread-divider">
             <div class="divider-line"></div>
             <span class="reply-count">{{ $t('chatNav.thread.replies', { count: thread?.message_count || 0 }, thread?.message_count || 0) }}</span>
             <div class="divider-line"></div>
@@ -226,6 +246,7 @@
       :emoji-list-open="emojiListOpen"
       :thread-id="props.threadId"
       :thread-channel-id="thread?.channel_id"
+      :thread-locked="!!thread?.locked"
       :media-room="threadMediaRoom"
       :draft-key="threadDraftKey"
       @send-message="handleSendMessage"
@@ -276,12 +297,15 @@ import { takeJumpTarget } from '@/utils/messageJumpQuery'
 import { useI18n } from 'vue-i18n'
 import { useToast } from 'vue-toastification'
 import { threadService, isThreadNoticeParent } from '@/services/ThreadService'
+import { isModerationRejectionCode } from '@/services/AutoModService'
+import { isChannelEncryptionError } from '@/services/core/channelMessageEncryption'
 import { supabase } from '@/supabase'
 import { useUserData } from '@/composables/useUserData'
 import { useEncryptionFallbackPrompt } from '@/composables/useEncryptionFallbackPrompt'
 import { useProfileStore } from '@/stores/useProfile'
 import Avatar from '@/components/common/Avatar.vue'
 import DisplayName from '@/components/DisplayName.vue'
+import { useMessageAuthorPresentation } from '@/composables/useMessageAuthorPresentation'
 import FederatedUserBadge from '@/components/messages/FederatedUserBadge.vue'
 import { getHarmonyProfileUserId, getForeignAuthor, getBridgeSource } from '@/utils/messageAuthor'
 import BridgeSourceBadge from '@/components/messages/BridgeSourceBadge.vue'
@@ -295,27 +319,34 @@ import MediaPickerPopup from '@/components/MediaPickerPopup.vue'
 import { stickerMessageParts, type StickerPartSource } from '@/utils/stickerParts'
 import { useChatStore } from '@/stores/useChat'
 import { useReactionsStore } from '@/stores/useReactions'
-import { useServerPermissions } from '@/composables/useServerPermissions'
+import { useThreadModeration } from '@/composables/useThreadModeration'
+import { useForumPostPin } from '@/composables/useForumPostPin'
+import { useForumPostRead, newestStoredId } from '@/composables/useForumPostRead'
+import ForumPostTags from '@/components/forum/ForumPostTags.vue'
+import Icon from '@/components/common/Icon.vue'
 import { useServerMediaHidden } from '@/composables/useInstanceMediaHidden'
-import { parseContentToMessageParts, resolveMentionsUserData, resolveEmojisData } from '@/utils/unifiedContentProcessing'
 import { getEmojiShortcodeForInsert } from '@/services/emojiShortcodeResolver'
-import { buildChatParseOptions, resolveChatMassMentions } from '@/utils/chatParseOptions'
 import { debug } from '@/utils/debug'
+import { channelComposerParts } from '@/utils/channelComposerParts'
 import { resolveHarmonyBaseUrl } from '@/utils/discordBridgeSetup'
 import { isVideoMessageUrl } from '@/utils/klipyAttribution'
 import { realtimeConnectionManager } from '@/services/RealtimeConnectionManager'
 import { routeMessageEvent, type MessageEventHandlers } from '@/stores/shared/realtimeMessageEvent'
-import { useThreadsStore, mergeFreshThreadMessages, landThreadReply, fillThreadGap } from '@/stores/useThreads'
+import { useThreadsStore, mergeFreshThreadMessages, landThreadReply, fillThreadGap, noteAnsweredReply } from '@/stores/useThreads'
+import { rereadThreadReplies } from '@/stores/shared/threadReread'
 import { usePinsStore } from '@/stores/usePins'
 import type { Message, MessagePart, Emoji, Gif } from '@/types'
 import type { ThreadWithDetails } from '@/services/ThreadService'
 import type { FilePreviewData } from '@/components/FilePreview.vue'
 import { attachmentParts, mediaRoom } from '@/services/privateMedia'
 import { insertMessageSorted } from '@/stores/shared/messageCacheUtils'
+import { joinUnderWay, noteDelivered, pageCursor } from '@/stores/shared/gapFill'
+import { holdReactionTopic } from '@/stores/shared/reactionTopic'
 import { sendKeyForThread, takeSendTurn } from '@/stores/shared/sendOrder'
 import { useConfirmDialog } from '@/composables/useConfirmDialog'
 import { useOpenThreadGone } from '@/composables/useOpenThreadGone'
 import { useThreadDraft } from '@/composables/useThreadDraft'
+import { useDraftsStore } from '@/stores/drafts'
 import { useThreadMessageDecryption } from '@/composables/useThreadMessageDecryption'
 import { keepPendingEdit } from '@/stores/shared/optimisticEdit'
 
@@ -332,7 +363,6 @@ const router = useRouter()
 
 const { 
   getUserDisplayName: getDisplayName, 
-  getUserColor: getColor,
   getUserAvatarUrl: getAvatarUrl 
 } = useUserData()
 
@@ -340,13 +370,22 @@ const chatStore = useChatStore()
 const reactionsStore = useReactionsStore()
 const threadsStore = useThreadsStore()
 const pinsStore = usePinsStore()
-const { canManageChannels } = useServerPermissions()
 const mediaHidden = useServerMediaHidden(() => props.serverId)
 const { runWithEncryptionFallback } = useEncryptionFallbackPrompt()
 const toast = useToast()
 const { t, locale } = useI18n()
 
-const canManageThread = computed(() => canManageChannels.value)
+// Encryption failures are reported by the send wrapper (setup or unlock prompt).
+const notifySendFailure = (error: unknown) => {
+  if (isChannelEncryptionError(error)) return
+  const e = error as { code?: string; message?: string } | null
+  if (isModerationRejectionCode(e?.code) && e?.message) {
+    toast.error(e.message)
+    return
+  }
+  toast.error(t('chat.threadReplyFailed'))
+}
+
 
 // Current user identity for MessageDisplay / reactions. App data keys on
 // profiles.id (not the auth user id), so this must be the profile id.
@@ -384,7 +423,26 @@ const composerElement = computed(() => messageInputRef.value?.composerRef || nul
 
 // State
 const thread = ref<ThreadWithDetails | null>(null)
+const { canManageThreads, isForumPost, canRename, canClose, canLock, canDelete, canPin, canEditTags } =
+  useThreadModeration(() => thread.value, () => messages.value)
+const postTagsRef = ref<InstanceType<typeof ForumPostTags> | null>(null)
+const pinPost = useForumPostPin()
+
+const startTagEdit = () => {
+  showOptions.value = false
+  postTagsRef.value?.startEdit()
+}
+
+const togglePinned = async () => {
+  showOptions.value = false
+  if (thread.value) await pinPost(thread.value)
+}
 const parentForeignAuthor = computed(() => getForeignAuthor(thread.value?.parent_message))
+// Name colour of the parent's author: role, bot or bridge colour, as in the channel.
+const parentAuthor = useMessageAuthorPresentation(
+  computed(() => (thread.value?.parent_message as Message | null | undefined) ?? null),
+  { serverId: () => thread.value?.server_id ?? null },
+)
 // A deleted thread returns the view to its channel; one opened from a link or notice after its
 // deletion says so.
 const { checkMissing: checkThreadMissing } = useOpenThreadGone(thread, (how) => {
@@ -396,12 +454,17 @@ const { checkMissing: checkThreadMissing } = useOpenThreadGone(thread, (how) => 
 const threadMediaRoom = computed(() => mediaRoom({ channelId: thread.value?.channel_id }))
 const messages = ref<Message[]>([])
 const { readableArrival, readableUpdate } = useThreadMessageDecryption(messages, () => thread.value)
+useForumPostRead(
+  () => (isForumPost.value ? thread.value : null),
+  () => newestStoredId(messages.value),
+)
 const loading = ref(true)
 const loadingMore = ref(false)
 const hasMore = ref(false)
 const isMember = ref(true)
 const isMuted = ref(false)
 const showOptions = ref(false)
+const draftsStore = useDraftsStore()
 const { text: messageText, key: threadDraftKey } = useThreadDraft(() => ({
   threadId: props.threadId,
   parentMessageId: thread.value?.parent_message_id,
@@ -420,14 +483,23 @@ const formatDate = (date: string | Date) => {
 let loadSeq = 0
 let refreshInFlight = false
 const arrivedDuringFetch = new Set<string>()
+// The topic joined while a refresh ran: replies committed between the refresh's read and the join
+// reach neither, and are read once it answers.
+let gapAfterRefresh = false
+// A cached list's refresh left to its topic's join: read after the join, it covers the join.
+let refreshAtJoin: { threadId: string; seq: number } | null = null
 
 /**
  * Stale-while-revalidate. The store entry and any cached messages render
- * first; metadata and messages then refresh in parallel.
+ * first; metadata and messages then refresh in parallel. A cached list whose
+ * topic is joining refreshes once joined.
  */
 const loadThread = async () => {
   const seq = ++loadSeq
   const threadId = props.threadId
+  loadingMore.value = false
+  gapAfterRefresh = false
+  refreshAtJoin = null
 
   const seeded = threadsStore.byId[threadId] ?? null
   thread.value = seeded
@@ -445,28 +517,45 @@ const loadThread = async () => {
     loading.value = true
   }
 
-  refreshInFlight = true
-  arrivedDuringFetch.clear()
-  try {
-    const [details, fresh] = await Promise.all([
-      threadService.getThread(threadId, true),
-      threadService.getThreadMessages(threadId, { force: true }),
-    ])
-    if (seq !== loadSeq) return
+  if (cached && seq === loadSeq && joinUnderWay(`thread-messages-${threadId}`)) {
+    refreshAtJoin = { threadId, seq }
+    await readThreadDetails(seq, threadId)
+    return
+  }
+  await Promise.all([readThreadDetails(seq, threadId), refreshThreadMessages(seq, threadId, !!cached)])
+}
 
+const readThreadDetails = async (seq: number, threadId: string) => {
+  try {
+    const details = await threadService.getThread(threadId, true)
+    if (seq !== loadSeq) return
     if (details) {
       thread.value = threadsStore.upsert(details)
       isMember.value = details.is_member ?? true
     } else {
       void checkThreadMissing(threadId)
     }
+  } catch (error) {
+    console.error('Failed to load thread:', error)
+  }
+}
+
+/** The thread's newest page over the list shown: rows realtime delivers during the read stay. */
+const refreshThreadMessages = async (seq: number, threadId: string, cachedShown: boolean) => {
+  refreshInFlight = true
+  arrivedDuringFetch.clear()
+  let gapFrom: Pick<Message, 'id' | 'created_at'> | undefined
+  try {
+    const fresh = await threadService.getThreadMessages(threadId, { force: true })
+    if (seq !== loadSeq) return
+    gapFrom = pageCursor(fresh.messages)
     const before = messages.value.length
     messages.value = mergeFreshThreadMessages(messages.value, fresh.messages, {
       freshHasMore: fresh.has_more,
       arrivedDuringFetch,
     })
     hasMore.value = fresh.has_more
-    if (!cached || messages.value.length !== before) {
+    if (!cachedShown || messages.value.length !== before) {
       await nextTick()
       scrollToBottom()
     }
@@ -476,8 +565,21 @@ const loadThread = async () => {
     if (seq === loadSeq) {
       refreshInFlight = false
       loading.value = false
+      if (gapAfterRefresh) {
+        gapAfterRefresh = false
+        void fillReplyGap(gapFrom)
+      }
     }
   }
+}
+
+/** Runs the refresh left to the join of `threadId`'s topic, if the load that left it is current. */
+const takeRefreshAtJoin = (threadId: string): boolean => {
+  const pending = refreshAtJoin
+  if (pending?.threadId !== threadId) return false
+  refreshAtJoin = null
+  if (pending.seq === loadSeq) void refreshThreadMessages(pending.seq, threadId, true)
+  return true
 }
 
 const loadMore = async () => {
@@ -486,17 +588,21 @@ const loadMore = async () => {
   const oldest = messages.value[0]
   if (!oldest) return
   
+  // The page belongs to the list it was read for: another thread, or a reload, drops it.
+  const seq = loadSeq
+  const threadId = thread.value.id
   loadingMore.value = true
   try {
-    const result = await threadService.getThreadMessages(thread.value.id, {
+    const result = await threadService.getThreadMessages(threadId, {
       before: oldest.created_at.toString(),
     })
+    if (seq !== loadSeq || thread.value?.id !== threadId) return
     messages.value = [...result.messages, ...messages.value]
     hasMore.value = result.has_more
   } catch (error) {
     console.error('Failed to load more:', error)
   } finally {
-    loadingMore.value = false
+    if (seq === loadSeq) loadingMore.value = false
   }
 }
 
@@ -686,29 +792,12 @@ const copyThreadId = async () => {
   await navigator.clipboard.writeText(thread.value.id)
 }
 
-// Use unified content parsing system (DRY - same as ChatComponent)
-const parseMessageInput = async (input: string): Promise<MessagePart[]> => {
-  debug.log('ThreadFullView: Using unified content parsing for:', input)
-  
-  // Use efficient batch mention resolution
-  const userDataMap = await resolveMentionsUserData(input)
-  
-  // Use unified emoji resolution - includes both server emojis AND unified pack
-  const emojiDataMap = await resolveEmojisData(input)
-  
-  debug.log('Emoji data map size:', Object.keys(emojiDataMap).length)
-  
-  const massMentions = await resolveChatMassMentions(input, props.serverId, thread.value?.channel_id)
-  const result = await parseContentToMessageParts(input, userDataMap, emojiDataMap, {}, {},
-    { ...buildChatParseOptions(false), massMentions })
-  
-  debug.log('Final parsed message parts:', result)
-  return result
-}
-
 const handleSendMessage = async (content: string, files: FilePreviewData[] = [], replyMessageId?: string) => {
+  // Fixed at Enter: the reply lands in this thread, under this channel, whatever the view shows by
+  // the time it is sent.
+  const target = thread.value
   // Allow sending if we have content OR files
-  if ((!content.trim() && files.length === 0) || !thread.value) return
+  if ((!content.trim() && files.length === 0) || !target) return
   
   // MessageInput emits only once every upload finished; an unfinished attachment
   // is refused here rather than left out of the message.
@@ -719,27 +808,58 @@ const handleSendMessage = async (content: string, files: FilePreviewData[] = [],
   
   // Taken before parsing: replies leave in the order they were typed.
   const turn = takeSendTurn(threadOrderKey())
+  const targetThreadId = target.id
+  const channelId = target.channel_id
+  const serverId = props.serverId
+  const replyTo = replyMessageId || replyingToMessageId.value || undefined
+  const replyTarget = {
+    id: replyingToMessageId.value,
+    name: replyingToUserName.value,
+    userId: replyingToUserId.value,
+  }
+  const room = mediaRoom({ channelId })
+  // MessageInput cleared the text on Enter; the reply bar clears with it.
+  clearReplyTarget()
+  const shown = () => !unmounted && thread.value?.id === targetThreadId
+  // The text and the reply bar come back together onto an empty composer; a reply target picked
+  // meanwhile stays. While another thread or none is shown, the text goes to the draft of the thread
+  // it was sent in when that draft is empty.
+  const restoreDraft = () => {
+    if (!shown()) {
+      const key = draftsStore.makeKey('thread', targetThreadId)
+      if (content && !draftsStore.getDraft(key)) draftsStore.saveDraft(key, content)
+      return
+    }
+    if (messageText.value.trim()) return
+    if (content) messageText.value = content
+    if (!replyTo || replyingToMessageId.value) return
+    if (replyTarget.id === replyTo) {
+      replyingToMessageId.value = replyTarget.id
+      replyingToUserName.value = replyTarget.name
+      replyingToUserId.value = replyTarget.userId
+    } else {
+      handleReplyingTo(replyTo)
+    }
+  }
   
   try {
     const messageParts: MessagePart[] = []
     
-    // Parse text content if present (handles mentions, emojis, URLs/embeds - same as chat)
+    // Mentions, emojis, URLs/embeds: the channel composer's parsing.
     if (content.trim()) {
-      const parsedMessage = await parseMessageInput(content)
-      messageParts.push(...parsedMessage)
+      messageParts.push(...await channelComposerParts(content, { serverId, channelId }))
     }
     
-    messageParts.push(...await attachmentParts(files, threadMediaRoom.value))
+    messageParts.push(...await attachmentParts(files, room))
     
     // Only send if we have message parts
     if (messageParts.length > 0) {
-      const targetThreadId = thread.value.id
       const sendResult = await runWithEncryptionFallback(
         ({ allowPlaintextFallback }) =>
           turn.run(() => threadService.sendThreadMessage(
             targetThreadId,
             messageParts,
-            replyMessageId || replyingToMessageId.value || undefined,
+            replyTo,
             undefined,
             { allowPlaintextFallback },
           )),
@@ -748,27 +868,37 @@ const handleSendMessage = async (content: string, files: FilePreviewData[] = [],
 
       if (sendResult.status === 'ok' && sendResult.result) {
         const newMessage = sendResult.result
+        noteAnsweredReply(targetThreadId, newMessage.id, thread.value?.id === targetThreadId ? messages.value : null)
         threadService.addMessageToCache(targetThreadId, newMessage)
-        // The view is reused across threads: the list, draft and reply target on screen are
-        // another thread's when the user switched during the send.
-        if (thread.value?.id === targetThreadId) {
+        // The view is reused across threads: the list on screen is another thread's when the user
+        // switched during the send.
+        if (shown()) {
           addSentReply(newMessage)
-          messageText.value = ''
-          replyingToMessageId.value = ''
-          replyingToUserName.value = ''
-          replyingToUserId.value = ''
           await nextTick()
           scrollToBottom()
         }
-      } else if (sendResult.status === 'error') {
+      } else if (sendResult.status === 'declined') {
+        restoreDraft()
+      } else {
+        // No row: the thread is gone or the send failed.
         debug.error('Failed to send thread message:', sendResult.error)
+        notifySendFailure(sendResult.error)
+        restoreDraft()
       }
     }
   } catch (error) {
     debug.error('Failed to send message:', error)
+    notifySendFailure(error)
+    restoreDraft()
   } finally {
     turn.release()
   }
+}
+
+const clearReplyTarget = () => {
+  replyingToMessageId.value = ''
+  replyingToUserName.value = ''
+  replyingToUserId.value = ''
 }
 
 /** Send order key of the thread: its parent message, as in ThreadView. */
@@ -890,15 +1020,20 @@ const handleSendVoiceMessage = async (data: { url: string, path: string, duratio
 
     if (sendResult.status === 'ok' && sendResult.result) {
       const newMessage = sendResult.result
-      addSentReply(newMessage)
+      noteAnsweredReply(targetThreadId, newMessage.id, thread.value?.id === targetThreadId ? messages.value : null)
       threadService.addMessageToCache(targetThreadId, newMessage)
-      await nextTick()
-      scrollToBottom()
-    } else if (sendResult.status === 'error') {
+      if (thread.value?.id === targetThreadId) {
+        addSentReply(newMessage)
+        await nextTick()
+        scrollToBottom()
+      }
+    } else if (sendResult.status !== 'declined') {
       debug.error('Error sending voice message in thread:', sendResult.error)
+      notifySendFailure(sendResult.error)
     }
   } catch (error) {
     debug.error('Error sending voice message in thread:', error)
+    notifySendFailure(error)
   } finally {
     turn.release()
   }
@@ -918,12 +1053,13 @@ const sendPickedMedia = async (messageParts: MessagePart[]) => {
   if (!thread.value) return
   
   const turn = takeSendTurn(threadOrderKey())
+  const targetThreadId = thread.value.id
+  const replyTo = replyingToMessageId.value || undefined
+  clearReplyTarget()
   try {
-    
-    const targetThreadId = thread.value.id
     const sendResult = await runWithEncryptionFallback(
       ({ allowPlaintextFallback }) =>
-        turn.run(() => threadService.sendThreadMessage(targetThreadId, messageParts, replyingToMessageId.value || undefined, undefined, {
+        turn.run(() => threadService.sendThreadMessage(targetThreadId, messageParts, replyTo, undefined, {
           allowPlaintextFallback,
         })),
       { scope: 'thread', contextKey: `thread:${targetThreadId}` },
@@ -931,18 +1067,20 @@ const sendPickedMedia = async (messageParts: MessagePart[]) => {
 
     if (sendResult.status === 'ok' && sendResult.result) {
       const newMessage = sendResult.result
-      addSentReply(newMessage)
+      noteAnsweredReply(targetThreadId, newMessage.id, thread.value?.id === targetThreadId ? messages.value : null)
       threadService.addMessageToCache(targetThreadId, newMessage)
-      replyingToMessageId.value = ''
-      replyingToUserName.value = ''
-      replyingToUserId.value = ''
-      await nextTick()
-      scrollToBottom()
-    } else if (sendResult.status === 'error') {
+      if (thread.value?.id === targetThreadId) {
+        addSentReply(newMessage)
+        await nextTick()
+        scrollToBottom()
+      }
+    } else if (sendResult.status !== 'declined') {
       debug.error('Failed to send GIF:', sendResult.error)
+      notifySendFailure(sendResult.error)
     }
   } catch (error) {
     debug.error('Failed to send GIF:', error)
+    notifySendFailure(error)
   } finally {
     turn.release()
   }
@@ -995,6 +1133,7 @@ const setupRealtimeSubscription = () => {
       
       // Only add if it's for this thread
       if (payloadNew.thread_id === thread.value?.id) {
+        noteDelivered([payloadNew])
         // The send response may have placed it already.
         if (messages.value.some(m => m.id === payloadNew.id)) return
         const newMessage = await readableArrival({
@@ -1074,25 +1213,49 @@ const setupRealtimeSubscription = () => {
     },
   }
 
+  const subscribedId = thread.value.id
+  let joined = false
   // broadcast_message_event sends each reply to its thread's topic.
   threadSubscription.value = realtimeConnectionManager.subscribeBroadcast({
     channelName,
     broadcasts: [{ event: 'message_event', handler: (payload) => routeMessageEvent(payload, handlers) }],
-    // Replies sent while the topic was down reach no transport.
-    onReconnected: () => fillReplyGap(),
+    // Replies committed between the page read and the first join reach no transport.
+    gapFillOnJoin: true,
+    // Replies sent while the topic was down reach no transport, nor do edits, deletes and reactions
+    // of the replies held.
+    onReconnected: async () => {
+      const rejoin = joined
+      joined = true
+      await fillReplyGap()
+      if (rejoin && thread.value?.id === subscribedId) await rereadThreadReplies(messages.value, handlers, props.serverId)
+    },
+    // A join that failed before it subscribed leaves the refresh it was to make to a read now.
+    onStatusChange: (status) => {
+      if (status === 'error' || status === 'disconnected') takeRefreshAtJoin(subscribedId)
+    },
   })
 
   debug.log(`Subscribed to thread messages: ${channelName}`)
 }
 
-/** Lands the replies a Realtime gap kept from the list. A refresh in flight reads them itself. */
-const fillReplyGap = async () => {
+/**
+ * Lands the replies a Realtime gap kept from the list, once a refresh in flight answers. `from`:
+ * the cursor after a refresh the topic joined during (pageCursor).
+ */
+const fillReplyGap = async (from?: Pick<Message, 'id' | 'created_at'>) => {
   const threadId = thread.value?.id
-  if (!threadId || refreshInFlight) return
+  if (!threadId) return
+  // The refresh left to this join reads after it.
+  if (takeRefreshAtJoin(threadId)) return
+  if (refreshInFlight) {
+    gapAfterRefresh = true
+    return
+  }
   try {
     const gap = await fillThreadGap(
       () => (thread.value?.id === threadId ? messages.value : null),
       (options) => threadService.getThreadMessages(threadId, options),
+      from,
     )
     if (!gap) return
     messages.value = gap.messages
@@ -1114,33 +1277,10 @@ const cleanupReactionsSubscription = () => {
   }
 }
 
-/**
- * Full thread route does not run ChatView.subscribeToMessages, so subscribe to
- * the parent channel's reaction broadcasts here. Reactions are published to the
- * channel-messages-{channel_id} topic (broadcast, not CDC); we listen
- * broadcast-only since this view has its own thread message stream.
- */
+/** The full thread route runs no chat store subscription: the replies' reactions and poll votes come on the channel's topic. */
 const setupReactionsSubscription = () => {
   cleanupReactionsSubscription()
-  if (!thread.value?.channel_id) return
-
-  const channelName = `channel-messages-${thread.value.channel_id}`
-
-  // If the channel chat view is already subscribed to this topic, its own
-  // reaction_event handler already feeds the shared reactions store - don't
-  // create (and later tear down) a competing subscription on the same channel.
-  if (realtimeConnectionManager.hasSubscription(channelName)) {
-    debug.log(`Reusing existing channel subscription for thread reactions: ${channelName}`)
-    return
-  }
-
-  reactionsSubscription.value = realtimeConnectionManager.subscribeBroadcast({
-    channelName,
-    broadcasts: [
-      { event: 'reaction_event', handler: (payload) => void reactionsStore.handleRealtimeUpdate(payload) },
-    ],
-  })
-  debug.log(`Subscribed to thread reactions (broadcast): ${channelName}`)
+  if (thread.value?.channel_id) reactionsSubscription.value = holdReactionTopic(thread.value.channel_id)
 }
 
 async function scrollToThreadMessage(messageId: string) {
@@ -1188,8 +1328,10 @@ watch(() => route.query.messageId, async () => {
 }, { immediate: true })
 
 // Watch for threadId changes
-watch(() => props.threadId, () => {
-  if (props.threadId) {
+watch(() => props.threadId, (threadId, previous) => {
+  // A reply target is a message of the thread it was picked in.
+  if (previous !== undefined) clearReplyTarget()
+  if (threadId) {
     loadThread()
   }
 }, { immediate: true })
@@ -1213,7 +1355,9 @@ onMounted(() => {
   // Focus will be handled by MessageInput component
 })
 
+let unmounted = false
 onUnmounted(() => {
+  unmounted = true
   if (threadSubscription.value) {
     threadSubscription.value()
     threadSubscription.value = null

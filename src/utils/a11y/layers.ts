@@ -13,7 +13,9 @@
 //   - the topmost layer opened while this keydown was being dispatched (a
 //     view's own Escape listener opened it, e.g. a discard-changes prompt),
 //   - focus is on an expanded combobox or text field (aria-expanded="true"),
-//     whose listbox closes first.
+//     whose listbox closes first,
+//   - the Escape is an input method's, cancelling a conversion (ImeKeyFilter:
+//     Chromium's isComposing, WebKit's keyCode 229 just after compositionend).
 //   Widgets inside a layer that close themselves on Escape call
 //   event.preventDefault() to keep the layer open.
 //
@@ -26,6 +28,8 @@
 //   regions, the toast host) are never made inert: an inert live region is
 //   silent. Elements matching a layer's `companions` selector stay interactive
 //   beside that layer only (the voice dock over the media viewer).
+
+import { createImeKeyFilter } from '@/utils/editorShortcuts'
 
 export type LayerKind = 'dialog' | 'drawer' | 'menu' | 'popover'
 
@@ -54,12 +58,17 @@ let topIdAtDispatch = 0
 const EXPANDED_FIELD =
   'input[aria-expanded="true"], textarea[aria-expanded="true"], [role="combobox"][aria-expanded="true"], [contenteditable="true"][aria-expanded="true"]'
 
+// Composition state of the page, fed by window composition events (capture phase).
+const ime = createImeKeyFilter()
+const onCompositionStart = () => ime.compositionStart()
+const onCompositionEnd = (event: Event) => ime.compositionEnd(event)
+
 function onKeydownCapture(): void {
   topIdAtDispatch = layers[layers.length - 1]?.id ?? 0
 }
 
 function onKeydown(event: KeyboardEvent): void {
-  if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return
+  if (event.key !== 'Escape' || event.defaultPrevented || ime.isImeKey(event)) return
   const top = layers[layers.length - 1]
   if (!top || top.id > topIdAtDispatch) return
   const root = top.element()
@@ -102,6 +111,8 @@ export function pushLayer(options: LayerOptions): () => void {
   if (!listening && typeof window !== 'undefined') {
     window.addEventListener('keydown', onKeydownCapture, true)
     window.addEventListener('keydown', onKeydown)
+    window.addEventListener('compositionstart', onCompositionStart, true)
+    window.addEventListener('compositionend', onCompositionEnd, true)
     listening = true
   }
   const layer: Layer = { ...options, id: nextId++ }
@@ -267,6 +278,7 @@ export function resolveFocusOrigin(el: HTMLElement | null): HTMLElement | null {
 /** Test hook: drops every layer, inert hold and scroll lock. */
 export function resetLayersForTests(): void {
   layers.length = 0
+  ime.reset()
   for (const el of Array.from(inertCounts.keys())) {
     if (!preexisting.has(el)) el.removeAttribute('inert')
   }

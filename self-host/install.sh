@@ -34,7 +34,12 @@
 #   HARMONY_REGISTRATION      open|invite|closed, default open
 #   HARMONY_SMTP_HOST, HARMONY_SMTP_PORT (587), HARMONY_SMTP_USER,
 #   HARMONY_SMTP_PASS, HARMONY_SMTP_SENDER (noreply@DOMAIN)
-#   HARMONY_TLS               acme|internal, default acme (internal: Caddy's own CA, LAN)
+#   HARMONY_SETUP             public|tunnel|lan: how people reach the server (public IP and
+#                             Let's Encrypt, a Cloudflare Tunnel, this network only); default
+#                             the stored answer, else as DNS and this host suggest (lib.sh
+#                             setup_offer); a Cloudflare-proxied A record is public
+#   HARMONY_TLS               acme|internal, the answer before HARMONY_SETUP: acme is public,
+#                             internal is tunnel when a Cloudflare Tunnel shows, else lan
 #   HARMONY_DB_DOMAIN         API name, default db.DOMAIN
 #   HARMONY_LIVEKIT_DOMAIN    LiveKit name, default live.DOMAIN
 # Host and source:
@@ -304,6 +309,7 @@ questions() {
 		interactive || die "HARMONY_DOMAIN is required: the domain of the instance, e.g. chat.example.com"
 		warn "'$DOMAIN' is not a domain name"; cur=""
 	done
+	ask_setup
 	# Same defaults as configure.sh, which validates them.
 	DB_DOMAIN="${HARMONY_DB_DOMAIN:-}"; LIVEKIT_DOMAIN="${HARMONY_LIVEKIT_DOMAIN:-}"
 	if [[ "$DOMAIN" == "$(env_get "$ENV_FILE" DOMAIN)" ]]; then
@@ -314,6 +320,7 @@ questions() {
 	LIVEKIT_DOMAIN="$(printf '%s' "${LIVEKIT_DOMAIN:-live.$DOMAIN}" | lower)"
 	valid_domain "$DB_DOMAIN" || die "HARMONY_DB_DOMAIN '$DB_DOMAIN' is not a domain name"
 	valid_domain "$LIVEKIT_DOMAIN" || die "HARMONY_LIVEKIT_DOMAIN '$LIVEKIT_DOMAIN' is not a domain name"
+	[[ "$SETUP" != tunnel ]] || propose_flat_names
 
 	cur="${HARMONY_ADMIN_EMAIL:-$(env_get "$ENV_FILE" ADMIN_EMAIL)}"
 	while :; do
@@ -434,25 +441,97 @@ questions() {
 		interactive || die "HARMONY_REGISTRATION is open, invite or closed"
 		warn "open, invite or closed"; cur=open
 	done
-
-	TLS="${HARMONY_TLS:-}"
-	if [[ -z "$TLS" ]]; then
-		if [[ "$(env_get "$ENV_FILE" CADDY_TLS)" == internal ]]; then TLS=internal; else TLS=acme; fi
-	fi
-	case "$TLS" in acme|internal) ;; *) die "HARMONY_TLS is acme or internal" ;; esac
 }
 
+# ask_setup [DEFAULT]: sets SETUP from the setup question (lib.sh setup_menu), and TLS from SETUP.
+# The offer is DEFAULT, else lib.sh setup_offer.
+ask_setup() {
+	local cur="${1:-}" ans
+	if [[ -z "$cur" ]]; then setup_offer "$DOMAIN" doh; cur="$SETUP_OFFER"; fi
+	echo
+	interactive && setup_menu
+	while :; do
+		ask ans "Choice" "$(setup_number "$cur")"
+		SETUP="$(setup_kind "$ans")"
+		[[ -n "$SETUP" ]] && break
+		warn "1, 2 or 3"
+	done
+	if [[ "$SETUP" == public ]]; then TLS=acme; else TLS=internal; fi
+}
+
+# flat_name NAME: NAME lies deeper than Cloudflare's free certificate reaches (lib.sh edge_flat),
+# and has no records, a tunnel record set to DNS only, or no edge certificate. Sets EDGE_ZONE and
+# EDGE_FLAT.
+flat_name() {
+	edge_flat "$1" || return 1
+	dns_addrs "$1" doh
+	[[ -z "$DNS4$DNS6" ]] || tunnel_dns_only "$1" doh || edge_cert_missing "$1"
+}
+
+# Behind a Cloudflare Tunnel: API and voice names one level below the zone (flat_name), before
+# any record exists. A name HARMONY_DB_DOMAIN or HARMONY_LIVEKIT_DOMAIN gives stays.
+propose_flat_names() {
+	local flat_db="" flat_lk="" zone=""
+	if [[ -z "${HARMONY_DB_DOMAIN:-}" ]] && flat_name "$DB_DOMAIN"; then flat_db="$EDGE_FLAT"; zone="$EDGE_ZONE"; fi
+	if [[ -z "${HARMONY_LIVEKIT_DOMAIN:-}" ]] && flat_name "$LIVEKIT_DOMAIN"; then flat_lk="$EDGE_FLAT"; zone="$EDGE_ZONE"; fi
+	[[ -n "$flat_db$flat_lk" ]] || return 0
+	echo
+	info "Cloudflare's free certificate covers $zone and *.$zone, one level deep: browsers cannot connect to a proxied name below that."
+	[[ -z "$flat_db" ]] || printf '   %-8s %s\n' "API" "$flat_db, not $DB_DOMAIN"
+	[[ -z "$flat_lk" ]] || printf '   %-8s %s\n' "Voice" "$flat_lk, not $LIVEKIT_DOMAIN"
+	if ask_yn "Use these names?" y; then
+		DB_DOMAIN="${flat_db:-$DB_DOMAIN}"; LIVEKIT_DOMAIN="${flat_lk:-$LIVEKIT_DOMAIN}"
+	fi
+}
+
+# tunnel_routes NAME...: the public hostname each NAME needs on the Cloudflare Tunnel.
+tunnel_routes() {
+	local name host unresolved
+	host="$(cloudflared_host)"
+	info "Give the Cloudflare Tunnel these public hostnames (Cloudflare Zero Trust, Networks, Tunnels):"
+	for name in "$@"; do
+		printf '      %-32s %s\n' "$name" "https://$host:${HTTPS_PORT##*:}, Origin Server Name $name, No TLS Verify on"
+	done
+	info "Their records stay Proxied (orange cloud)."
+	if unresolved="$(cloudflared_unresolved)"; then
+		info "Routes to host.docker.internal need that name in cloudflared's container $unresolved, which lacks it: $(cloudflared_add_host "$unresolved")"
+	elif [[ "$host" == localhost ]]; then
+		info "cloudflared in a container reaches this server as host.docker.internal (--add-host=host.docker.internal:host-gateway), not localhost."
+	fi
+	if truthy "$VOICE"; then
+		warn "The tunnel carries no call media: calls need 7881/tcp and 7882/udp forwarded to this server, or a TURN relay. Without either they connect and stay silent: https://docs.mony.lol/self-host/install#cloudflare-tunnel"
+	fi
+}
+
+# check_dns: each name's records, as SETUP expects them. public: A records to this server's public
+# IPv4; the menu waits for them. tunnel: Proxied records of the Cloudflare Tunnel, whose public
+# hostnames it prints; a non-Cloudflare address is reported, nothing is compared with the public
+# IP. lan: what this server resolves, for information.
 check_dns() {
-	local names name a4 bad=() tunnel=() deep=() pub via what zone flat_db flat_lk
+	local names name a4 addr bad=() tunnel=() deep=() direct=() unresolved=() pub="" what zone flat_db flat_lk cf
 	echo
 	info "Checking DNS..."
-	pub="$(public_ip4)"
+	[[ "$SETUP" == lan ]] || pub="$(public_ip4)"
 	while :; do
 		names=("$DOMAIN" "$DB_DOMAIN"); truthy "$VOICE" && names+=("$LIVEKIT_DOMAIN")
-		bad=(); tunnel=(); deep=(); via=false; zone=""; flat_db=""; flat_lk=""
+		bad=(); tunnel=(); deep=(); direct=(); unresolved=(); zone=""; flat_db=""; flat_lk=""
 		for name in "${names[@]}"; do
+			if [[ "$SETUP" == lan ]]; then
+				dns_addrs "$name"
+				if [[ -n "$DNS4$DNS6" ]]; then
+					what=""; for addr in $DNS4 $DNS6; do is_private_addr "$addr" || what=" (a public address)"; done
+					printf '   %-32s %s\n' "$name" "-> ${DNS4:-$DNS6}$what"
+				elif [[ -n "$DNS_LOCAL" ]]; then
+					printf '   %-32s %s\n' "$name" "-> $DNS_LOCAL (this server's /etc/hosts)"
+				else
+					unresolved+=("$name")
+					printf '   %-32s %s\n' "$name" "not resolved here"
+				fi
+				continue
+			fi
 			dns_addrs "$name" doh
 			a4="$DNS4"
+			cf=false; for addr in $DNS4 $DNS6; do is_cloudflare_addr "$addr" && cf=true; done
 			if tunnel_dns_only "$name" doh; then
 				tunnel+=("$name")
 				printf '   %-32s %s\n' "$name" "Cloudflare Tunnel record set to DNS only"
@@ -461,22 +540,27 @@ check_dns() {
 				[[ "$name" == "$DB_DOMAIN" ]] && flat_db="$EDGE_FLAT"
 				[[ "$name" == "$LIVEKIT_DOMAIN" ]] && flat_lk="$EDGE_FLAT"
 				printf '   %-32s %s\n' "$name" "Cloudflare proxies it but serves no certificate for it"
+			elif [[ "$SETUP" == tunnel && -z "$DNS4$DNS6" ]]; then
+				unresolved+=("$name")
+				printf '   %-32s %s\n' "$name" "no record yet"
+			elif [[ "$SETUP" == tunnel ]] && $cf; then
+				printf '   %-32s %s\n' "$name" "-> Cloudflare (Proxied) ✓"
+			elif [[ "$SETUP" == tunnel ]]; then
+				direct+=("$name")
+				what="not Cloudflare"; [[ -n "$pub" && " $DNS4 " == *" $pub "* ]] && what="this server's address"
+				printf '   %-32s %s\n' "$name" "-> ${a4:-$DNS6} ($what: not through the tunnel)"
 			elif [[ -z "$a4" ]]; then
 				bad+=("$name")
 				printf '   %-32s %s\n' "$name" "no A record"
-			elif [[ -n "$pub" && " $a4 " != *" $pub "* && "$TLS" == internal ]]; then
-				# Internal TLS needs no record pointing here: a LAN name, or a proxy or tunnel in front.
-				via=true
-				what="a proxy or tunnel"; is_private_addr "${a4%% *}" && what="a local address"
-				printf '   %-32s %s\n' "$name" "-> $a4 ($what, not $pub) ✓"
 			elif [[ -n "$pub" && " $a4 " != *" $pub "* ]]; then
 				bad+=("$name")
-				printf '   %-32s %s\n' "$name" "-> $a4 (this server is $pub)"
+				what="this server is $pub"; $cf && what="Cloudflare's proxy; this server is $pub"
+				printf '   %-32s %s\n' "$name" "-> $a4 ($what)"
 			else
 				printf '   %-32s %s\n' "$name" "-> $a4 ✓"
 			fi
 		done
-		if [[ -z "$pub" ]]; then
+		if [[ -z "$pub" && "$SETUP" != lan ]]; then
 			warn "could not determine this server's public IP (set HARMONY_PUBLIC_IP to check DNS against it)"
 		fi
 		if [[ ${#deep[@]} -gt 0 ]]; then
@@ -491,38 +575,53 @@ check_dns() {
 				interactive || warn "Set HARMONY_DB_DOMAIN${flat_lk:+ and HARMONY_LIVEKIT_DOMAIN} (e.g. ${renamed% }) and re-run the installer."
 			fi
 		fi
-		if [[ ${#bad[@]} -eq 0 && ${#tunnel[@]} -eq 0 ]]; then
-			if [[ ${#deep[@]} -gt 0 ]]; then return; fi
-			if $via; then ok "DNS resolves every name"; else ok "DNS points at this server"; fi
-			return
-		fi
-
-		echo
-		if [[ ${#bad[@]} -gt 0 ]]; then
-			warn "Create these records at your DNS provider (type A; with Cloudflare: 'DNS only', grey cloud; behind a Cloudflare Tunnel: Proxied CNAMEs instead, see docs/self-host/install.md#cloudflare-tunnel):"
-			for name in "${bad[@]}"; do printf '      A    %-32s %s\n' "$name" "${pub:-<this server public IPv4>}"; done
-		fi
 		if [[ ${#tunnel[@]} -gt 0 ]]; then
+			echo
 			warn "Set these Cloudflare Tunnel records to Proxied (orange cloud); set to DNS only they resolve to fd10:aec2:5dae::, which nothing reaches:"
 			for name in "${tunnel[@]}"; do printf '      CNAME %-31s %s\n' "$name" "<tunnel id>.cfargotunnel.com, Proxied"; done
 		fi
-		echo
-		if [[ "$TLS" == internal ]]; then
-			warn "Internal TLS: continuing. On a LAN, devices must resolve these names to this server; behind a Cloudflare Tunnel, each is a Proxied CNAME to the tunnel."
+
+		if [[ "$SETUP" == lan ]]; then
+			if [[ ${#unresolved[@]} -gt 0 ]]; then
+				echo
+				info "Each device resolves these names to this server: a local DNS server, the router's DNS, or /etc/hosts entries."
+			fi
 			return
 		fi
+		if [[ "$SETUP" == tunnel ]]; then
+			echo
+			if [[ ${#direct[@]} -gt 0 ]]; then
+				warn "Not through the tunnel: ${direct[*]}. Delete their A and AAAA records; each public hostname below creates a Proxied CNAME to <tunnel id>.cfargotunnel.com."
+			fi
+			tunnel_routes "${names[@]}"
+			return
+		fi
+
+		if [[ ${#bad[@]} -eq 0 && ${#tunnel[@]} -eq 0 ]]; then
+			[[ ${#deep[@]} -gt 0 ]] || ok "DNS points at this server"
+			return
+		fi
+		echo
+		if [[ ${#bad[@]} -gt 0 ]]; then
+			warn "Create these records at your DNS provider (type A; with Cloudflare: 'DNS only', grey cloud, while the certificates are issued):"
+			for name in "${bad[@]}"; do printf '      A    %-32s %s\n' "$name" "${pub:-<this server public IPv4>}"; done
+		fi
+		echo
 		if ! interactive; then
 			warn "Continuing: Caddy obtains the certificates once DNS points here (harmony doctor shows it)."
 			return
 		fi
 		echo "   1) I've created the records, check again (DNS can take a few minutes)"
-		echo "   2) LAN server, or behind a Cloudflare Tunnel: use Caddy's own certificates (no Let's Encrypt)"
+		echo "   2) Change how people reach this server: a Cloudflare Tunnel, or this network only"
 		echo "   3) Continue anyway; certificates follow once DNS is right"
 		echo "   4) Quit"
 		local choice; ask choice "Choice" 1
 		case "$choice" in
-			1) sleep 5; continue ;;
-			2) TLS=internal; return ;;
+			1) sleep 5 ;;
+			2)
+				local guess; guess="$(setup_infer "$DOMAIN" doh)"; [[ "$guess" != public ]] || guess=tunnel
+				ask_setup "$guess"
+				[[ "$SETUP" != tunnel ]] || propose_flat_names ;;
 			3) return ;;
 			*) die "stopped; re-run the installer when DNS is ready" ;;
 		esac
@@ -532,6 +631,17 @@ check_dns() {
 smtp_shown() {
 	local h="${HARMONY_SMTP_HOST:-$(env_get "$SB_ENV" SMTP_HOST)}"
 	[[ -n "$h" && "$h" != supabase-mail ]] && echo "$h" || echo "not set up"
+}
+
+setup_shown() {
+	local certs="Caddy's own certificates"
+	[[ "$SETUP" != public ]] || certs="Let's Encrypt certificates"
+	[[ "$(env_get "$ENV_FILE" CADDY_TLS)" != *[[:space:]]* ]] || certs="the certificate and key CADDY_TLS names"
+	case "$SETUP" in
+		public) echo "its public IP; $certs" ;;
+		tunnel) echo "a Cloudflare Tunnel; $certs" ;;
+		lan) echo "this network only; $certs" ;;
+	esac
 }
 
 bridges_shown() {
@@ -552,7 +662,7 @@ summary_of_answers() {
 		"Name" "$INSTANCE_NAME" "Voice" "$VOICE" "Bots" "$BOTS" "Bridges" "$(bridges_shown)" \
 		"Log collection" "$ANALYTICS" \
 		"Email (SMTP)" "$(smtp_shown)" \
-		"Registration" "$REGISTRATION" "TLS" "$( [[ $TLS == internal ]] && echo "internal CA" || echo "Let's Encrypt")" \
+		"Registration" "$REGISTRATION" "Reached" "$(setup_shown)" \
 		"Directory" "$REPO_DIR"
 	if interactive; then
 		echo
@@ -563,7 +673,7 @@ summary_of_answers() {
 install_stack() {
 	echo
 	export HARMONY_DOMAIN="$DOMAIN" HARMONY_ADMIN_EMAIL="$ADMIN_EMAIL" HARMONY_INSTANCE_NAME="$INSTANCE_NAME" \
-		HARMONY_TLS="$TLS" HARMONY_VOICE="$VOICE" HARMONY_BOTS="$BOTS" HARMONY_DISCORD="$DISCORD" HARMONY_MATRIX="$MATRIX" \
+		HARMONY_SETUP="$SETUP" HARMONY_TLS="$TLS" HARMONY_VOICE="$VOICE" HARMONY_BOTS="$BOTS" HARMONY_DISCORD="$DISCORD" HARMONY_MATRIX="$MATRIX" \
 		HARMONY_ANALYTICS="$ANALYTICS" \
 		HARMONY_REGISTRATION="$REGISTRATION" HARMONY_HTTP_PORT="$HTTP_PORT" HARMONY_HTTPS_PORT="$HTTPS_PORT" \
 		HARMONY_DB_DOMAIN="$DB_DOMAIN" HARMONY_LIVEKIT_DOMAIN="$LIVEKIT_DOMAIN"
@@ -650,13 +760,24 @@ final_summary() {
 	echo
 	printf '   %-16s %s\n' "Secrets" "$SELF_HOST_DIR/{.env,federation.env,supabase/.env,...}"
 	printf '   %-16s %s\n' "" "the only copy; '$CLI backup' saves them with the database"
-	printf '   %-16s %s\n' "Firewall" "allow 80/tcp, 443/tcp, 443/udp$(truthy "$VOICE" && echo ", 7881/tcp, 7882/udp")"
-	if [[ "$TLS" == internal ]]; then
-		printf '   %-16s %s\n' "Certificates" "Caddy's own CA. Its root: on a LAN, trust it on each device; behind a"
-		printf '   %-16s %s\n' "" "Cloudflare Tunnel, browsers get Cloudflare's certificate and cloudflared"
-		printf '   %-16s %s\n' "" "takes the root as its CA pool (or No TLS Verify)."
-		printf '   %-16s %s\n' "" "docker compose -f $SELF_HOST_DIR/docker-compose.yml cp caddy:/data/caddy/pki/authorities/local/root.crt ."
-	fi
+	local root="docker compose -f $SELF_HOST_DIR/docker-compose.yml cp caddy:/data/caddy/pki/authorities/local/root.crt ."
+	case "$SETUP" in
+		public)
+			printf '   %-16s %s\n' "Firewall" "allow 80/tcp, 443/tcp, 443/udp$(truthy "$VOICE" && echo ", 7881/tcp, 7882/udp")" ;;
+		tunnel)
+			printf '   %-16s %s\n' "Firewall" "nothing to open for the tunnel$(truthy "$VOICE" && echo "; calls: 7881/tcp, 7882/udp forwarded here, or TURN")" \
+				"Certificates" "Cloudflare's for browsers; behind the tunnel Caddy's own CA, which" \
+				"" "cloudflared skips (No TLS Verify) or trusts as its caPool:" "" "$root"
+			echo
+			local -a names=("$DOMAIN" "$DB_DOMAIN")
+			truthy "$VOICE" && names+=("$LIVEKIT_DOMAIN")
+			tunnel_routes "${names[@]}" ;;
+		lan)
+			printf '   %-16s %s\n' "Firewall" "allow 80/tcp, 443/tcp, 443/udp$(truthy "$VOICE" && echo ", 7881/tcp, 7882/udp") from this network" \
+				"Certificates" "Caddy's own CA: install its root on each device as trusted" \
+				"" "$root" \
+				"" "https://docs.mony.lol/self-host/install#install-on-a-lan" ;;
+	esac
 	echo
 	printf '   %-16s %s\n' "Check" "$CLI doctor" "Update" "$CLI update" "Back up" "$CLI backup   (copy self-host/backups off this server)" \
 		"Restore" "$CLI restore <backup>" "Logs" "$CLI logs [service]" "Change answers" "$CLI config"

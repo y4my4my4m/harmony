@@ -55,7 +55,7 @@ CREATE TEMP TABLE audit_seen ON COMMIT DROP AS
 SELECT id FROM public.server_audit_log;
 
 -- Permission bit ------------------------------------------------------------------------------
-SELECT is(array_length(public.permission_bit_names(), 1), 32, 'the bit map names 32 permissions');
+SELECT is(array_length(public.permission_bit_names(), 1), 33, 'the bit map names 33 permissions (MANAGE_THREADS, 20261203100001)');
 SELECT is((public.permission_bit_names())[32], 'USE_EXTERNAL_SOUNDS', 'USE_EXTERNAL_SOUNDS is bit 31');
 
 INSERT INTO public.servers (id, name, owner) VALUES
@@ -90,8 +90,8 @@ SELECT is(public.get_user_permissions('11111111-0000-0000-0000-000000000001', '5
           'true', 'the owner holds it everywhere');
 SELECT is(public.server_template_bits('"2147483648"'::jsonb, 'p'), 2147483648::bigint,
           'templates carry USE_EXTERNAL_SOUNDS');
-SELECT throws_ok($$SELECT public.server_template_bits('"4294967296"'::jsonb, 'p')$$,
-                 '22023', NULL, 'templates refuse the bit past it');
+SELECT throws_ok($$SELECT public.server_template_bits('"8589934592"'::jsonb, 'p')$$,
+                 '22023', NULL, 'templates refuse the bit past the last');
 
 -- Convergence on an instance predating the bit ------------------------------------------------
 INSERT INTO public.servers (id, name, owner, is_local_server) VALUES

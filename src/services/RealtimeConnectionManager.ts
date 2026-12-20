@@ -105,6 +105,11 @@ export interface BroadcastSubscriptionConfig {
   broadcasts: BroadcastHandler[]
   onStatusChange?: StatusHandler
   onReconnected?: () => void | Promise<void>
+  /**
+   * The first SUBSCRIBED fires onReconnected too: rows committed between the caller's first read
+   * and the join reach no transport.
+   */
+  gapFillOnJoin?: boolean
 }
 
 /** Internal managed subscription state */
@@ -123,8 +128,9 @@ interface ManagedSubscription {
   /**
    * Set whenever a subscription becomes disconnected for any reason
    * (CHANNEL_ERROR / TIMED_OUT / CLOSED / `forceReconnect[All]` triggered by
-   * `online` / `visibilitychange`). Cleared when the next SUBSCRIBED event
-   * fires `onReconnected`. Required for gap-fill correctness:
+   * `online` / `visibilitychange`), and at creation with `gapFillOnJoin`.
+   * Cleared when the next SUBSCRIBED event fires `onReconnected`. Required for
+   * gap-fill correctness:
    * `forceReconnect()` zeroes `retryCount` before reconnecting, so a
    * `retryCount > 0` test misses every wake-from-sleep / network-restore gap.
    */
@@ -344,7 +350,7 @@ class RealtimeConnectionManagerService {
     this.connectTableSubscription(channelName)
     this.startHealthCheck()
     
-    return () => this.unsubscribe(channelName)
+    return () => this.release(channelName, managedSub)
   }
 
   /**
@@ -375,7 +381,7 @@ class RealtimeConnectionManagerService {
       lastError: null,
       rapidCloseCount: 0,
       lastClosedAt: null,
-      pendingGapFill: false,
+      pendingGapFill: config.gapFillOnJoin === true,
       tearingDown: false,
       refusedToken: null,
     }
@@ -384,7 +390,7 @@ class RealtimeConnectionManagerService {
     this.connectBroadcastSubscription(channelName)
     this.startHealthCheck()
 
-    return () => this.unsubscribe(channelName)
+    return () => this.release(channelName, managedSub)
   }
 
   /**
@@ -432,7 +438,7 @@ class RealtimeConnectionManagerService {
     this.connectMultiTableSubscription(channelName)
     this.startHealthCheck()
     
-    return () => this.unsubscribe(channelName)
+    return () => this.release(channelName, managedSub)
   }
 
   /** Legacy single-event API, kept for existing callers. */
@@ -469,7 +475,7 @@ class RealtimeConnectionManagerService {
     this.connectSingleSubscription(channelName)
     this.startHealthCheck()
     
-    return () => this.unsubscribe(channelName)
+    return () => this.release(channelName, managedSub)
   }
 
   // Connection Methods
@@ -1052,6 +1058,11 @@ class RealtimeConnectionManagerService {
   }
 
   // Unsubscription
+
+  /** Removes `managedSub` while it holds `channelName`; a later subscription of the name stays. */
+  private release(channelName: string, managedSub: ManagedSubscription): void {
+    if (this.subscriptions.get(channelName) === managedSub) this.unsubscribe(channelName)
+  }
 
   unsubscribe(channelName: string): void {
     const managedSub = this.subscriptions.get(channelName)

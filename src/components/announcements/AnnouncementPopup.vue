@@ -45,12 +45,7 @@
             <div class="card-footer">
               <span class="announcement-date">{{ formatDate(announcement.created_at) }}</span>
               <span v-if="announcement.author_id || announcement.author_display_name" class="announcement-author">
-                - <DisplayName
-                  v-if="announcement.author_id"
-                  :user-id="announcement.author_id"
-                  :fallback="announcement.author_display_name"
-                />
-                <template v-else>{{ announcement.author_display_name }}</template>
+                - <DisplayName :user-id="announcement.author_id" :fallback="announcement.author_display_name" />
               </span>
               <button
                 v-if="announcements.length > 1"

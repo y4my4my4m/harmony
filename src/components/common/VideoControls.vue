@@ -219,6 +219,11 @@ const props = defineProps<{
   expandable?: boolean
   /** Element fullscreen fills; the host when absent. */
   fullscreenTarget?: () => HTMLElement | null | undefined
+  /**
+   * Length in seconds for a file that states none: Firefox reads a fragmented MP4
+   * (PeerTube's HLS files) with duration Infinity, yet seeks in it.
+   */
+  statedDuration?: number
 }>()
 
 const emit = defineEmits<{
@@ -277,6 +282,12 @@ const nano = ref(false)
 const pipSupported = typeof document !== 'undefined' && document.pictureInPictureEnabled === true
 const rateText = computed(() => String(rate.value))
 
+/** The video's own duration, else `statedDuration`, else 0. */
+const lengthOf = (v: HTMLVideoElement | null): number => {
+  if (v && Number.isFinite(v.duration)) return v.duration
+  return props.statedDuration && props.statedDuration > 0 ? props.statedDuration : 0
+}
+
 const formatTime = (value: number): string => {
   const total = Number.isFinite(value) && value > 0 ? Math.floor(value) : 0
   const h = Math.floor(total / 3600)
@@ -309,7 +320,7 @@ let lastSecond = -1
 
 const writeProgress = (time: number) => {
   const v = video.value
-  const d = v && Number.isFinite(v.duration) ? v.duration : duration.value
+  const d = lengthOf(v) || duration.value
   const p = d > 0 ? Math.min(1, Math.max(0, time / d)) : 0
   seekEl.value?.style.setProperty('--p', String(p))
   const whole = Math.floor(time)
@@ -323,9 +334,9 @@ const writeProgress = (time: number) => {
 const writeBuffered = () => {
   const v = video.value
   if (!v || !seekEl.value) return
-  const d = v.duration
+  const d = lengthOf(v)
   let end = 0
-  if (Number.isFinite(d) && d > 0) {
+  if (d > 0) {
     // The range holding the playhead; ranges ahead of a seek gap are not yet playable.
     for (let i = 0; i < v.buffered.length; i++) {
       if (v.buffered.start(i) <= v.currentTime + 0.5) end = Math.max(end, v.buffered.end(i))
@@ -350,7 +361,7 @@ const syncFromVideo = (v: HTMLVideoElement) => {
   playing.value = !v.paused && !v.ended
   ended.value = v.ended
   started.value = started.value || v.currentTime > 0 || playing.value
-  duration.value = Number.isFinite(v.duration) ? v.duration : 0
+  duration.value = lengthOf(v)
   muted.value = v.muted
   volume.value = v.volume
   rate.value = v.playbackRate
@@ -390,7 +401,7 @@ const onMedia = (event: Event) => {
       playing.value = false
       ended.value = true
       showControls()
-      writeProgress(v.duration)
+      writeProgress(lengthOf(v) || v.currentTime)
       break
     case 'waiting':
       waiting.value = true
@@ -400,7 +411,7 @@ const onMedia = (event: Event) => {
       break
     case 'loadedmetadata':
     case 'durationchange':
-      duration.value = Number.isFinite(v.duration) ? v.duration : 0
+      duration.value = lengthOf(v)
       writeProgress(v.currentTime)
       writeBuffered()
       break
@@ -489,7 +500,7 @@ const togglePlay = () => {
 const seekTo = (time: number) => {
   const v = video.value
   if (!v) return
-  const d = Number.isFinite(v.duration) ? v.duration : 0
+  const d = lengthOf(v)
   const target = Math.min(Math.max(0, time), d || 0)
   if (scrubbing.value && typeof v.fastSeek === 'function') v.fastSeek(target)
   else v.currentTime = target
@@ -601,7 +612,7 @@ const onSeekDown = (event: PointerEvent) => {
   showControls()
   resumeAfterScrub = !v.paused
   if (resumeAfterScrub) v.pause()
-  const d = Number.isFinite(v.duration) ? v.duration : 0
+  const d = lengthOf(v)
   const move = (e: PointerEvent) => {
     const time = ratioAt(el, e.clientX) * d
     el.style.setProperty('--p', String(d > 0 ? time / d : 0))
@@ -644,7 +655,7 @@ const hideTip = () => {
 const onSeekHover = (event: PointerEvent) => {
   if (scrubbing.value || event.pointerType !== 'mouse' || !seekEl.value) return
   const v = video.value
-  const d = v && Number.isFinite(v.duration) ? v.duration : 0
+  const d = lengthOf(v)
   showTip(event.clientX, ratioAt(seekEl.value, event.clientX) * d)
 }
 const onSeekLeave = () => { if (!scrubbing.value) hideTip() }
@@ -720,7 +731,7 @@ const onKeydown = (event: KeyboardEvent) => {
       seekTo(0)
       break
     case 'End':
-      seekTo(v.duration)
+      seekTo(lengthOf(v))
       break
     case 'm':
     case 'M':
@@ -731,7 +742,7 @@ const onKeydown = (event: KeyboardEvent) => {
       void toggleFullscreen()
       break
     default:
-      if (/^[0-9]$/.test(event.key) && Number.isFinite(v.duration)) seekTo((Number(event.key) / 10) * v.duration)
+      if (/^[0-9]$/.test(event.key) && lengthOf(v) > 0) seekTo((Number(event.key) / 10) * lengthOf(v))
       else handled = false
   }
   if (handled) {

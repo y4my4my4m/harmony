@@ -202,7 +202,7 @@
           <li v-for="to in timeouts" :key="to.user_id" class="timeout-item">
             <Avatar :src="to.avatar_url" :alt="to.display_name || to.username" size="xs" />
             <div class="timeout-info">
-              <span class="timeout-name">{{ to.display_name || to.username }}</span>
+              <span class="timeout-name"><DisplayName :user-id="to.user_id" :fallback="to.display_name || to.username" /></span>
               <span class="timeout-meta">
                 {{ t('automod.timeouts.until', { time: formatTime(to.until) }) }}
                 <template v-if="to.reason"> · {{ to.reason }}</template>
@@ -229,8 +229,8 @@
             <div class="event-head">
               <span class="event-who">
                 <template v-if="ev.event_type === 'raid'">{{ t('automod.log.raid', { n: ev.details?.joins, s: ev.details?.window_seconds }) }}</template>
-                <template v-else-if="!ev.user_id && ev.details?.author_name">{{ ev.details.author_name }}<span class="event-domain"> · Discord</span></template>
-                <template v-else>{{ ev.display_name || ev.username || ev.bot_name || t('automod.alert.aBot') }}<span v-if="ev.is_local === false" class="event-domain">@{{ ev.domain }}</span></template>
+                <template v-else-if="!ev.user_id && ev.details?.author_name"><DisplayName :fallback="ev.details.author_name" /><span class="event-domain"> · Discord</span></template>
+                <template v-else><DisplayName :user-id="ev.user_id" :fallback="ev.display_name || ev.username || ev.bot_name || t('automod.alert.aBot')" /><span v-if="ev.is_local === false" class="event-domain">@{{ ev.domain }}</span></template>
               </span>
               <span v-if="ev.channel_name" class="event-channel">#{{ ev.channel_name }}</span>
               <span class="event-rule">{{ ev.rule_name }}</span>
@@ -264,6 +264,7 @@ import { supabase } from '@/supabase'
 import { debug } from '@/utils/debug'
 import Icon from '@/components/common/Icon.vue'
 import Avatar from '@/components/common/Avatar.vue'
+import DisplayName from '@/components/DisplayName.vue'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import ToggleSwitch from '@/components/common/ToggleSwitch.vue'
 import AutoModRuleCard, { type ChannelChoice, type RoleChoice } from './AutoModRuleCard.vue'

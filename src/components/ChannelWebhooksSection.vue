@@ -4,6 +4,7 @@
       <div class="webhooks-head-text">
         <h3 :id="headingId" class="webhooks-heading">{{ t('webhooks.heading') }}</h3>
         <p class="webhooks-hint">{{ t('webhooks.intro') }}</p>
+        <p v-if="forum" class="webhooks-hint" data-testid="webhook-forum-hint">{{ t('webhooks.forumHint') }}</p>
       </div>
       <button
         v-if="incomingEnabled && (!form || form.mode !== 'create')"
@@ -129,7 +130,7 @@ import {
 import { webhookAvailability } from '@/services/outgoingWebhookService'
 import { debug } from '@/utils/debug'
 
-const props = defineProps<{ channelId: string }>()
+const props = defineProps<{ channelId: string; forum?: boolean }>()
 
 const { t, locale } = useI18n()
 const toast = useToast()

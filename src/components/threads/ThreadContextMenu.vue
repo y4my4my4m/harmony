@@ -28,7 +28,7 @@
 
     <div class="chat-menu-divider" role="separator"></div>
 
-    <button v-if="canManageThread" type="button" role="menuitem" class="chat-menu-item context-menu-item" @click="editThread">
+    <button v-if="canRename" type="button" role="menuitem" class="chat-menu-item context-menu-item" @click="editThread">
       <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true">
         <path fill="currentColor" d="M20.71,7.04C21.1,6.65 21.1,6 20.71,5.63L18.37,3.29C18,2.9 17.35,2.9 16.96,3.29L15.12,5.12L18.87,8.87M3,17.25V21H6.75L17.81,9.93L14.06,6.18L3,17.25Z"/>
       </svg>
@@ -42,37 +42,37 @@
       <span>{{ t('chatNav.thread.splitView') }}</span>
     </button>
 
-    <div v-if="canManageThread" class="chat-menu-divider" role="separator"></div>
+    <div v-if="canModerate" class="chat-menu-divider" role="separator"></div>
 
-    <button v-if="canManageThread && !thread.archived" type="button" role="menuitem" class="chat-menu-item context-menu-item" @click="closeThread">
+    <button v-if="canClose && !thread.archived" type="button" role="menuitem" class="chat-menu-item context-menu-item" @click="closeThread">
       <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
         <path d="M20.54 5.23l-1.39-1.68C18.88 3.21 18.47 3 18 3H6c-.47 0-.88.21-1.16.55L3.46 5.23C3.17 5.57 3 6.02 3 6.5V19c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V6.5c0-.48-.17-.93-.46-1.27zM12 17.5L6.5 12H10v-2h4v2h3.5L12 17.5zM5.12 5l.81-1h12l.94 1H5.12z"/>
       </svg>
       <span>{{ t('chatNav.thread.close') }}</span>
     </button>
 
-    <button v-if="canManageThread && thread.archived" type="button" role="menuitem" class="chat-menu-item context-menu-item" @click="reopenThread">
+    <button v-if="canClose && thread.archived" type="button" role="menuitem" class="chat-menu-item context-menu-item" @click="reopenThread">
       <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
         <path d="M20.54 5.23l-1.39-1.68C18.88 3.21 18.47 3 18 3H6c-.47 0-.88.21-1.16.55L3.46 5.23C3.17 5.57 3 6.02 3 6.5V19c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V6.5c0-.48-.17-.93-.46-1.27zM12 6.5L17.5 12H14v2h-4v-2H6.5L12 6.5zM5.12 5l.81-1h12l.94 1H5.12z"/>
       </svg>
       <span>{{ t('chatNav.thread.reopen') }}</span>
     </button>
 
-    <button v-if="canManageThread && !thread.locked" type="button" role="menuitem" class="chat-menu-item context-menu-item" @click="lockThread">
+    <button v-if="canLock && !thread.locked" type="button" role="menuitem" class="chat-menu-item context-menu-item" @click="lockThread">
       <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
         <path d="M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zm-6 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zm3.1-9H8.9V6c0-1.71 1.39-3.1 3.1-3.1 1.71 0 3.1 1.39 3.1 3.1v2z"/>
       </svg>
       <span>{{ t('chatNav.thread.lock') }}</span>
     </button>
 
-    <button v-if="canManageThread && thread.locked" type="button" role="menuitem" class="chat-menu-item context-menu-item" @click="unlockThread">
+    <button v-if="canLock && thread.locked" type="button" role="menuitem" class="chat-menu-item context-menu-item" @click="unlockThread">
       <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
         <path d="M12 17c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm6-9h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6h1.9c0-1.71 1.39-3.1 3.1-3.1 1.71 0 3.1 1.39 3.1 3.1v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zm0 12H6V10h12v10z"/>
       </svg>
       <span>{{ t('chatNav.thread.unlock') }}</span>
     </button>
 
-    <button v-if="canManageThread" type="button" role="menuitem" class="chat-menu-item context-menu-item danger" @click="deleteThread">
+    <button v-if="canDelete" type="button" role="menuitem" class="chat-menu-item context-menu-item danger" @click="deleteThread">
       <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true">
         <path fill="currentColor" d="M19,4H15.5L14.5,3H9.5L8.5,4H5V6H19M6,19A2,2 0 0,0 8,21H16A2,2 0 0,0 18,19V7H6V19Z"/>
       </svg>
@@ -98,10 +98,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import ChatMenu from '@/components/chat/ChatMenu.vue'
-import { useServerPermissions } from '@/composables/useServerPermissions'
+import { useThreadModeration } from '@/composables/useThreadModeration'
 import type { ThreadWithDetails } from '@/services/ThreadService'
 import { resolveHarmonyBaseUrl } from '@/utils/discordBridgeSetup'
 
@@ -134,10 +133,7 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
-const { canManageChannels } = useServerPermissions()
-
-// Thread membership alone grants no management.
-const canManageThread = computed(() => canManageChannels.value)
+const { canRename, canClose, canLock, canDelete, canModerate } = useThreadModeration(() => props.thread)
 
 const withThread = (fn: (thread: ThreadWithDetails) => void) => () => {
   if (props.thread) fn(props.thread)

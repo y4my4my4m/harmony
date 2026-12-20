@@ -28,7 +28,7 @@ function builder(call: Call, result: unknown) {
     },
     then: (resolve: any) => resolve(result),
   }
-  for (const method of ['eq', 'in', 'ilike', 'order', 'limit', 'range', 'maybeSingle']) {
+  for (const method of ['eq', 'in', 'or', 'ilike', 'order', 'limit', 'range', 'maybeSingle']) {
     chain[method] = (...args: unknown[]) => {
       call.filters.push([method, ...args])
       return chain

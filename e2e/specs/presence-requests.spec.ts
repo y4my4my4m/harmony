@@ -1,6 +1,7 @@
-// Journey: an idle tab's presence costs one presence_heartbeat a minute until it goes Offline,
-// then one presence_offline, and nothing else. Before 1.9.4 an Offline tab sent
-// presence_offline every minute for as long as it stayed open, every tab posted
+// Journey: an idle tab's presence costs one presence_heartbeat a minute, idle after five
+// minutes and never offline (20261205200001), one every five minutes from fifteen minutes after
+// the last input, and nothing else. Before 1.9.4 an Offline tab sent presence_offline every
+// minute for as long as it stayed open, every tab posted
 // /api/federation/realtime/heartbeat every minute (Redis presence nothing read), and the DM
 // list's presence was re-read every minute though DM partners' changes are pushed.
 
@@ -45,7 +46,7 @@ test.afterAll(async () => {
   await deleteUser(admin, me)
 })
 
-test('twenty idle minutes: heartbeats until Offline, one presence_offline, no Redis heartbeat or presence polling', async ({ page }) => {
+test('twenty idle minutes: a heartbeat a minute, then every five, idle, never offline, no Redis heartbeat or presence polling', async ({ page }) => {
   test.setTimeout(240_000)
   // Timers run on a clock the test advances: twenty idle minutes pass in seconds.
   await page.clock.install()
@@ -68,11 +69,15 @@ test('twenty idle minutes: heartbeats until Offline, one presence_offline, no Re
     await page.waitForTimeout(400)
   }
 
-  // ActivityTracker: Offline after 15 idle minutes.
-  expect(offline.take()).toEqual(['POST /rest/v1/rpc/presence_offline'])
+  // ActivityTracker: idle after five minutes, which publishes once at once; idle is never offline.
+  // 14 or 15 minute beats before fifteen minutes from the last input, the idle one, then one
+  // five minutes after the last minute beat.
+  expect(offline.take()).toEqual([])
   const beats = heartbeat.take().length
-  expect(beats).toBeGreaterThanOrEqual(13)
-  expect(beats).toBeLessThanOrEqual(16)
+  expect(beats).toBeGreaterThanOrEqual(15)
+  expect(beats).toBeLessThanOrEqual(17)
+  const { data: devices } = await admin.from('presence_devices').select('platform, idle').eq('profile_id', me.id)
+  expect(devices).toEqual([{ platform: 'web', idle: true }])
   expect(getPresence.take()).toEqual([])
   expect(redis.take()).toEqual([])
 })

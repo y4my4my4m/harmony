@@ -24,11 +24,16 @@
 
       <div class="pair-meta">
         <span :class="['db-badge', BADGE[stateOf(row)]]" data-testid="matrix-pair-badge">{{ t(`matrixBridge.pairs.badge.${stateOf(row)}`) }}</span>
-        <span v-if="multipleBots" class="db-badge">{{ t('matrixBridge.pairs.via', { bot: row.bot_display_name }) }}</span>
+        <i18n-t v-if="multipleBots" keypath="matrixBridge.pairs.via" tag="span" scope="global" class="db-badge">
+          <template #bot><DisplayName :fallback="row.bot_display_name" /></template>
+        </i18n-t>
       </div>
 
       <p v-if="!row.active" class="pair-fix" data-testid="matrix-pair-fix">
-        {{ t('matrixBridge.pairs.stoppedFix', { bot: row.bot_display_name, channel: row.channel_name }) }}
+        <i18n-t keypath="matrixBridge.pairs.stoppedFix" tag="span" scope="global">
+          <template #bot><DisplayName :fallback="row.bot_display_name" /></template>
+          <template #channel>{{ row.channel_name }}</template>
+        </i18n-t>
       </p>
       <p v-else-if="!row.room_id" class="pair-fix" data-testid="matrix-pair-fix">{{ t('matrixBridge.pairs.waitingFix') }}</p>
 
@@ -55,6 +60,7 @@
 <script setup lang="ts">
 import { computed, useId } from 'vue'
 import { useI18n } from 'vue-i18n'
+import DisplayName from '@/components/DisplayName.vue'
 import { MATRIX_SENDER_MODES, matrixPairKey as pairKey, type MatrixBridgePair } from './matrixBridgeApi'
 
 const props = defineProps<{

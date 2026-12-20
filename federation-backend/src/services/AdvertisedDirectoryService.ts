@@ -12,9 +12,10 @@
  * after the last good read, while one read runs in the background; a failed read is tried again
  * after RETRY_MS. At most CONCURRENCY instances are read at once, each read whole (NodeInfo,
  * directory, page; headers and bodies) within READ_DEADLINE_MS or aborted and counted as
- * failed. A request waits up to WAIT_MS for the instances it holds nothing of, then answers with
- * the rest: `pending` counts instances still being read, `failed` names those whose directory
- * could not be read.
+ * failed. A request answers at once with the servers it holds. Holding none, it waits up to
+ * WAIT_MS for the instances it holds nothing of, then answers with the rest. An instance whose
+ * last read failed is not waited for. `pending` counts instances still being read, `failed` names
+ * those left out because their last read failed, while they are read again too.
  *
  * The merged list holds each Group once, Groups blocked here left out. `query` keeps those whose
  * name, summary, handle, category or instance contains it, case and width folded. Member counts
@@ -209,13 +210,15 @@ export async function advertisedServers(opts: { query: string; offset: number; l
   const peers = await listDirectoryPeers();
   const started = Date.now();
   const awaited: Promise<void>[] = [];
+  let held = false;
   for (const peer of peers) {
     const snapshot = snapshots.get(peer.domain);
+    if (usable(snapshot, started)) held = true;
     if (!due(snapshot, started)) continue;
     const read = refresh(peer.domain);
-    if (!usable(snapshot, started)) awaited.push(read);
+    if (!usable(snapshot, started) && snapshot?.ok !== false) awaited.push(read);
   }
-  if (awaited.length > 0) {
+  if (!held && awaited.length > 0) {
     let timer: ReturnType<typeof setTimeout> | undefined;
     await Promise.race([
       Promise.allSettled(awaited),
@@ -240,7 +243,7 @@ export async function advertisedServers(opts: { query: string; offset: number; l
   for (const peer of peers) {
     const snapshot = snapshots.get(peer.domain);
     if (!snapshot || !usable(snapshot, now)) {
-      if (snapshot && !snapshot.ok && !reading.has(peer.domain)) failed.push(peer.domain);
+      if (snapshot && !snapshot.ok) failed.push(peer.domain);
       else pending++;
       continue;
     }

@@ -135,6 +135,41 @@ export class SignatureService {
   }
 
   /**
+   * The key pair of local account `userId`, generated when it has none, its public key written
+   * to the profile. Concurrent first uses (a first message, a read of the actor) each generate:
+   * the first stored private key wins, and every caller takes and publishes that one.
+   */
+  static async ensureUserKeys(userId: string): Promise<{ publicKey: string; privateKey: string }> {
+    const supabase = getSupabaseClient();
+    const stored = async (): Promise<string | null> => {
+      const { data, error } = await supabase
+        .from('user_private_keys')
+        .select('private_key')
+        .eq('user_id', userId)
+        .maybeSingle();
+      if (error) throw new Error(`Private key of user ${userId} unavailable: ${error.message}`);
+      return data?.private_key ?? null;
+    };
+
+    let privateKey = await stored();
+    if (!privateKey) {
+      const generated = await this.generateKeyPair();
+      const { error } = await supabase
+        .from('user_private_keys')
+        .upsert({ user_id: userId, private_key: generated.privateKey }, { onConflict: 'user_id', ignoreDuplicates: true });
+      if (error) throw new Error(`Private key of user ${userId} not stored: ${error.message}`);
+      privateKey = await stored();
+      if (!privateKey) throw new Error(`Private key of user ${userId} missing after insert`);
+      logger.info(`Generated keys for user ${userId}`);
+    }
+
+    const publicKey = crypto.createPublicKey(privateKey).export({ type: 'spki', format: 'pem' }).toString();
+    const { error } = await supabase.from('profiles').update({ public_key: publicKey }).eq('id', userId);
+    if (error) throw new Error(`Public key of user ${userId} not stored: ${error.message}`);
+    return { publicKey, privateKey };
+  }
+
+  /**
    * Attach draft-cavage HTTP Signature headers to an outbound ActivityPub
    * request. Signs (request-target), host, date, and digest when a body is
    * present.
@@ -175,37 +210,10 @@ export class SignatureService {
     const keyError = initialKeyLookup.error;
     let keyData = initialKeyLookup.data;
 
-    // Keys are generated on first use, not at signup.
+    // Keys are generated on first use where sign-up did not.
     if (keyError || !keyData || !keyData.private_key) {
-      logger.info(`No keys found for user ${userId}, generating on-demand...`);
-      
       try {
-        const keys = await this.generateKeyPair();
-        
-        const { error: privateKeyError } = await supabase
-          .from('user_private_keys')
-          .upsert({
-            user_id: userId,
-            private_key: keys.privateKey,
-          });
-        
-        if (privateKeyError) {
-          logger.error(`Failed to store private key for user ${userId}:`, privateKeyError);
-          throw new AppError(500, 'Failed to store private key');
-        }
-        
-        const { error: publicKeyError } = await supabase
-          .from('profiles')
-          .update({ public_key: keys.publicKey })
-          .eq('id', userId);
-        
-        if (publicKeyError) {
-          logger.error(`Failed to store public key for user ${userId}:`, publicKeyError);
-          throw new AppError(500, 'Failed to store public key');
-        }
-        
-        logger.info(`Generated keys on-demand for user ${userId}`);
-        keyData = { private_key: keys.privateKey };
+        keyData = { private_key: (await this.ensureUserKeys(userId)).privateKey };
       } catch (genError) {
         logger.error(`Failed to generate keys for user ${userId}:`, genError);
         throw new AppError(500, 'Failed to generate user keys');

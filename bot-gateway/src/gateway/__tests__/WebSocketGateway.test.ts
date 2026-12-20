@@ -185,6 +185,8 @@ describe('gateway IDENTIFY', () => {
       'matrix_bridge_v2',
       'matrix_bridge_check',
       'cards',
+      'bridge_forums',
+      'message_parts',
     ])
     expect(gateway.getConnectedBotCount()).toBe(1)
   })
@@ -591,6 +593,31 @@ describe('sendToBot', () => {
     second.ws.close()
     await vi.waitFor(() => expect(gateway.getTotalConnectionCount()).toBe(0))
     expect(gateway.sendToBot(BOT_ID, { op: 0, t: 'X', d: {} })).toBe(0)
+  })
+})
+
+describe('sendToMultipleBots with a time', () => {
+  it('writes only the connections opened at or after it, one that identified again included', async () => {
+    mocks.rpc.mockResolvedValue({ data: VALID_VERIFICATION, error: null })
+    const start = Date.now()
+    let now = start
+    vi.spyOn(Date, 'now').mockImplementation(() => now)
+    const early = await identify(TOKEN)
+    const again = await identify(TOKEN)
+    now = start + 5_000
+    const late = await identify(TOKEN)
+    const got: string[] = []
+    for (const [name, ws] of [['early', early.ws], ['again', again.ws], ['late', late.ws]] as const) {
+      ws.on('message', (raw) => { const frame = JSON.parse(raw.toString()); if (frame.t === 'X') got.push(`${name} ${frame.d.id}`) })
+    }
+    const ready = nextEvent(again.ws)
+    again.ws.send(JSON.stringify({ op: 2, d: { token: TOKEN } }))
+    expect((await ready).frame.t).toBe('READY')
+
+    gateway.sendToMultipleBots([BOT_ID], { op: 0, t: 'X', d: { id: 'late' } }, start + 5_000)
+    gateway.sendToMultipleBots([BOT_ID], { op: 0, t: 'X', d: { id: 'all' } })
+    await vi.waitFor(() => expect(got).toHaveLength(5))
+    expect(got.sort()).toEqual(['again all', 'again late', 'early all', 'late all', 'late late'])
   })
 })
 

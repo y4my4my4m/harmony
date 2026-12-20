@@ -150,7 +150,7 @@ describe('Group-signed delivery', () => {
   it('retries a queued Group delivery with the Group key', async () => {
     vi.mocked(safeFetch).mockResolvedValue(new Response('', { status: 202 }))
 
-    const delivered = await (DeliveryQueue as any).deliverActivity({
+    const outcome = await (DeliveryQueue as any).deliverActivity({
       id: 'q1',
       activity_data: accept,
       target_inbox_url: 'https://peer.test/inbox',
@@ -162,7 +162,7 @@ describe('Group-signed delivery', () => {
       next_attempt_at: new Date().toISOString(),
     })
 
-    expect(delivered).toBe(true)
+    expect(outcome).toBe('delivered')
     expect(vi.mocked(signAsServer).mock.calls.map((c) => c[0])).toEqual(['srv'])
     expect(SignatureService.signRequest).not.toHaveBeenCalled()
     expect(updated.map((u) => u.status)).toEqual(['delivered'])

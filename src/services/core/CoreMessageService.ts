@@ -969,13 +969,14 @@ export class CoreMessageService {
       signal?: AbortSignal
     } = {}
   ): Promise<Message[]> {
-    const { limit = 50, before } = options
+    const { limit = 50, before, after } = options
 
     // Local DB first: rows cached by delivery and by earlier reads of the host.
     // The host is read here only when the cache has nothing; otherwise
-    // refreshRemoteChannel asks it once per session.
+    // refreshRemoteChannel asks it once per session. The host answers its
+    // newest page whatever the cursor: a catch-up (`after`) reads the cache only.
     const localMessages = await this.loadCachedRemoteMessages(channelId, options)
-    if (localMessages.length > 0) {
+    if (localMessages.length > 0 || after) {
       debug.log(`Using ${localMessages.length} locally-synced messages for remote channel (AP federation)`)
 
       const messageIds = localMessages.map(m => m.id).filter(Boolean)
@@ -1119,9 +1120,9 @@ export class CoreMessageService {
 
   private async loadCachedRemoteMessages(
     channelId: string,
-    options: { limit?: number; before?: string } = {}
+    options: { limit?: number; before?: string; after?: string } = {}
   ): Promise<Message[]> {
-    const { limit = 50, before } = options
+    const { limit = 50, before, after } = options
 
     // Same filter as the local channel load: thread replies stay out of the feed.
     let query = supabase
@@ -1135,6 +1136,9 @@ export class CoreMessageService {
 
     if (before) {
       query = query.lt('created_at', before)
+    }
+    if (after) {
+      query = query.gt('created_at', after)
     }
 
     const { data: messages } = await query

@@ -137,7 +137,8 @@ SELECT ok(current_setting('t113.tpl') !~* '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[
 SELECT is((SELECT count(*) FROM jsonb_array_elements(current_setting('t113.tpl')::jsonb -> 'roles') r
             WHERE jsonb_typeof(r -> 'permissions') <> 'string'), 0::bigint,
           'permission masks are strings');
-SELECT is((SELECT r ->> 'permissions' FROM jsonb_array_elements(current_setting('t113.tpl')::jsonb -> 'roles') r
+SELECT is((SELECT ((r ->> 'permissions')::bigint | (r ->> 'permissions_high')::bigint)::text
+             FROM jsonb_array_elements(current_setting('t113.tpl')::jsonb -> 'roles') r
             WHERE (r ->> 'is_admin')::boolean),
           ((1::bigint << array_length(public.permission_bit_names(), 1)) - 1)::text,
           'the Admin mask keeps the named bits only');

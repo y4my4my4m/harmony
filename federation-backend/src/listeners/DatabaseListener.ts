@@ -15,12 +15,15 @@ import { logger } from '../utils/logger.js';
 import { convertContentToHTML, extractActivityPubTags, extractAttachments } from '../utils/contentUtils.js';
 import { stickerNoteExtension } from '../utils/stickers.js';
 import { fileAttachmentsToAp } from '../utils/privateMedia.js';
+import { contentWithDriveFiles, HARMONY_DRIVE_LINKS, withDriveLinkFiles } from '../activitypub/driveLinkFiles.js';
+import { instanceSoftware } from '../activitypub/instanceSoftware.js';
 import { isAuthServiceLink, linkPreviewService } from '../services/LinkPreviewService.js';
 import { ActivityProcessor } from '../activitypub/ActivityProcessor.js';
 import { getFullServerBannerUrl, getFullServerIconUrl } from '../utils/urlUtils.js';
 import { getCategoryRecipientGroups, getChannelRecipientGroups, getRemoteMemberGroups } from '../utils/federationUtils.js';
 import { HARMONY_CONTEXT } from '../activitypub/harmonyContext.js';
 import { categoryFlagProperties, channelFlagProperties } from '../activitypub/channelFlags.js';
+import { FORUM_CHANNEL_TYPE, forumProperties } from '../activitypub/forumFederation.js';
 import { channelPosition, HARMONY_CROSS_SERVER_EMOJIS, HARMONY_EMOJIS, HARMONY_ROLES } from '../activitypub/copyMirror.js';
 import { loadApEmojis, loadApRoles, loadApWelcome } from '../activitypub/GroupService.js';
 import { HARMONY_WELCOME } from '../activitypub/groupWelcome.js';
@@ -713,7 +716,11 @@ async function channelChangeRecipients(channel: any): Promise<any[]> {
 /** harmony:encryption and harmony:private of a channel, or of a category (type 2). */
 async function channelChangeFlags(channel: any): Promise<Record<string, unknown>> {
   const read = channel.type === 2 ? categoryFlagProperties : channelFlagProperties;
-  return (await read(getSupabaseClient(), [channel.id])).get(channel.id) ?? {};
+  const flags = (await read(getSupabaseClient(), [channel.id])).get(channel.id) ?? {};
+  if (Number(channel.type) !== FORUM_CHANNEL_TYPE) return flags;
+  const serverUrl = `https://${config.INSTANCE_DOMAIN}/servers/${channel.server_id}`;
+  const forum = (await forumProperties(getSupabaseClient(), [channel.id], serverUrl)).get(channel.id) ?? {};
+  return { ...flags, ...forum };
 }
 
 /**
@@ -974,6 +981,7 @@ export async function handleServerUpdated(server: any, _oldServer: any): Promise
         'harmony:ChatServer': true,
         'harmony:acceptsReports': true,
         'harmony:polls': true,
+        [HARMONY_DRIVE_LINKS]: true,
         'harmony:suspended': server.suspended_at
           ? { at: server.suspended_at, reason: server.suspended_reason ?? null }
           : null,
@@ -1291,6 +1299,12 @@ export async function handleNewDM(message: any): Promise<void> {
       .update({ metadata: updatedMetadata })
       .eq('id', message.id);
 
+    // Public Drive files its links name (federation_drive_link_files answers a conversation
+    // those alone), attached for a Harmony recipient, which reads the file at each load. Other
+    // software stores a copy of an attachment that outlives the share: it gets the link alone.
+    await withDriveLinkFiles(supabase, [message]);
+    const sentContent = contentWithDriveFiles(message.content, message.drive_link_files);
+
     for (const profile of remoteUsers) {
       // A DM addresses one actor, so the personal inbox comes first; sharedInbox is
       // the fallback and is read off the actor document, which is where ActivityPub
@@ -1300,9 +1314,14 @@ export async function handleNewDM(message: any): Promise<void> {
         || profile.shared_inbox_url
         || `https://${profile.domain}/inbox`;
       // Attachment URLs name the recipient's instance.
+      const withDriveFiles = sentContent !== message.content
+        && await instanceSoftware(String(profile.domain)).catch(() => null) === 'harmony';
       const recipientNote = {
         ...note,
-        attachment: [...attachments, ...fileAttachmentsToAp(message.content, String(profile.domain).toLowerCase())],
+        attachment: [
+          ...attachments,
+          ...fileAttachmentsToAp(withDriveFiles ? sentContent : message.content, String(profile.domain).toLowerCase()),
+        ],
       };
       const recipientActivity = {
         ...activity,

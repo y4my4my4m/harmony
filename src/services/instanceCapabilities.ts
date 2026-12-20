@@ -31,11 +31,15 @@ export const KNOWN_CAPABILITIES = [
   'channel-host-flags',
   'following-import',
   'bot-commands',
+  'bot-commands-federation',
   'voice-announce',
   'member-directory',
   'signal-relay',
   'federated-activities',
   'dm-call-membership',
+  'bot-authors',
+  'presence-platforms',
+  'forum-channels',
 ] as const
 export type Capability = (typeof KNOWN_CAPABILITIES)[number]
 

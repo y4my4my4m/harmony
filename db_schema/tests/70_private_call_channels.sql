@@ -365,8 +365,8 @@ SELECT public.presence_heartbeat('dev-b', 3::smallint, true);
 SELECT tests.authenticate_as('cccccccc-0000-0000-0000-000000000003');
 SELECT results_eq(
     $q$SELECT status, is_mobile FROM public.get_presence(ARRAY['22222222-0000-0000-0000-000000000002']::uuid[])$q$,
-    $q$VALUES (3::smallint, true)$q$,
-    'a follower sees bob busy on mobile');
+    $q$VALUES (3::smallint, false)$q$,
+    'a follower sees bob busy on mobile, without the phone (20261205200001)');
 SELECT tests.clear_authentication();
 INSERT INTO public.user_blocks (blocker_id, blocked_user_id)
 VALUES ('22222222-0000-0000-0000-000000000002', '33333333-0000-0000-0000-000000000003');

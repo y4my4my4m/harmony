@@ -11,6 +11,7 @@ import { logger } from '../utils/logger.js';
 import { actorHostname } from '../utils/mentionParts.js';
 import { inboundRawContent } from '../utils/inboundContent.js';
 import { copyOfGroup } from './copyOfGroup.js';
+import { isChatServerObject } from './chatServerType.js';
 import { ActivityProcessor } from './ActivityProcessor.js';
 import { DeliveryQueue } from './DeliveryQueue.js';
 import { SignatureService } from './SignatureService.js';
@@ -31,10 +32,11 @@ import {
   resolveMessageInChannel,
   notAfterNow,
   logDenied,
-  THREAD_STUB_STATUS,
 } from './channelWriteAuthz.js';
+import { admitToPost, dropEmptyStub, dropRefusedPost, openStubThread, requireOpenedPost, settleStub } from './threadStubs.js';
 import { HARMONY_CONTEXT } from './harmonyContext.js';
 import { parseChannelPosition } from './copyMirror.js';
+import { applyForumToCopy, FORUM_CHANNEL_TYPE, parseForum } from './forumFederation.js';
 import { groupIsPublic, HARMONY_PUBLIC } from './serverDirectory.js';
 import { isPollVoteNote, preparePoll, receivePollEnd, receivePollVote, storeInboundPoll } from './messagePolls.js';
 import { inboundEmojiOrigin, inboundEmojiRowId, ownEmojiId } from '../utils/emojiOrigin.js';
@@ -926,8 +928,8 @@ async function processCreateActivity(
     }
   }
 
-  // Thread first: a thread message needs SEND_MESSAGES_IN_THREADS, and a stub
-  // thread for an unknown one needs a thread-creation permission.
+  // Thread first: a thread message needs SEND_MESSAGES_IN_THREADS; one naming a thread not held
+  // here opens it as a stub before the message is stored (threadStubs.ts).
   let resolvedThreadId: string | null = null;
   const threadApIdValue: string | null =
     typeof object['harmony:threadId'] === 'string' ? object['harmony:threadId'] : null;
@@ -937,25 +939,19 @@ async function processCreateActivity(
       logDenied('Create(Note)', actorUrl, `thread ${threadApIdValue} is not in channel ${channel.id}`);
       return;
     }
-    if (thread.status === 'found') {
-      resolvedThreadId = thread.id;
-    } else {
-      logger.warn(`Thread not found for AP ID ${threadApIdValue}, will create stub thread after message insert.`);
-    }
+    if (thread.status === 'found') resolvedThreadId = thread.id;
   }
+  const opensThread = !!threadApIdValue && !resolvedThreadId;
 
-  const kinds = !threadApIdValue
-    ? (['message'] as const)
-    : resolvedThreadId
-      ? (['thread_message'] as const)
-      : (['thread_message', 'thread_create'] as const);
-  const newUploads = federatedUploadUrls(object).length;
-  for (const kind of kinds) {
-    const authz = await authorizeChannelWrite(supabase, { actorUrl, serverId, channelId: channel.id, kind, newUploads });
-    if (!authz.ok) {
-      logDenied('Create(Note)', actorUrl, authz.reason);
-      return;
-    }
+  const authz = await authorizeChannelWrite(supabase, {
+    actorUrl, serverId, channelId: channel.id,
+    kind: !threadApIdValue ? 'message' : opensThread ? 'thread_starter' : 'thread_message',
+    newUploads: federatedUploadUrls(object, actorUrl).length,
+    threadId: resolvedThreadId,
+  });
+  if (!authz.ok) {
+    logDenied('Create(Note)', actorUrl, authz.reason);
+    return;
   }
 
   let messageContent: any[];
@@ -1002,9 +998,6 @@ async function processCreateActivity(
     from_domain: new URL(actorUrl).hostname,
     federated: true,
   };
-  if (threadApIdValue && !resolvedThreadId) {
-    messageMetadata.pending_thread_ap_id = threadApIdValue;
-  }
   const voiceFromAp = harmonyVoiceMessageFromObject(object);
   if (voiceFromAp) {
     Object.assign(messageMetadata, voiceFromAp);
@@ -1024,6 +1017,31 @@ async function processCreateActivity(
     }
   }
 
+  const postDocument = authz.unsettled
+    ? await admitToPost(supabase, { threadId: resolvedThreadId, threadApId: threadApIdValue!, serverId, channelId: channel.id }, author.id)
+    : undefined;
+  if (postDocument === 'gone') return;
+
+  const hosted = authz.server.is_local_server !== false;
+  const stub = opensThread
+    ? await openStubThread(supabase, {
+        threadApId: threadApIdValue!, channelId: channel.id, authorId: author.id,
+        parentRef: object['harmony:parentMessageId'], post: hosted && authz.forum,
+      })
+    : null;
+  if (stub) {
+    resolvedThreadId = stub.id;
+  } else if (opensThread) {
+    if (authz.forum) {
+      logger.warn(`Server message ${object.id} dropped: its post ${threadApIdValue} could not be opened`);
+      return;
+    }
+    // Outside a forum the message waits in the channel; the thread's Create adopts it.
+    messageMetadata.pending_thread_ap_id = threadApIdValue;
+  }
+  // A post of a forum does not outlive its refused first message.
+  const dropStub = async () => { if (stub) await dropEmptyStub(supabase, stub, authz.forum); };
+
   // Array response: the server's AutoMod drops a blocked row (zero rows), and PostgREST
   // rolls a zero-row .single() request back with the AutoMod event in it.
   const { data: insertedRows, error } = await supabase.from('messages').insert({
@@ -1040,105 +1058,44 @@ async function processCreateActivity(
   }).select('id, content, metadata');
 
   if (error) {
+    await dropStub();
     logger.error('Failed to insert server message:', error);
     return;
   }
   const insertedMessage = insertedRows?.[0];
   if (!insertedMessage) {
+    await dropStub();
     // Not re-broadcast to member instances either.
     logger.info(`Server message ${object.id} from ${author.username} dropped by AutoMod`);
     return;
   }
 
-  // Link preview enrichment is detached; failures do not affect the insert.
-  if (insertedMessage) {
-    const { enrichMessageLinkPreviews } = await import('../listeners/DatabaseListener.js');
-    enrichMessageLinkPreviews(insertedMessage).catch(err =>
-      logger.warn('Link preview enrichment failed for federated message:', err)
-    );
+  if (stub && threadApIdValue) {
+    const kept = await settleStub(supabase, stub, {
+      serverId, channelId: channel.id, hosted, forum: authz.forum,
+      threadApId: threadApIdValue, messageId: insertedMessage.id, content: messageContent, postDocument,
+    });
+    if (!kept) {
+      await dropRefusedPost(supabase, stub, insertedMessage.id);
+      return;
+    }
   }
-  
+  if (authz.unsettled && resolvedThreadId) {
+    await requireOpenedPost(supabase, { threadId: resolvedThreadId, serverId, channelId: channel.id }, insertedMessage.id);
+  }
+
+  // Link preview enrichment is detached; failures do not affect the insert.
+  const { enrichMessageLinkPreviews } = await import('../listeners/DatabaseListener.js');
+  enrichMessageLinkPreviews(insertedMessage).catch(err =>
+    logger.warn('Link preview enrichment failed for federated message:', err)
+  );
+
   logger.info(`Inserted federated message in #${channel.name} from ${author.username}`);
   if (pollIn) {
     await storeInboundPoll(supabase, insertedMessage.id, pollIn.pollId, pollIn.poll, { remote: false, apId: object.id });
   }
 
-  // Messages may arrive before their thread; a stub thread stands in.
-  if (threadApIdValue && !resolvedThreadId && insertedMessage) {
-    try {
-      const threadUuidMatch = threadApIdValue.match(/\/threads\/([a-f0-9-]{36})/);
-      const stubThreadId = threadUuidMatch ? threadUuidMatch[1] : crypto.randomUUID();
-
-      // Parent comes from harmony:parentMessageId, in this channel, not the inserted message.
-      let parentMessageId = insertedMessage.id;
-      const parentMessageApId = object['harmony:parentMessageId'];
-      if (typeof parentMessageApId === 'string') {
-        parentMessageId = (await resolveMessageInChannel(supabase, parentMessageApId, channel.id)) ?? parentMessageId;
-      }
-
-      let threadName = 'Thread';
-      if (Array.isArray(messageContent)) {
-        const textPart = messageContent.find((p: any) => p?.type === 'text' && p?.text);
-        if (textPart) {
-          threadName = String(textPart.text).substring(0, 100);
-        }
-      }
-
-      const { error: stubError } = await supabase
-        .from('threads')
-        .insert({
-          id: stubThreadId,
-          channel_id: channel.id,
-          parent_message_id: parentMessageId,
-          name: threadName,
-          created_by: author.id,
-          ap_id: threadApIdValue,
-          federation_status: THREAD_STUB_STATUS,
-          message_count: 1,
-          member_count: 1,
-        });
-
-      if (stubError) {
-        if (stubError.code === '23505'
-            && (await resolveThreadInChannel(supabase, threadApIdValue, channel.id)).status === 'found') {
-          resolvedThreadId = stubThreadId;
-          logger.info(`Stub thread ${stubThreadId} already exists (race condition), assigning message`);
-        } else {
-          logger.warn(`Failed to create stub thread: ${stubError.message}`);
-        }
-      } else {
-        resolvedThreadId = stubThreadId;
-        logger.info(`Created stub thread ${stubThreadId} for AP ID ${threadApIdValue}`);
-      }
-
-      if (resolvedThreadId) {
-        await supabase
-          .from('messages')
-          .update({ thread_id: resolvedThreadId })
-          .eq('id', insertedMessage.id);
-
-        const { data: orphans } = await supabase
-          .from('messages')
-          .select('id')
-          .eq('channel_id', channel.id)
-          .is('thread_id', null)
-          .eq('metadata->>pending_thread_ap_id', threadApIdValue)
-          .neq('id', insertedMessage.id);
-
-        if (orphans && orphans.length > 0) {
-          await supabase
-            .from('messages')
-            .update({ thread_id: resolvedThreadId })
-            .in('id', orphans.map((m: any) => m.id));
-          logger.info(`Assigned ${orphans.length} additional orphaned messages to stub thread ${resolvedThreadId}`);
-        }
-      }
-    } catch (err) {
-      logger.warn('Failed to create stub thread from message:', err);
-    }
-  }
-
-  await relayToChannelReaders(serverId, channel.id, activity, actorUrl, 'message');
+  relayToChannelReaders(serverId, channel.id, activity, actorUrl, 'message');
 }
 
 // Update covers thread, category, channel, server metadata, and Note edits.
@@ -1172,8 +1129,8 @@ async function processUpdateActivity(
   }
 
   // AUTHZ: structural updates require host authority or MANAGE_CHANNELS.
-  const structuralTypes = ['harmony:Category', 'harmony:TextChannel', 'harmony:VoiceChannel', 'Group'];
-  if (structuralTypes.includes(object.type) || object['harmony:ChatServer']) {
+  const structuralTypes = ['harmony:Category', 'harmony:TextChannel', 'harmony:VoiceChannel'];
+  if (structuralTypes.includes(object.type) || isChatServerObject(object)) {
     const structActor = typeof activity.actor === 'string' ? activity.actor : activity.actor?.id;
     if (!(await actorIsServerModerator(supabase, serverId, server, structActor, PERM_MANAGE_CHANNELS))) {
       logger.warn(`Rejecting Update(${object.type}): ${structActor} lacks channel-management authority on server ${serverId}`);
@@ -1243,6 +1200,7 @@ async function processUpdateActivity(
       }
     }
 
+    const forum = copyForumOf(server, activity, object);
     if (channel) {
       await supabase
         .from('channels')
@@ -1251,12 +1209,14 @@ async function processUpdateActivity(
           description: object.description,
           order: parseChannelPosition(object),
           category: categoryId,
+          ...(forum ? { type: FORUM_CHANNEL_TYPE } : {}),
         })
         .eq('id', channel.id);
+      if (forum) await applyForumToCopy(supabase, channel.id, serverId, forum);
       logger.info(`Updated remote channel: ${object.name}`);
     } else {
       const entityUuidMatch = object.id?.match(/\/channels\/([a-f0-9-]{36})$/i);
-      const channelType = object.type === 'harmony:VoiceChannel' ? 1 : 0;
+      const channelType = forum ? FORUM_CHANNEL_TYPE : object.type === 'harmony:VoiceChannel' ? 1 : 0;
       const insertData: any = {
         server_id: serverId,
         name: object.name,
@@ -1269,17 +1229,18 @@ async function processUpdateActivity(
       };
       if (entityUuidMatch) insertData.id = entityUuidMatch[1];
 
-      const { error } = await supabase.from('channels').insert(insertData);
+      const { data: created, error } = await supabase.from('channels').insert(insertData).select('id').single();
       if (error) {
         logger.error(`Failed to auto-create channel ${object.name}:`, error);
       } else {
+        if (forum) await applyForumToCopy(supabase, created.id, serverId, forum);
         logger.info(`Auto-created remote channel on Update: ${object.name}`);
       }
     }
     return;
   }
 
-  if (object.type === 'Group' || object['harmony:ChatServer']) {
+  if (isChatServerObject(object)) {
     const serverIdMatch = object.id?.match(/\/servers\/([a-f0-9-]{36})$/i);
     if (!serverIdMatch) {
       logger.warn(`Cannot extract server ID from ap_id: ${object.id}`);
@@ -1370,7 +1331,7 @@ async function processUpdateActivity(
   const held = storedFileUrls(stored?.content);
   const editAuthz = await authorizeChannelWrite(supabase, {
     actorUrl: editorUrl, serverId, channelId: message.channel_id, kind: 'edit',
-    newUploads: federatedUploadUrls(object).filter((url) => !held.has(url)).length,
+    newUploads: federatedUploadUrls(object, editorUrl).filter((url) => !held.has(url)).length,
   });
   if (!editAuthz.ok) {
     logDenied('Update(Note)', editorUrl, editAuthz.reason);
@@ -1416,7 +1377,7 @@ async function processUpdateActivity(
   
   logger.info(`Updated federated message: ${object.id}`);
 
-  await relayToChannelReaders(serverId, message.channel_id, activity, editorUrl, 'edit');
+  relayToChannelReaders(serverId, message.channel_id, activity, editorUrl, 'edit');
 }
 
 async function processDeleteActivity(
@@ -1468,7 +1429,7 @@ async function processDeleteActivity(
 
   // The Group's own Delete (handleChannelMessageDelete, queued by the is_deleted trigger)
   // follows through the worker; a receiver applies whichever arrives first.
-  await relayToChannelReaders(serverId, targetMsg.channel_id, activity, actorUrlDel, 'delete');
+  relayToChannelReaders(serverId, targetMsg.channel_id, activity, actorUrlDel, 'delete');
 }
 
 // Handles Like, EmojiReact and EmojiReaction.
@@ -1607,7 +1568,15 @@ async function processReactionActivity(
 
   logger.info(`Added reaction to message ${message.id}`);
 
-  await relayToChannelReaders(serverId, message.channel_id, activity, actorUrl, 'reaction');
+  relayToChannelReaders(serverId, message.channel_id, activity, actorUrl, 'reaction');
+}
+
+/** harmony:forum of a channel object the Group of copy `server` sends; null otherwise. */
+function copyForumOf(server: any, activity: any, object: any) {
+  const actor = typeof activity.actor === 'string' ? activity.actor : activity.actor?.id;
+  if (server.is_local_server !== false || !server.ap_id || !actor) return null;
+  if (!SignatureService.verifyActorMatch(actor, server.ap_id)) return null;
+  return parseForum(object, server.ap_id);
 }
 
 // Add creates a channel or a category.
@@ -1672,7 +1641,8 @@ async function processAddActivity(
   }
 
   if (['harmony:TextChannel', 'harmony:VoiceChannel'].includes(objectType)) {
-    const channelType = objectType === 'harmony:VoiceChannel' ? 1 : 0;
+    const forum = copyForumOf(server, activity, object);
+    const channelType = forum ? FORUM_CHANNEL_TYPE : objectType === 'harmony:VoiceChannel' ? 1 : 0;
 
     // Category reference resolves to channel_categories by UUID.
     let categoryId = null;
@@ -1717,10 +1687,11 @@ async function processAddActivity(
       insertData.id = entityUuid;
     }
 
-    const { error: channelError } = await supabase.from('channels').insert(insertData);
+    const { data: created, error: channelError } = await supabase.from('channels').insert(insertData).select('id').single();
     if (channelError) {
       logger.error(`Failed to create channel ${object.name}:`, channelError);
     } else {
+      if (forum) await applyForumToCopy(supabase, created.id, serverId, forum);
       logger.info(`Created remote channel: ${object.name} (${objectType}, category: ${categoryId})`);
     }
   }
@@ -1896,7 +1867,7 @@ async function processUndoActivity(
         return;
       }
       await ActivityProcessor.removeMessageReactions(message.id, userId, object);
-      await relayToChannelReaders(serverId, message.channel_id, activity, actorUrl, 'reaction removal');
+      relayToChannelReaders(serverId, message.channel_id, activity, actorUrl, 'reaction removal');
       break;
     }
 

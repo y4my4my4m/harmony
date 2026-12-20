@@ -10,6 +10,16 @@ import type { EmbedPayload } from '@/types'
 
 const openLightbox = vi.hoisted(() => vi.fn())
 vi.mock('@/composables/useLightbox', () => ({ openLightbox, useLightbox: () => ({ open: openLightbox }) }))
+vi.mock('@/components/DisplayName.vue', async () => {
+  const { defineComponent, h } = await import('vue')
+  return {
+    default: defineComponent({
+      name: 'DisplayName',
+      props: { fallback: String },
+      setup: (props) => () => h('span', props.fallback),
+    }),
+  }
+})
 
 const LinkEmbedCard = (await import('../LinkEmbedCard.vue')).default
 

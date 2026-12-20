@@ -7,6 +7,7 @@
 import { test, expect, type Page } from '@playwright/test'
 import crypto from 'node:crypto'
 import {
+  addChannel,
   addMember,
   adminClient,
   createUser,
@@ -117,7 +118,10 @@ test('a member of another instance is mentioned by their own host', async ({ pag
 
 test('a member of this instance is mentioned by its host, whatever host the bot sent', async ({ page }) => {
   test.setTimeout(90_000)
-  const { id } = await api('POST', `/channels/${server.generalChannelId}/messages`, {
+  // send_notification skips an account with a device showing the channel, and a closed tab's
+  // device_view_contexts row can count for 150 s. No device has shown this channel.
+  const channelId = await addChannel(admin, server, 'greetings')
+  const { id } = await api('POST', `/channels/${channelId}/messages`, {
     content: [
       { type: 'mention', userId: alice.id, username: 'someone', domain: 'bot-gateway:3002', isLocal: false },
       { type: 'text', text: ' says hello' },
@@ -129,7 +133,7 @@ test('a member of this instance is mentioned by its host, whatever host the bot 
   expect(await mentionNotices(id)).toEqual([alice.id])
 
   await signIn(page, alice)
-  await openChannel(page, server.id, server.generalChannelId)
+  await openChannel(page, server.id, channelId)
   const message = row(page, 'says hello')
   await expect(message.locator('.mention')).toHaveText(`@${alice.displayName}`, { timeout: 20000 })
   await expect(message).toHaveClass(/mentions-me/)

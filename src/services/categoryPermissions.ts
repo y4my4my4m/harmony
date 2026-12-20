@@ -1,4 +1,5 @@
 import { supabase } from '@/supabase'
+import { NAMED_PERMISSION_BITS } from '@/services/RoleService'
 
 /**
  * A category's permission template (channel_category_permission_overrides). Masks travel as
@@ -197,12 +198,16 @@ export async function getCategoryOverrides(categoryId: string): Promise<Category
   }))
 }
 
-/** Replaces the template; returns the channels that were synced and now carry it. */
+/**
+ * Replaces the template; returns the channels that were synced and now carry it. The
+ * harmony-permission-bits preference names every bit this client knows, as role and override
+ * saves do; set_category_permissions keeps the stored bits a save does not name.
+ */
 export async function setCategoryPermissions(categoryId: string, overrides: CategoryOverride[]): Promise<string[]> {
   const { data, error } = await supabase.rpc('set_category_permissions', {
     p_category_id: categoryId,
     p_overrides: overrides,
-  })
+  }).setHeader('Prefer', `harmony-permission-bits=${NAMED_PERMISSION_BITS}`)
   if (error) throw error
   return ((data as { synced_channel_ids?: string[] } | null)?.synced_channel_ids) ?? []
 }

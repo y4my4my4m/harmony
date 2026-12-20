@@ -1,5 +1,5 @@
 <template>
-  <div ref="rootRef" class="unified-content">
+  <div ref="rootRef" class="unified-content" @error.capture="onDriveMediaError">
     <!-- Edit mode: RichTextEditor shows role/user mentions as colored pills -->
     <div v-if="editableMessageId === messageId" class="edit-container">
       <RichTextEditor
@@ -900,7 +900,7 @@ import AttachmentRemoveButton from '@/components/common/AttachmentRemoveButton.v
 import MediaUploadProgress from '@/components/common/MediaUploadProgress.vue';
 import Icon from '@/components/common/Icon.vue';
 import RoleMentionCard from '@/components/messages/RoleMentionCard.vue';
-import { roleMentionColor } from '@/utils/roleMentions';
+import { rolePillStyle } from '@/utils/roleMentions';
 import VideoControls from '@/components/common/VideoControls.vue';
 import InlineMarks from '@/components/common/InlineMarks';
 import { activateStoppedLink } from '@/services/outsideLinks';
@@ -923,6 +923,7 @@ import { namedDownloadUrl, saveFile } from '@/services/downloads';
 import { useLightbox } from '@/composables/useLightbox';
 import { chatLightboxEntries, chatMediaKey, type ChatLightboxHelpers } from '@/utils/messageLightboxMedia';
 import DriveGoneFile from '@/components/drive/DriveGoneFile.vue';
+import { checkDriveFile, refusedDriveLink, remoteDriveUrl } from '@/services/drive/remoteDriveFiles';
 import { musicEmbedFor } from '@/utils/musicEmbeds';
 import { messageMediaUploadState } from '@/services/messageMediaUpload';
 import {
@@ -1129,6 +1130,8 @@ export default defineComponent({
       return src ? namedDownloadUrl(src, mediaPartFileName(part)) : '';
     };
     const downloadFilePart = async (part: { url?: string; path?: string; fileName?: string }) => {
+      // A Drive file of another instance is asked first; a refused one reads as its link instead.
+      if (await checkDriveFile(part)) return;
       const url = (await resolveMediaPartUrl(part)) ?? sanitizeUrl(mediaSrc(part) || '');
       if (url) await saveFile(url, mediaPartFileName(part));
     };
@@ -1540,6 +1543,45 @@ export default defineComponent({
     // text-only readers.
     const roleMenu = computed(() => roleMenuPartOf(props.content));
 
+    // A picture, video or sound of a Drive file of another instance that failed to load has its
+    // url asked (remoteDriveFiles). Load errors do not bubble: they are caught in the capture
+    // phase, grouped media included. The element's src attribute is the part's url.
+    const onDriveMediaError = (event: Event) => {
+      const target = event.target;
+      if (!(target instanceof HTMLImageElement || target instanceof HTMLMediaElement)) return;
+      const src = target.getAttribute('src');
+      if (!src) return;
+      const part = props.content.find((p) =>
+        p && typeof p === 'object' && p.type === 'file' && p.url === src && remoteDriveUrl(p));
+      if (part) void checkDriveFile(part);
+    };
+
+    // A Drive file of another instance whose url answers 403 or 404 (remoteDriveFiles) reads as
+    // its link, a plain link without preview, on a line of its own as the file stood; it is
+    // dropped when the message holds that link.
+    const withRefusedDriveFilesAsLinks = (parts: MessagePart[]): MessagePart[] => {
+      const links = parts.map((part) => refusedDriveLink(part));
+      if (!links.some(Boolean)) return parts;
+      const written = new Set(parts.flatMap((part) =>
+        part && typeof part === 'object' && part.type === 'url' ? [part.url] : []));
+      const out: MessagePart[] = [];
+      parts.forEach((part, i) => {
+        const link = links[i];
+        if (!link) {
+          out.push(part);
+          return;
+        }
+        if (written.has(link)) return;
+        const before = out[out.length - 1];
+        if (before && typeof before === 'object' && (before.type === 'text' || before.type === 'url')
+            && !(before.type === 'text' && /\n$/.test(before.text ?? ''))) {
+          out.push({ type: 'text', text: '\n' } as MessagePart);
+        }
+        out.push({ type: 'url', url: link, preview: false } as MessagePart);
+      });
+      return out;
+    };
+
     const displayContent = computed(() => {
       if (props.encrypted && !props.decrypted) return undecryptedDisplayParts(props.content);
       if (pollPartOf(props.content)) {
@@ -1549,8 +1591,9 @@ export default defineComponent({
       if (roleMenu.value) {
         return props.content.filter((part) => part && typeof part === 'object' && part.type === 'role_menu');
       }
-      const content = withUnmatchedMentionsAsText(withoutStickerFallbacks(withCardsDrawn(props.content, props.cards)));
-      if (props.mediaHidden) return withMediaHidden(content);
+      const drawn = withUnmatchedMentionsAsText(withoutStickerFallbacks(withCardsDrawn(props.content, props.cards)));
+      if (props.mediaHidden) return withMediaHidden(drawn);
+      const content = withRefusedDriveFilesAsLinks(drawn);
       return groupMediaGalleryParts(
         coalesceInlineContentForMarkdown(
           embedsSuppressed.value
@@ -2062,10 +2105,7 @@ export default defineComponent({
     const roleMentionName = (part: any): string => String(part?.roleName || t('message.unknownRole')).replace(/^@/, '');
 
     /** Role colour on every role pill, the default grey included: a person's pill is never coloured. */
-    const roleMentionStyle = (part: any) => {
-      const color = roleMentionColor(part?.roleColor);
-      return { color, backgroundColor: color + '1a' };
-    };
+    const roleMentionStyle = (part: any) => rolePillStyle(part?.roleColor);
 
     const openRoleCard = ref<{ part: any; anchor: { left: number; top: number; bottom: number }; pill: HTMLElement } | null>(null);
     const closeRoleCard = () => {
@@ -2285,6 +2325,7 @@ export default defineComponent({
       namedMediaSrc,
       fileDownloadHref,
       downloadFilePart,
+      onDriveMediaError,
       mediaLoadKey,
       hasUpload,
       mediaPartFileName,

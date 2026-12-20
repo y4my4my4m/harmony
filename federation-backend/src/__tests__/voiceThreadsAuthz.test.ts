@@ -113,14 +113,17 @@ function fakeSupabase() {
         select(cols?: string) { if (op === 'select') selectCols = cols ?? ''; return builder },
         delete() { op = 'delete'; return builder },
         update(p: Row) { op = 'update'; patch = p; return builder },
+        setHeader() { return builder },
         insert(row: Row) {
           const stored = { id: `row-${nextId++}`, ...row }
           ;(tables[table] ??= []).push(stored)
           const result = { data: stored, error: null }
-          return {
+          const inserted: any = {
+            setHeader() { return inserted },
             select: () => ({ single: () => Promise.resolve(result), maybeSingle: () => Promise.resolve(result) }),
             then: (resolve: any) => resolve(result),
           }
+          return inserted
         },
         upsert(row: Row, opts?: { onConflict?: string; ignoreDuplicates?: boolean }) {
           op = 'upsert'

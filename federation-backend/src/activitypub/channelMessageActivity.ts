@@ -18,6 +18,9 @@ import { harmonyPollExtension, type FederatedPoll } from './messagePolls.js';
 import { HARMONY_NS } from './harmonyContext.js';
 import { HARMONY_AUTHOR, wireGroupAuthor, type GroupAuthor } from './groupAuthor.js';
 import { contentWithCardActors } from '../utils/cardUsers.js';
+import { groupIdOf, hostServerId, type GroupRow } from './groupId.js';
+import { contentWithDriveFiles } from './driveLinkFiles.js';
+import { harmonyInteraction } from './interactionLine.js';
 
 /**
  * The Note id of a stored message: the id another instance sent it under (metadata.ap_id), else
@@ -47,23 +50,49 @@ export async function withParentObjectIds(supabase: any, rows: any[]): Promise<v
 }
 
 /**
+ * Content parts as they cross to another instance: emoji URLs absolute, attachments as the
+ * audience's capability URLs, card accounts as actor URLs (utils/cardUsers.ts withCardActors).
+ */
+export function federatedContentParts(content: any, cardActors: unknown, audience: string): any {
+  if (!Array.isArray(content)) return content;
+  return federateContentParts(withoutPollParts(contentWithCardActors(content, cardActors as any)), audience).map((item: any) => {
+    if (item.type === 'emoji' && item.emoji?.url) {
+      let emojiUrl = item.emoji.url;
+      if (!emojiUrl.startsWith('http://') && !emojiUrl.startsWith('https://')) {
+        const baseUrl = config.PUBLIC_SUPABASE_URL || config.SUPABASE_URL;
+        emojiUrl = emojiUrl.startsWith('/') ? `${baseUrl}${emojiUrl}` : `${baseUrl}/${emojiUrl}`;
+      }
+      return { ...item, emoji: { ...item.emoji, url: emojiUrl } };
+    }
+    return item;
+  });
+}
+
+/**
  * `message.reply_to_ap_id` and `message.thread_parent_ap_id`, when the caller loaded them, name
- * the reply's and the thread's parent by messageObjectId. Accounts a card names go out only as
+ * the reply's and the thread's parent by messageObjectId; `message.thread_ap_id` names a thread
+ * another instance opened by the id it carries everywhere (threads.ap_id). Accounts a card names go out only as
  * `message.card_actors` maps them (utils/cardUsers.ts withCardActors); unloaded, they are left out. `message.poll`, when the caller loaded
  * it (messagePolls.ts withMessagePolls), goes out as `harmony:poll`; the poll part stays out of
  * harmony:rawContent, whose text part spells the poll out for Harmony before 1.9.3.
+ * `message.drive_link_files`, when the caller loaded them (driveLinkFiles.ts withDriveLinkFiles),
+ * go out as file parts and attachments.
  */
 export function channelMessageActivity(
   message: any,
-  server: { id: string; name?: string | null },
+  server: GroupRow & { name?: string | null },
   channelId: string,
   channelName: string | null | undefined,
   activityType: 'Create' | 'Update',
   audience: string,
 ): any {
   const hostDomain = config.INSTANCE_DOMAIN;
+  // Ids minted here: the activity's, and the actor of a bot, webhook or bridged message.
   const serverUrl = `https://${hostDomain}/servers/${server.id}`;
-  const channelUrl = `${serverUrl}/channels/${channelId}`;
+  // The server, its channel and its members are named under the Group's id, which a copy takes
+  // from its host: the host and every member instance send the same strings.
+  const groupUrl = groupIdOf(server);
+  const channelUrl = `${groupUrl}/channels/${channelId}`;
   const messageUrl = messageObjectId(message.id, message.metadata?.ap_id);
   const activityId = `${serverUrl}/activities/${message.id}`;
 
@@ -78,32 +107,14 @@ export function channelMessageActivity(
 
   const contentHtml = convertContentToHTML(message.content);
   const tags = extractActivityPubTags(message.content);
+  // The files of its Drive links (message.drive_link_files, driveLinkFiles.ts withDriveLinkFiles).
+  const content = contentWithDriveFiles(message.content, message.drive_link_files, audience);
   const attachments = [
-    ...extractAttachments(message.content),
-    ...fileAttachmentsToAp(message.content, audience),
+    ...extractAttachments(content),
+    ...fileAttachmentsToAp(content, audience),
   ];
 
-  // Emoji URLs become absolute; attachments carry the audience's capability URLs; card accounts
-  // are actor URLs (message.card_actors, utils/cardUsers.ts withCardActors).
-  const federatedContent = Array.isArray(message.content)
-    ? federateContentParts(withoutPollParts(contentWithCardActors(message.content, message.card_actors)), audience).map((item: any) => {
-        if (item.type === 'emoji' && item.emoji?.url) {
-          let emojiUrl = item.emoji.url;
-          if (!emojiUrl.startsWith('http://') && !emojiUrl.startsWith('https://')) {
-            const baseUrl = config.PUBLIC_SUPABASE_URL || config.SUPABASE_URL;
-            emojiUrl = emojiUrl.startsWith('/') ? `${baseUrl}${emojiUrl}` : `${baseUrl}/${emojiUrl}`;
-          }
-          return {
-            ...item,
-            emoji: {
-              ...item.emoji,
-              url: emojiUrl
-            }
-          };
-        }
-        return item;
-      })
-    : message.content;
+  const federatedContent = federatedContentParts(content, message.card_actors, audience);
 
   let inReplyTo: string | undefined;
   if (message.reply_to) {
@@ -114,7 +125,9 @@ export function channelMessageActivity(
   let threadApId: string | undefined;
   let parentMessageApId: string | undefined;
   if (message.thread_id) {
-    threadApId = `https://${hostDomain}/threads/${message.thread_id}`;
+    threadApId = typeof message.thread_ap_id === 'string' && /^https?:\/\//i.test(message.thread_ap_id)
+      ? message.thread_ap_id
+      : `https://${hostDomain}/threads/${message.thread_id}`;
     // Include thread's parent message so remote instances can create correct stub threads
     if (message.thread_parent_message_id) {
       parentMessageApId = messageObjectId(message.thread_parent_message_id, message.thread_parent_ap_id);
@@ -139,6 +152,7 @@ export function channelMessageActivity(
         'parentMessageId': 'harmony:parentMessageId',
         'voiceMessage': 'harmony:voiceMessage',
         'poll': 'harmony:poll',
+        'interaction': 'harmony:interaction',
       },
     ],
     id: activityType === 'Update' ? `${activityId}/updates/${Date.now()}` : activityId,
@@ -155,11 +169,13 @@ export function channelMessageActivity(
       content: contentHtml,
       'harmony:rawContent': federatedContent, // Send transformed content with absolute emoji URLs
       
-      // Channel context
+      // FEP-1b12 audience: the Group. harmony:serverId is its id on the Group's host, read by
+      // Harmony before 1.9.10.
+      audience: groupUrl,
       context: channelUrl,
       'harmony:channelName': channelName,
       'harmony:channelType': 'text',
-      'harmony:serverId': server.id,
+      'harmony:serverId': hostServerId(server),
       'harmony:serverName': server.name,
 
       // Timestamps
@@ -182,10 +198,13 @@ export function channelMessageActivity(
       ...(voiceHarmony ? { 'harmony:voiceMessage': voiceHarmony } : {}),
 
       ...(poll ? { 'harmony:poll': harmonyPollExtension(poll) } : {}),
+
+      // The slash command a bot's answer follows (interactionLine.ts).
+      ...(groupAuthor?.kind === 'bot' && harmonyInteraction(message) ? { 'harmony:interaction': harmonyInteraction(message) } : {}),
     },
 
     // Addressing - to server members
-    to: [`${serverUrl}/members`],
+    to: [`${groupUrl}/members`],
     cc: [],
   };
 }

@@ -245,16 +245,9 @@ const currentCustomStatus = computed(() => getCustomStatus.value)
 const customStatusDisplayText = computed(() => formatCustomStatusDisplay(currentCustomStatus.value))
 const showStatusPicker = ref(false)
 
-const localStatus = ref<UserStatus>(UserStatus.Offline)
-
-const initializeLocalStatus = async () => {
-  try {
-    localStatus.value = getCurrentUserStatus.value
-  } catch (error) {
-    debug.error('Error initializing local status:', error)
-    localStatus.value = UserStatus.Offline
-  }
-}
+// A pick made here, shown until updateCurrentUserStatus settles; the account's status otherwise.
+const pickedStatus = ref<UserStatus | null>(null)
+let picks = 0
 
 // Reactive current user from unified system - this will update in real-time
 const currentUser = computed(() => {
@@ -264,15 +257,7 @@ const currentUser = computed(() => {
   }
   return user
 })
-const currentStatus = computed(() => {
-  try {
-    // Use local status for immediate UI responsiveness
-    return localStatus.value
-  } catch (error) {
-    debug.error('Error getting current user status:', error)
-    return UserStatus.Offline
-  }
-})
+const currentStatus = computed(() => pickedStatus.value ?? getCurrentUserStatus.value)
 
 // Helper to get status display
 const currentStatusDisplay = computed(() => {
@@ -297,7 +282,7 @@ const currentStatusForAvatar = computed(() => {
   const status = currentStatus.value
   switch (status) {
     case UserStatus.Online:
-      return 'online'
+      return currentUser.value.isIdle ? 'away' : 'online'
     case UserStatus.Away:
       return 'away'
     case UserStatus.Busy:
@@ -351,27 +336,14 @@ const toggleStatusDropdown = () => {
 }
 
 const selectStatus = async (status: UserStatus) => {
-  debug.log('Attempting to change status to:', UserStatus[status])
-  debug.log('Current local status before change:', UserStatus[localStatus.value])
-  
+  const pick = ++picks
+  pickedStatus.value = status
   try {
-    localStatus.value = status
-    debug.log('Local status updated immediately to:', UserStatus[status])
-    
     await updateCurrentUserStatus(status)
-    debug.log('Backend status updated successfully to:', UserStatus[status])
-    
   } catch (error) {
     debug.error('Failed to change status:', error)
-    
-    // Revert local status on error
-    try {
-      localStatus.value = getCurrentUserStatus.value
-      debug.log('Reverted local status due to error')
-    } catch (revertError) {
-      debug.error('Failed to revert status:', revertError)
-    }
   } finally {
+    if (pick === picks) pickedStatus.value = null
     showStatusDropdown.value = false
   }
 }
@@ -449,9 +421,7 @@ const handleAvatarClick = () => {
   }
 }
 
-onMounted(async () => {
-  await initializeLocalStatus()
-  
+onMounted(() => {
   // Component uses ONLY useUserData for real-time profile updates
   // All profile changes (avatar, display name, status, etc.) are handled reactively
   // via the unified user data system

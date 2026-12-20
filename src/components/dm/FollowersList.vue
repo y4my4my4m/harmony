@@ -45,6 +45,7 @@
           <Avatar 
             :src="user.avatar_url" 
             :status="getUserOnlineStatus(user.id) ? 'online' : 'offline'"
+            :is-mobile="isOnPhone(user.id).value"
             :alt="user.display_name || user.username"
             size="sm"
           />
@@ -106,7 +107,7 @@ const emit = defineEmits<{
 // Stores & Composables
 const dmStore = useDMStore()
 const authStore = useAuthStore()
-const { getCurrentUser, isUserOnline, updateFriendsPresence } = useUserData()
+const { getCurrentUser, isUserOnline, updateFriendsPresence, isOnPhone } = useUserData()
 const router = useRouter()
 const toast = useToast()
 

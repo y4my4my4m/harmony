@@ -29,6 +29,11 @@ export interface LightboxMedia {
   alt?: string
   /** A muted looping clip without player controls (GIFV). Videos only. */
   loop?: boolean
+  /**
+   * HLS playlist of the same video: played through hls.js where HLS is not native, by the
+   * element where it is. `url` stays the file downloaded. Videos only.
+   */
+  hls?: string
 }
 
 export interface LightboxOptions {

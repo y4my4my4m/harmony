@@ -6,6 +6,8 @@ import { supabase } from '@/supabase'
 import { hasCapability } from '@/services/instanceCapabilities'
 import { SERVER_BOT_CHANGE_EVENT } from '@/services/serverBotsService'
 import { debug } from '@/utils/debug'
+import { userDataService } from '@/services/userDataService'
+import { apiUrl } from '@/services/instanceConfig'
 import type { MessagePart } from '@/types'
 
 /** Discord application command option types; 9 MENTIONABLE and 11 ATTACHMENT are refused by the gateway. */
@@ -102,6 +104,8 @@ export interface BotInteractionRow {
   replies: BotInteractionReply[] | null
   respond_in_ms: number
   expires_in_ms: number
+  /** A command of a server hosted on another instance: its bot, which no table here holds. */
+  bot?: BotCommandBot | null
 }
 
 export type BotCommandErrorCode =
@@ -202,7 +206,45 @@ const cache = new Map<string, { at: number; commands: ChannelBotCommand[] }>()
 const inFlight = new Map<string, Promise<ChannelBotCommand[]>>()
 let cacheGeneration = 0
 
-const cacheKey = (channelId: string, threadId: string | null | undefined) => `${channelId}:${threadId ?? ''}`
+const cacheKey = (channelId: string, threadId: string | null | undefined, remote: boolean) =>
+  `${channelId}:${threadId ?? ''}${remote ? ':remote' : ''}`
+
+/** Refusals of a copy's host or of this instance's federation backend, as the bar shows them. */
+const REMOTE_ERROR_CODES: Record<string, BotCommandErrorCode> = {
+  RATE_LIMITED: 'rate_limited',
+  NOT_FOUND: 'unavailable',
+  NOT_REMOTE: 'unavailable',
+  FEDERATION_OFF: 'unavailable',
+  HOST_UNSUPPORTED: 'unavailable',
+  UNSUPPORTED_VERSION: 'unavailable',
+}
+
+/**
+ * POST `path` of this instance's /bot-commands/remote for a channel of a copy, which asks the
+ * server's host. Throws BotCommandError on a refusal.
+ */
+async function remoteBotRequest(path: string, body: Record<string, unknown>): Promise<any> {
+  const { data } = await supabase.auth.getSession()
+  const token = data.session?.access_token
+  if (!token) throw new BotCommandError('failed', 'no session')
+  let response: Response
+  try {
+    response = await fetch(apiUrl(`/api/federation/bot-commands/remote${path}`), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify(body),
+    })
+  } catch {
+    throw new BotCommandError('failed', 'HOST_UNREACHABLE')
+  }
+  const answer = (await response.json().catch(() => ({}))) as { error?: string }
+  if (!response.ok) {
+    const code = typeof answer.error === 'string' ? answer.error : 'HOST_UNREACHABLE'
+    if (code.startsWith('BOT_COMMAND_')) throw toBotCommandError({ message: code })
+    throw new BotCommandError(REMOTE_ERROR_CODES[code] ?? 'failed', code)
+  }
+  return answer
+}
 
 /** Drops every cached list: install, removal, presence and command changes arrive as one event. */
 export function clearBotCommandCache(): void {
@@ -222,9 +264,11 @@ if (typeof window !== 'undefined') {
 export async function getChannelBotCommands(
   channelId: string,
   threadId: string | null = null,
+  remote = false,
 ): Promise<ChannelBotCommand[]> {
   if (!hasCapability('bot-commands') || !channelId) return []
-  const key = cacheKey(channelId, threadId)
+  if (remote && !hasCapability('bot-commands-federation')) return []
+  const key = cacheKey(channelId, threadId, remote)
   const hit = cache.get(key)
   if (hit && Date.now() - hit.at < CACHE_TTL_MS) return hit.commands
   const pending = inFlight.get(key)
@@ -234,13 +278,23 @@ export async function getChannelBotCommands(
   const generation = cacheGeneration
   const request = (async () => {
     try {
-      const { data, error } = await supabase.rpc('get_channel_bot_commands', {
-        p_channel_id: channelId,
-        p_thread_id: threadId,
-      })
-      if (error) throw error
+      let data: unknown
+      if (remote) {
+        data = (await remoteBotRequest('/list', { channel: channelId, thread: threadId })).commands
+      } else {
+        const read = await supabase.rpc('get_channel_bot_commands', {
+          p_channel_id: channelId,
+          p_thread_id: threadId,
+        })
+        if (read.error) throw read.error
+        data = read.data
+      }
       const commands = Array.isArray(data) ? (data as ChannelBotCommand[]) : []
-      if (generation === cacheGeneration) cache.set(key, { at: Date.now(), commands })
+      // Sign-out clears the cache: bots read for the signed-out account are not kept.
+      if (generation === cacheGeneration) {
+        userDataService.primeBots(commands.map(command => command.bot))
+        cache.set(key, { at: Date.now(), commands })
+      }
       return commands
     } catch (error) {
       debug.warn('get_channel_bot_commands failed:', error)
@@ -260,8 +314,22 @@ export async function invokeBotCommand(params: {
   commandId: string
   path: string[]
   options: BotCommandValues
+  /** A channel of a copy: the command runs on the server's host. */
+  remote?: boolean
 }): Promise<BotInvokeResult> {
   if (!hasCapability('bot-commands')) throw new BotCommandError('unavailable', 'bot-commands capability absent')
+  if (params.remote) {
+    if (!hasCapability('bot-commands-federation')) throw new BotCommandError('unavailable', 'bot-commands-federation capability absent')
+    const answer = (await remoteBotRequest('/invoke', {
+      channel: params.channelId,
+      thread: params.threadId,
+      command: params.commandId,
+      path: params.path,
+      options: params.options,
+    })) as BotInvokeResult | null
+    if (!answer?.id) throw new BotCommandError('failed', 'remote invoke returned no id')
+    return answer
+  }
   const { data, error } = await supabase.rpc('invoke_bot_command', {
     p_channel_id: params.channelId,
     p_thread_id: params.threadId,

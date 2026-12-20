@@ -615,6 +615,13 @@ describe('Bridge v2 import endpoints', () => {
       expect(rpcCalls('bridge_import_thread')).toEqual([{ p_bot_id: BOT_ID, p_import_id: IMPORT_ID, p_thread: thread }])
     })
 
+    it("passes a forum post's tags and pin to bridge_import_thread (Harmony 1.9.10)", async () => {
+      rpcHandlers.bridge_import_thread = () => ({ data: THREAD_ID, error: null })
+      const forumPost = { ...thread, applied_tags: ['00000000-0000-0000-0000-0000000000e1'], pinned: true }
+      expect((await post(forumPost)).status).toBe(200)
+      expect(rpcCalls('bridge_import_thread')).toEqual([{ p_bot_id: BOT_ID, p_import_id: IMPORT_ID, p_thread: forumPost }])
+    })
+
     it('maps a NULL result to 409 import_not_running and bad input to 400 invalid_thread', async () => {
       rpcHandlers.bridge_import_thread = () => ({ data: null, error: null })
       const res = await post(thread)

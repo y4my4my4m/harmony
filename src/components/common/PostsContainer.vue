@@ -558,7 +558,8 @@ const restoreScrollAnchor = async (anchor: FeedScrollAnchor | null) => {
   }
 }
 
-defineExpose({ focusPost, readScrollAnchor, restoreScrollAnchor })
+// failLoadMore reports a failed load the parent started itself; the feed's own attempts settle on isLoading.
+defineExpose({ focusPost, readScrollAnchor, restoreScrollAnchor, failLoadMore: failAttempt })
 
 // Emit visible post ids whenever the virtualizer's rendered window changes.
 // Keyed-dedup on the joined id string prevents redundant emits while the

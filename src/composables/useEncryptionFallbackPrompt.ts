@@ -24,6 +24,7 @@
 
 import { ref } from 'vue'
 import { debug } from '@/utils/debug'
+import { userStorage } from '@/utils/userScopedStorage'
 import { reportChannelEncryptionError } from '@/composables/useEncryptionAction'
 
 export type EncryptionFallbackScope = 'channel' | 'dm' | 'thread'
@@ -33,9 +34,9 @@ interface FallbackOptions {
   /**
    * Stable id for the conversation surface (e.g. `channel:${id}`,
    * `dm:${conversationId}`, `thread:${threadId}`). When set, the user is
-   * prompted at most once per context per page load; subsequent sends in the
-   * same channel/DM/thread auto-fallback to plaintext without re-prompting.
-   * Switching context or refreshing resets the prompt.
+   * prompted at most once per context per page load and account; subsequent
+   * sends in the same channel/DM/thread auto-fallback to plaintext without
+   * re-prompting. Switching context, refreshing or signing out resets the prompt.
    */
   contextKey?: string
   /**
@@ -117,8 +118,22 @@ const initialState = (): EncryptionFallbackPromptState => ({
 
 export const encryptionFallbackPromptState = ref<EncryptionFallbackPromptState>(initialState())
 
-/** Contexts where the user already confirmed a plaintext send this session. */
+/**
+ * Contexts where the user already confirmed a plaintext send this session, as
+ * `<account>:<contextKey>`; the account is userStorage's signed-in user.
+ */
 const plaintextFallbackAcceptedContexts = new Set<string>()
+
+/** The consent key of a context for the signed-in account; null without a context. */
+function consentKey(contextKey: string | undefined): string | null {
+  return contextKey ? `${userStorage.getCurrentUser() ?? ''}:${contextKey}` : null
+}
+
+/** Sign-out: the account's plaintext consents end, and a prompt still open is declined. */
+export function forgetPlaintextFallbackConsents(): void {
+  plaintextFallbackAcceptedContexts.clear()
+  if (encryptionFallbackPromptState.value.open) resolveEncryptionFallbackPrompt(false)
+}
 
 /**
  * Called by `EncryptionFallbackModal.vue` when the user clicks the confirm
@@ -163,6 +178,7 @@ export function useEncryptionFallbackPrompt() {
     send: (args: RunArgs) => Promise<T>,
     options: FallbackOptions,
   ): Promise<{ result?: T; status: 'ok' | 'declined' | 'error'; error?: unknown }> {
+    const consent = consentKey(options.contextKey)
     try {
       const result = await send({ allowPlaintextFallback: false })
       return { result, status: 'ok' }
@@ -177,7 +193,7 @@ export function useEncryptionFallbackPrompt() {
       }
 
       // User already accepted plaintext for this channel/DM/thread this session.
-      if (options.contextKey && plaintextFallbackAcceptedContexts.has(options.contextKey)) {
+      if (consent && plaintextFallbackAcceptedContexts.has(consent)) {
         try {
           const result = await send({ allowPlaintextFallback: true })
           return { result, status: 'ok' }
@@ -198,8 +214,9 @@ export function useEncryptionFallbackPrompt() {
         return { status: 'declined' }
       }
 
-      if (options.contextKey) {
-        plaintextFallbackAcceptedContexts.add(options.contextKey)
+      // An answer given after the account changed counts for none.
+      if (consent && consent === consentKey(options.contextKey)) {
+        plaintextFallbackAcceptedContexts.add(consent)
       }
 
       try {

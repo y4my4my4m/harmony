@@ -6,7 +6,7 @@
       :fallback="displayName"
       :truncate="truncate"
     />
-    <template v-else>{{ displayName }}</template>
+    <DisplayName v-else :fallback="displayName" :truncate="truncate" />
     <FederatedUserBadge v-if="profileUserId" :user-id="profileUserId" />
     <BridgeSourceBadge v-if="bridgeSource" :source="bridgeSource" />
   </span>

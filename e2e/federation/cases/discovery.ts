@@ -339,7 +339,12 @@ export async function caseDiscovery(ctx: DiscoveryContext): Promise<void> {
 
     const unsignedMerged = await fetch(`${localUrl}/directory/servers`)
     eq(unsignedMerged.status, 401, 'the merged list needs a session')
-    const merged = await call('/directory/servers')
+    // The merged list answers with the instances held at once; the app reads it again while one is pending.
+    let merged = await call('/directory/servers')
+    for (let i = 0; i < 10 && merged.json?.pending > 0; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 3_000))
+      merged = await call('/directory/servers')
+    }
     eq(merged.status, 200, 'the merged list of the known instances answers')
     const ofHost = (merged.json?.items ?? []).filter((i: any) => i.instance?.domain === proxyIp)
     eq(JSON.stringify(ofHost.map((i: any) => i.id)), JSON.stringify([joinableId]),

@@ -319,7 +319,8 @@ SELECT ok(NOT public.server_is_large('e2845000-0000-0000-0000-000000000003'), 'a
 DELETE FROM realtime.messages;
 UPDATE public.user_presence SET published_at = published_at - interval '2 seconds';
 SELECT tests.authenticate_as('bbbbbbbb-0000-0000-0000-000000000002');
-SELECT lives_ok($q$SELECT public.presence_heartbeat('dev-284', 1::smallint, false)$q$, 'bob, away until now, heartbeats online');
+SELECT public.presence_heartbeat('dev-284', 1::smallint, false);
+SELECT lives_ok($q$SELECT public.presence_set_status(1::smallint)$q$, 'bob, away until now, chooses online');
 RESET role;
 SELECT is_empty(
     $q$SELECT 1 FROM realtime.messages WHERE topic = 'server-presence:e2845000-0000-0000-0000-000000000004'$q$,

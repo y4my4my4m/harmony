@@ -83,7 +83,7 @@ on_exit() {
 		space)     echo "New code is checked out; containers still run the previous version, the database is unchanged. Free space and re-run the update." >&2 ;;
 		images)    echo "Containers still run the previous version; the database is unchanged. Re-run the update once images are available." >&2 ;;
 		backup)    echo "No migration was applied; containers still run the previous version." >&2 ;;
-		migrate)   echo "The database is at the last migration that succeeded; containers still run the previous version." >&2
+		migrate)   echo "The database is at the last migration that succeeded; the failed one may be partly applied, and running the update again completes it. Containers still run the previous version." >&2
 		           [[ -z "$BACKUP_PATH" ]] || echo "Pre-update backup: $BACKUP_PATH (harmony restore it to return to the old database)." >&2 ;;
 		restart)   echo "Migrations are applied; some containers may still run old images. Check 'docker compose ps' and re-run 'docker compose up -d'." >&2 ;;
 	esac

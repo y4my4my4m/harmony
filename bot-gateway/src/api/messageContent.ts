@@ -90,12 +90,18 @@ export function typedMassMentionParts(text: string, everyoneRoleId: string | nul
   return parts
 }
 
-export async function channelServerId(channelId: string): Promise<string | null> {
-  const { data: channel } = await supabase
+/** Null for no such channel and for a failed lookup, of which `failed` is told. */
+export async function channelServerId(
+  channelId: string,
+  failed?: (what: string, detail?: string) => void,
+): Promise<string | null> {
+  const { data: channel, error } = await supabase
     .from('channels')
     .select('server_id')
     .eq('id', channelId)
     .maybeSingle()
+  // 22P02: an id that is no uuid names no channel.
+  if (error && error.code !== '22P02') failed?.(`channels lookup failed for ${channelId}`, error.message)
   return channel?.server_id ?? null
 }
 

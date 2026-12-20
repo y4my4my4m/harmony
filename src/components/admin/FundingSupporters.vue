@@ -415,8 +415,7 @@
           <Avatar :src="supporter.user?.avatar_url" :alt="supporter.user?.username" size="sm" />
           <div class="supporter-info">
             <span class="supporter-name">
-              <DisplayName v-if="supporter.user_id" :user-id="supporter.user_id" :fallback="supporter.user?.display_name || supporter.user?.username" />
-              <template v-else>{{ supporter.user?.display_name || supporter.user?.username }}</template>
+              <DisplayName :user-id="supporter.user_id" :fallback="supporter.user?.display_name || supporter.user?.username" />
               <CopyIdButton v-if="supporter.user_id" :id="supporter.user_id" kind="user" :target="supporter.user?.username ? `@${supporter.user.username}` : null" />
             </span>
             <span class="supporter-meta">
@@ -483,7 +482,7 @@
 
     <!-- Edit Supporter Modal (inline) -->
     <div v-if="editingSupporterData" class="funding-section edit-supporter-panel">
-      <h3><i18n-t keypath="support.admin.editSupporterFor" tag="span"><template #name><DisplayName v-if="editingSupporterData.user_id" :user-id="editingSupporterData.user_id" :fallback="editingSupporterData.user?.display_name || editingSupporterData.user?.username" /><template v-else>{{ editingSupporterData.user?.display_name || editingSupporterData.user?.username }}</template></template></i18n-t></h3>
+      <h3><i18n-t keypath="support.admin.editSupporterFor" tag="span"><template #name><DisplayName :user-id="editingSupporterData.user_id" :fallback="editingSupporterData.user?.display_name || editingSupporterData.user?.username" /></template></i18n-t></h3>
       <div class="funding-form-row">
         <div class="funding-field">
           <label>{{ t('support.admin.tier') }}</label>
@@ -509,7 +508,7 @@
 
     <!-- Record Donation Modal (inline) -->
     <div v-if="recordDonationSupporter" class="funding-section edit-supporter-panel">
-      <h3><i18n-t keypath="support.admin.recordDonationFor" tag="span"><template #name><DisplayName v-if="recordDonationSupporter.user_id" :user-id="recordDonationSupporter.user_id" :fallback="recordDonationSupporter.user?.display_name || recordDonationSupporter.user?.username" /><template v-else>{{ recordDonationSupporter.user?.display_name || recordDonationSupporter.user?.username }}</template></template></i18n-t></h3>
+      <h3><i18n-t keypath="support.admin.recordDonationFor" tag="span"><template #name><DisplayName :user-id="recordDonationSupporter.user_id" :fallback="recordDonationSupporter.user?.display_name || recordDonationSupporter.user?.username" /></template></i18n-t></h3>
       <div class="funding-form-row">
         <div class="funding-field">
           <label>{{ t('support.admin.amount') }}</label>
@@ -557,8 +556,7 @@
         <div v-for="donation in donationHistory" :key="donation.id" class="donation-item">
           <Avatar v-if="donation.user" :src="donation.user.avatar_url" :alt="donation.user.username" size="xs" />
           <span class="donation-user" v-if="donation.user">
-            <DisplayName v-if="donation.user_id" :user-id="donation.user_id" :fallback="donation.user.display_name || donation.user.username" />
-            <template v-else>{{ donation.user.display_name || donation.user.username }}</template>
+            <DisplayName :user-id="donation.user_id" :fallback="donation.user.display_name || donation.user.username" />
           </span>
           <span class="donation-amount">{{ donation.currency }} {{ donation.amount }}</span>
           <span class="donation-date">{{ formatDate(donation.donated_at) }}</span>

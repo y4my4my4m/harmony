@@ -57,7 +57,7 @@ On success the gateway answers with a `READY` event:
     "bot": { "id": "3f6c1d2e-…", "username": "ping-bot" },
     "session_id": "b1a7e0c4-…",
     "heartbeat_interval": 30000,
-    "capabilities": ["bridge_sound_sync", "bridge_emoji_sync", "bridge_sticker_sync", "bridge_history_import", "bridge_privacy", "matrix_bridge_v2", "matrix_bridge_check", "cards"]
+    "capabilities": ["bridge_sound_sync", "bridge_emoji_sync", "bridge_sticker_sync", "bridge_history_import", "bridge_privacy", "matrix_bridge_v2", "matrix_bridge_check", "cards", "bridge_forums", "message_parts"]
   }
 }
 ```
@@ -68,7 +68,7 @@ On success the gateway answers with a `READY` event:
 | `bot.username` | string | The bot's username. |
 | `session_id` | UUID | Identifies this connection. A new connection gets a new one. |
 | `heartbeat_interval` | integer | Milliseconds between heartbeats. 30000 unless the instance sets `WS_HEARTBEAT_INTERVAL`. |
-| `capabilities` | string[] | Features this gateway has, such as `bridge_emoji_sync` for the [emoji sync endpoints](/build/rest#list-discord-linked-emojis), `matrix_bridge_v2` for the [Matrix bridge setup](/build/bridges#matrix-bridge-setup) and `matrix_bridge_check` for the [Matrix send check](/build/rest#matrix-send-check). Absent on a gateway before 1.9.7, whose newer routes answer `404`. [`GET /users/@me`](/build/rest#get-current-bot) carries the same list. |
+| `capabilities` | string[] | Features this gateway has, such as `bridge_emoji_sync` for the [emoji sync endpoints](/build/rest#list-discord-linked-emojis), `matrix_bridge_v2` for the [Matrix bridge setup](/build/bridges#matrix-bridge-setup) and `matrix_bridge_check` for the [Matrix send check](/build/rest#matrix-send-check) `bridge_forums` for the [forum routes](/build/rest#forums), `PATCH /threads/{id}`, `THREAD_UPDATE` and `FORUM_UPDATE`, and `message_parts` for `content_raw` on read [message objects](/build/rest#message-object) and `thread_id` on [Get channel messages](/build/rest#get-channel-messages). Absent on a gateway before 1.9.7, whose newer routes answer `404`. [`GET /users/@me`](/build/rest#get-current-bot) carries the same list. |
 
 The connection starts receiving events before the gateway writes `READY`, so an event can arrive ahead of it. Handle `READY` in the same loop as other events rather than reading it as the first frame.
 
@@ -104,7 +104,7 @@ A connection may send 120 frames in any 60-second window. Heartbeats (op 1) are 
 
 ## Reconnect
 
-There is no resume. After any close, open a new connection and identify again; `READY` carries a new `session_id`. The gateway does not queue events for a disconnected bot or replay them on reconnect. Events that occur while the gateway itself restarts are not sent either.
+There is no resume. After any close, open a new connection and identify again; `READY` carries a new `session_id`. The gateway does not queue events for a disconnected bot or replay them on reconnect. Events that occur while the gateway itself restarts are not sent either, except [`THREAD_UPDATE`](#thread-update) and [`FORUM_UPDATE`](#forum-update): the gateway keeps where it stopped, sends what changes after it starts again at once, and 75 seconds after it starts sends each thread and forum that changed while it was down to the bots connected by then. What changed during those 75 seconds goes out once more then, to the connections opened after the change was sent. After a crash, a change sent just before it can arrive twice.
 
 To recover messages missed while disconnected, read the channels you care about with [`GET /channels/{channel.id}/messages`](/build/rest#get-channel-messages).
 
@@ -119,7 +119,7 @@ To recover messages missed while disconnected, read the channels you care about 
 - **Permission changes.** The gateway caches each server's installations and rechecks them every 10 seconds; a removed bot or changed permission or channel list affects delivery within about 10 seconds. Whether @everyone can view a channel is cached for 10 seconds.
 - **Author details.** Usernames, display names and avatars are cached for 10 minutes and nicknames for 60 seconds, so a change can take that long to show in events.
 - **Without a connection.** An [outgoing webhook](/build/outgoing-webhooks) receives the same events by HTTPS POST, connected or not.
-- **No thread events.** Messages posted in a thread arrive as `MESSAGE_CREATE` with `thread_id` set; there is no separate thread event.
+- **Threads.** Messages posted in a thread arrive as `MESSAGE_CREATE` with `thread_id` set, and a new thread's "started a thread" notice as `MESSAGE_CREATE` in the channel. A thread's own changes arrive as [`THREAD_UPDATE`](#thread-update) and a forum's as [`FORUM_UPDATE`](#forum-update), checked every 2 seconds. A thread's deletion has no event. Writing in threads follows [Create message](/build/rest#create-message) and [Create thread](/build/rest#create-thread): a locked thread answers a relayed message `403` `Thread is locked` whatever the bot holds, and a thread title the server's AutoMod blocks answers `403` `AUTOMOD_BLOCKED`, except a bridge's paired thread, which opens as `Thread`.
 - **Interactions.** `INTERACTION_CREATE` goes only to the bot whose command was run, on every open connection, without the `read_messages` check: running the command is the member addressing that bot. The gateway reads new interactions every 250 milliseconds. One that cannot reach an open connection fails at once; one older than its 5-second answer window when the gateway reads it is dropped. Outgoing webhooks do not receive it.
 
 Bridge bots additionally respect each native member's **Bridge privacy** setting: message creates, updates and reaction adds of a member who opted out are withheld from them, with the replies of bots to that member's slash commands and the system messages that name them. Deletes and reaction removals reach every bridge bot; the `metadata` of a withheld message's delete holds only the mapping the bridge recorded. The gateway reads a preference at most 5 seconds after a change, a pairing 10; unavailable privacy state discloses no message. See [Member opt-out](/build/bridges#member-opt-out). Ordinary bots and independent server webhooks are unaffected. This does not revoke previously delivered payloads or erase remote copies; queued bridge programs must also [recheck current consent](/build/rest#bridge-registration-and-consent).
@@ -134,6 +134,8 @@ Bridge bots additionally respect each native member's **Bridge privacy** setting
 | [`MESSAGE_DELETE`](#message-delete) | A message is deleted. | Readers of the channel |
 | [`MESSAGE_REACTION_ADD`](#message-reaction-add) | A reaction is added to a message. | Readers of the channel |
 | [`MESSAGE_REACTION_REMOVE`](#message-reaction-remove) | A reaction is removed. | Readers of the channel |
+| [`THREAD_UPDATE`](#thread-update) | A thread is renamed, closed or reopened, locked or unlocked, pinned or unpinned, retagged, or given another auto-archive duration. | Readers of the channel |
+| [`FORUM_UPDATE`](#forum-update) | A forum's settings or tags change. | Readers of the forum |
 | [`SERVER_MEMBER_ADD`](#member-events) | Someone becomes a member of the server. | Bots installed with `read_messages` |
 | [`SERVER_MEMBER_REMOVE`](#member-events) | A member leaves, is kicked or banned. | Bots installed with `read_messages` |
 | [`SERVER_MEMBER_KICK`](#member-events) | A member is kicked. | Bots installed with `read_messages` |
@@ -168,7 +170,7 @@ See [Identify](#identify).
 | `mention_everyone` | boolean | `true` when the message mentions @everyone or @here and its author may: a member holding Mention Everyone in the channel, or a bot whose installation has `mention_everyone`. |
 | `metadata` | object | Message metadata. Keys the server sets include `bot` and `created_via` (`bot_api` or `webhook`) on bot and webhook messages, `webhook` on webhook messages, and `embeds` once link previews are fetched. |
 
-In `content_raw`, a `file` part whose `path` names an attachment stored on the instance carries a `url` signed for this event, valid for seven days. An `image` part of a `.jpg`, `.jpeg` or `.png` attachment also carries `render_url`, a signed rendition at most 1600 × 1600 pixels with the same lifetime; it is absent when the rendition cannot be signed.
+In `content_raw`, a `file` part whose `path` names an attachment stored on the instance carries a signed `url`, valid for at least six days and 23 hours. An `image` part of a `.jpg`, `.jpeg` or `.png` attachment also carries `render_url`, a signed rendition at most 1600 × 1600 pixels with the same lifetime; it is absent when the rendition cannot be signed.
 
 ```json
 {
@@ -283,6 +285,16 @@ Same shape and values as the `MESSAGE_REACTION_ADD` of the removed reaction, as 
 
 The gateway detects removals by checking a window of the 200 reactions it saw most recently, across the instance, every 2 seconds. Removing a reaction outside that window sends no event.
 
+### THREAD_UPDATE
+
+The [thread object](/build/rest#thread-object) after the change. `discord_thread_id` is set only for the bot whose Discord bridge paired the thread, and a bridge reads `Thread` as the `name` where [Get thread](/build/rest#get-thread) does. The gateway checks for changes every 2 seconds and sends each thread's latest state once; a change made through [`PATCH /threads/{id}`](/build/rest#update-a-bridged-thread) comes back to the bridge that made it.
+
+Threads are sent in the order they changed, up to 2,000 a check; a larger burst, such as a deleted tag leaving every post that carried it, continues on the following checks. An event the gateway cannot prepare is tried again on each of the next checks, ten times in all, and holds back the events behind it meanwhile. A thread whose name cannot be checked against its members' bridge privacy is such an event: a bridge never reads `Thread` for a name that was not checked.
+
+### FORUM_UPDATE
+
+The [forum object](/build/rest#forum-object) after the change, with its tags. Sent once per change, at most every 2 seconds per forum, and tried again as `THREAD_UPDATE` is.
+
 ### Member events
 
 `SERVER_MEMBER_ADD`, `SERVER_MEMBER_REMOVE`, `SERVER_MEMBER_KICK`, `SERVER_BAN_ADD` and `SERVER_BAN_REMOVE` share one payload:
@@ -329,7 +341,7 @@ Sent when a member runs one of the bot's [slash commands](/build/commands). The 
 | `server_id` | UUID | |
 | `channel_id` | UUID | A thread's parent channel when run in a thread. |
 | `thread_id` | UUID or `null` | Thread the command was run in. A public answer goes there. |
-| `user` | object | The member: `id`, `username`, `display_name`, `avatar` (absolute URL, omitted when unset), `bot` (`false`). |
+| `user` | object | The member: `id`, `username`, `display_name`, `avatar` (absolute URL, omitted when unset), `bot` (`false`), `domain` (their instance) and `is_local` (`false` for a member of another instance, who runs the command from their copy of the server). |
 | `member` | object | `nickname` in this server or `null`, `roles` (role UUIDs), `permissions` (the permission names the member holds in the channel). |
 | `data.id` | UUID or `null` | Command ID; `null` when the command was deleted after the member ran it. |
 | `data.name` | string | Command name. |

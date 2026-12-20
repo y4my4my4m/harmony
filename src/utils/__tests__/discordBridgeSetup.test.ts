@@ -17,9 +17,12 @@ import {
   checkDiscordToken,
   collectProblems,
   deriveSetupStep,
+  bridgeRelaysForums,
   discordChannelIssues,
   groupDiscordTextChannels,
+  groupHarmonyTextChannels,
   isBridgeOnline,
+  pairKindsFit,
   matchChannelsByName,
   normalizeBridgeSettings,
   normalizeChannelName,
@@ -84,12 +87,12 @@ function bridge(overrides: Partial<DiscordBridgeRow> = {}): DiscordBridgeRow {
 
 describe('buildDiscordInviteUrl', () => {
   it('asks for bot + applications.commands and exactly the eight bridge permissions', () => {
-    expect(DISCORD_BRIDGE_PERMISSIONS_VALUE).toBe('2252109588327488')
+    expect(DISCORD_BRIDGE_PERMISSIONS_VALUE).toBe('2252126768196672')
     const url = new URL(buildDiscordInviteUrl('111111111111111111'))
     expect(url.origin + url.pathname).toBe('https://discord.com/oauth2/authorize')
     expect(url.searchParams.get('client_id')).toBe('111111111111111111')
     expect(url.searchParams.get('scope')).toBe('bot applications.commands')
-    expect(url.searchParams.get('permissions')).toBe('2252109588327488')
+    expect(url.searchParams.get('permissions')).toBe('2252126768196672')
   })
 
   it('returns nothing for a missing or malformed application id', () => {
@@ -336,6 +339,46 @@ describe('channel pairing helpers', () => {
     ]
     const matches = matchChannelsByName(harmony, discord, [{ harmony_channel_id: 'h4', discord_channel_id: 'd4' }])
     expect(matches.map((m) => [m.harmony.id, m.discord.id])).toEqual([['h1', 'd1']])
+  })
+
+  it('pairs forums by name with forums, once the bridge relays them', () => {
+    const harmony = [
+      { id: 'h1', name: 'general', categoryName: null },
+      { id: 'h2', name: 'support', categoryName: null, forum: true },
+      { id: 'h3', name: 'ideas', categoryName: null, forum: true },
+    ]
+    const discord = [
+      channel({ id: 'd1', name: 'general' }),
+      channel({ id: 'd2', name: 'support', type: 15 }),
+      channel({ id: 'd3', name: 'ideas' }),
+    ]
+    expect(matchChannelsByName(harmony, discord, []).map((m) => [m.harmony.id, m.discord.id])).toEqual([['h1', 'd1']])
+    expect(matchChannelsByName(harmony, discord, [], { forums: true }).map((m) => [m.harmony.id, m.discord.id]))
+      .toEqual([['h1', 'd1'], ['h2', 'd2']])
+  })
+
+  it('fits a Harmony forum to a Discord forum only, and a Discord forum to either', () => {
+    expect(pairKindsFit({ forum: true }, channel({ type: 15 }))).toBe(true)
+    expect(pairKindsFit({ forum: true }, channel({ type: 0 }))).toBe(false)
+    expect(pairKindsFit({}, channel({ type: 15 }))).toBe(true)
+    expect(pairKindsFit({}, channel({ type: 5 }))).toBe(true)
+    expect(pairKindsFit(null, channel({ type: 15 }))).toBe(true)
+  })
+
+  it("reads the bridge's features from its snapshot", () => {
+    expect(bridgeRelaysForums({ snapshot: { guilds: [], features: ['forums'] } })).toBe(true)
+    expect(bridgeRelaysForums({ snapshot: { guilds: [] } })).toBe(false)
+    expect(bridgeRelaysForums({ snapshot: [] })).toBe(false)
+    expect(bridgeRelaysForums(null)).toBe(false)
+  })
+
+  it('lists Discord and Harmony forums only on request', () => {
+    const guild = { id: 'g', name: 'G', icon: null, channels: [channel({ id: 'd1', name: 'general' }), channel({ id: 'd2', name: 'support', type: 15 })] }
+    expect(groupDiscordTextChannels(guild).flatMap((g) => g.channels.map((c) => c.id))).toEqual(['d1'])
+    expect(groupDiscordTextChannels(guild, { forums: true }).flatMap((g) => g.channels.map((c) => c.id))).toEqual(['d1', 'd2'])
+    const harmony = [{ id: 'h1', name: 'general', categoryName: null }, { id: 'h2', name: 'support', categoryName: null, forum: true }]
+    expect(groupHarmonyTextChannels(harmony, new Set()).flatMap((g) => g.channels.map((c) => c.id))).toEqual(['h1'])
+    expect(groupHarmonyTextChannels(harmony, new Set(), { forums: true }).flatMap((g) => g.channels.map((c) => c.id))).toEqual(['h1', 'h2'])
   })
 
   it('never matches a Harmony voice channel by name', () => {

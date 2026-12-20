@@ -124,6 +124,9 @@ jobs:
       - name: UI text in locale files
         run: npm run lint:i18n
 
+      - name: Names through DisplayName
+        run: npm run lint:names
+
   federation-type-check:
     name: Type Check (federation-backend)
     runs-on: ubuntu-latest
@@ -194,13 +197,13 @@ jobs:
     timeout-minutes: 30
     steps:
       # The stacks publish fixed ports inside Linux's ephemeral range (32768-60999): 54480 and
-      # 56480 (e2e/stack.sh), 55480-55492 (e2e/specs/livekit.ts), 54580-54581
-      # (e2e/federation/stack.sh). A client socket of an earlier step that drew one of them fails
-      # the publish with "address already in use" (2026-11-05 twice, 2026-11-10). Reserved ports
-      # are skipped by automatic assignment; explicit binds still take them. First step, before
-      # any connection.
+      # 56480-56481 (e2e/stack.sh), 55480-55492 (e2e/specs/livekit.ts), 54580-54581
+      # (e2e/federation/stack.sh), 54490, 54701-54702 and 56490-56491 (e2e/pair/pair.sh). A client
+      # socket of an earlier step that drew one of them fails the publish with "address already in
+      # use" (2026-11-05 twice, 2026-11-10, 2026-12-16). Reserved ports are skipped by automatic
+      # assignment; explicit binds still take them. First step, before any connection.
       - name: Reserve the stack ports
-        run: sudo sysctl -w net.ipv4.ip_local_reserved_ports=54480-56480
+        run: sudo sysctl -w net.ipv4.ip_local_reserved_ports=54480-56491
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
@@ -224,12 +227,14 @@ jobs:
   # journeys run the federation backend's HTTP app (e2e/specs/backend.ts); the bot
   # gateway journeys run bot-gateway (e2e/specs/botGateway.ts).
   # ----------------------------------------------------------------
-  # Eight shards on their own runners and stacks: 239 journeys on one worker took 31-33 min of
+  # Ten shards on their own runners and stacks: 239 journeys on one worker took 31-33 min of
   # a 40 min limit on 2026-10-20; with 1.9.1 a half (227 tests) ran past 30 min; with 1.9.3
   # (about 650) the second of three shards ran past 30 min on 2026-11-05; with 1.9.7 (819) the
   # second of five ran 24 min after 2-4 min of setup, and a 3 min stall carried it past 30 min
-  # on 2026-11-12. That run's timings put the longest of eight at 15 min. Each shard runs about
-  # an eighth, whole serial groups together. strategy.job-total is the length of the matrix.
+  # on 2026-11-12; with 1.9.10 (about 1200) the last of eight, which holds the voice calls,
+  # reached 30 min on 2026-12-16 with 148 of its 150 passed. That run's timings put the longest
+  # of ten at 21 min of tests. Each shard runs about a tenth, whole serial groups together.
+  # strategy.job-total is the length of the matrix.
   e2e-journeys:
     name: E2E Journeys (${{ matrix.shard }}/${{ strategy.job-total }})
     runs-on: ubuntu-latest
@@ -237,11 +242,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     steps:
       # Ports as in e2e-stack.
       - name: Reserve the stack ports
-        run: sudo sysctl -w net.ipv4.ip_local_reserved_ports=54480-56480
+        run: sudo sysctl -w net.ipv4.ip_local_reserved_ports=54480-56491
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
@@ -287,14 +292,20 @@ jobs:
   # Journeys across two instances (e2e/pair): a.test on the journey stack, b.test on a second
   # one, both federation backends and a TLS gateway between them. Their specs skip in E2E
   # Journeys, where the pair is down.
+  #
+  # E2E_PAIR_JOBS=1: pair.sh up makes each backend run its instance's federation jobs, which
+  # forum-federated.spec.ts needs; with it in the runner's environment that spec fails without
+  # such a pair where it would skip.
   e2e-pair:
     name: E2E Across Instances
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      E2E_PAIR_JOBS: "1"
     steps:
       # Ports as in e2e-stack; the second stack takes 54490 and 56490-56491, the backends 54701-54702.
       - name: Reserve the stack ports
-        run: sudo sysctl -w net.ipv4.ip_local_reserved_ports=54480-56480
+        run: sudo sysctl -w net.ipv4.ip_local_reserved_ports=54480-56491
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
@@ -305,17 +316,22 @@ jobs:
           cache-dependency-path: |
             package-lock.json
             federation-backend/package-lock.json
+            bot-gateway/package-lock.json
 
       - run: npm ci
 
       - run: npm ci
         working-directory: federation-backend
 
+      # bot-commands-federated.spec.ts runs a.test's bot-gateway (e2e/specs/botGateway.ts).
+      - run: npm ci
+        working-directory: bot-gateway
+
       - run: npm run e2e:up
       - run: npm run e2e:seed
       - run: bash e2e/pair/pair.sh up
 
-      - run: npx playwright test --project=journeys e2e/specs/play-together-federated.spec.ts
+      - run: npx playwright test --project=journeys e2e/specs/play-together-federated.spec.ts e2e/specs/forum-federated.spec.ts e2e/specs/drive-federated.spec.ts e2e/specs/drive-link-attach-federated.spec.ts e2e/specs/bot-commands-federated.spec.ts
         env:
           CI: true
 
@@ -348,7 +364,7 @@ jobs:
     steps:
       # Ports as in e2e-stack.
       - name: Reserve the stack ports
-        run: sudo sysctl -w net.ipv4.ip_local_reserved_ports=54480-56480
+        run: sudo sysctl -w net.ipv4.ip_local_reserved_ports=54480-56491
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
@@ -392,7 +408,7 @@ jobs:
     steps:
       # Ports as in e2e-stack.
       - name: Reserve the stack ports
-        run: sudo sysctl -w net.ipv4.ip_local_reserved_ports=54480-56480
+        run: sudo sysctl -w net.ipv4.ip_local_reserved_ports=54480-56491
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
