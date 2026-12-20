@@ -341,7 +341,7 @@ Sent when a member runs one of the bot's [slash commands](/build/commands). The 
 | `server_id` | UUID | |
 | `channel_id` | UUID | A thread's parent channel when run in a thread. |
 | `thread_id` | UUID or `null` | Thread the command was run in. A public answer goes there. |
-| `user` | object | The member: `id`, `username`, `display_name`, `avatar` (absolute URL, omitted when unset), `bot` (`false`). |
+| `user` | object | The member: `id`, `username`, `display_name`, `avatar` (absolute URL, omitted when unset), `bot` (`false`), `domain` (their instance) and `is_local` (`false` for a member of another instance, who runs the command from their copy of the server). |
 | `member` | object | `nickname` in this server or `null`, `roles` (role UUIDs), `permissions` (the permission names the member holds in the channel). |
 | `data.id` | UUID or `null` | Command ID; `null` when the command was deleted after the member ran it. |
 | `data.name` | string | Command name. |

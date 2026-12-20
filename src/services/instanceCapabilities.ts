@@ -31,6 +31,7 @@ export const KNOWN_CAPABILITIES = [
   'channel-host-flags',
   'following-import',
   'bot-commands',
+  'bot-commands-federation',
   'voice-announce',
   'member-directory',
   'signal-relay',

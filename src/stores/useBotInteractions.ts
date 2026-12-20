@@ -124,6 +124,8 @@ interface BotInteractionPush {
   reply?: BotInteractionReply | null
   reply_count?: number
   expires_in_ms?: number
+  /** An interaction on another instance: its bot, which no table here holds. */
+  bot?: BotCommandBot | null
 }
 
 export const useBotInteractionsStore = defineStore('botInteractions', () => {
@@ -231,6 +233,7 @@ export const useBotInteractionsStore = defineStore('botInteractions', () => {
   function applyPush(payload: BotInteractionPush) {
     const id = payload.id
     if (!id) return
+    if (payload.bot) userDataService.primeBots([payload.bot])
     let row = rows.value[id]
     if (!row) {
       if (!payload.channel_id || !payload.bot_id || !payload.status) return
@@ -405,6 +408,7 @@ export const useBotInteractionsStore = defineStore('botInteractions', () => {
     const remote = await getMyBotInteractions(ids)
     if (!remote) return
     const returned = new Set(remote.map((row) => row.id))
+    userDataService.primeBots(remote.flatMap((row) => (row.bot ? [row.bot] : [])))
     for (const row of remote) applyRow(row)
     for (const id of ids) if (!returned.has(id)) remove(id)
   }

@@ -53,13 +53,14 @@ vi.mock('@/composables/useFrequentEmojis', () => ({ useFrequentEmojis: () => ({ 
 vi.mock('@/composables/useUserData', () => ({ useUserData: () => ({ getUserDisplayName: () => ({ value: 'Unknown User' }) }) }))
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ session: { user: { id: 'uid-1' } } }) }))
 vi.mock('@/stores/photoDetailsSettings', () => ({ usePhotoDetailsSettingsStore: () => ({ keepByDefault: false, ready: async () => {} }) }))
-vi.mock('@/stores/useServerChannel', () => ({
-  useServerChannelStore: () => ({
-    channels: [{ id: '11111111-1111-4111-8111-111111111111', server_id: 'server-1', type: 0, name: 'general' }],
-    currentServerId: 'server-1',
-    currentChannelId: null,
-  }),
+const serverStore = vi.hoisted(() => ({
+  channels: [{ id: '11111111-1111-4111-8111-111111111111', server_id: 'server-1', type: 0, name: 'general' }],
+  servers: [{ id: 'server-1', is_local_server: true }] as Array<{ id: string; is_local_server: boolean }>,
+  currentServer: null,
+  currentServerId: 'server-1',
+  currentChannelId: null,
 }))
+vi.mock('@/stores/useServerChannel', () => ({ useServerChannelStore: () => serverStore }))
 vi.mock('@/stores/useInstanceSettings', () => ({
   useInstanceSettingsStore: () => ({ settings: { maxMessageLength: 2000, maxMediaAttachmentsPerPost: 10 } }),
 }))
@@ -123,7 +124,7 @@ const mountInput = (props: Record<string, unknown>) => mount(MessageInput, {
   global: { mocks: { $t: (key: string) => key } },
 })
 
-const target = () => suggest.config!.botCommandTarget!() as { channelId: string; threadId: string | null } | null
+const target = () => suggest.config!.botCommandTarget!() as { channelId: string; threadId: string | null; remote: boolean } | null
 
 beforeEach(() => {
   suggest.config = null
@@ -134,16 +135,26 @@ describe('MessageInput bot commands', () => {
   // useAutoSuggest.isBotCommandTarget refuses the draft id ('draft:<parent>').
   it('names the channel, or the thread and its channel, and nothing in a DM', () => {
     mountInput({ channelId: CHANNEL })
-    expect(target()).toEqual({ channelId: CHANNEL, threadId: null })
+    expect(target()).toEqual({ channelId: CHANNEL, threadId: null, remote: false })
 
     mountInput({ threadId: THREAD, threadChannelId: CHANNEL })
-    expect(target()).toEqual({ channelId: CHANNEL, threadId: THREAD })
+    expect(target()).toEqual({ channelId: CHANNEL, threadId: THREAD, remote: false })
 
     mountInput({ conversationId: '33333333-3333-4333-8333-333333333333' })
     expect(target()).toBeNull()
 
     mountInput({ threadId: `draft:${THREAD}`, threadChannelId: CHANNEL })
-    expect(target()).toEqual({ channelId: CHANNEL, threadId: `draft:${THREAD}` })
+    expect(target()).toEqual({ channelId: CHANNEL, threadId: `draft:${THREAD}`, remote: false })
+  })
+
+  it('marks a channel of a copy of a server hosted elsewhere', () => {
+    serverStore.servers = [{ id: 'server-1', is_local_server: false }]
+    try {
+      mountInput({ channelId: CHANNEL })
+      expect(target()).toEqual({ channelId: CHANNEL, threadId: null, remote: true })
+    } finally {
+      serverStore.servers = [{ id: 'server-1', is_local_server: true }]
+    }
   })
 
   it('swaps the text field for the options bar while a bot command is open', async () => {

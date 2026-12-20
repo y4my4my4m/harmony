@@ -1,3 +1,4 @@
+import { interactionMetadata } from './interactionLine.js';
 import { randomUUID } from 'crypto';
 import { getSupabaseClient } from '../config/supabase.js';
 import { logger } from '../utils/logger.js';
@@ -4187,6 +4188,8 @@ export class ActivityProcessor {
       ? await resolveMessageInChannel(supabase, object.inReplyTo, channelId)
       : null;
     const content = await this.channelMessageContent(object, actorUrl, author.kind === 'bot');
+    // The slash command a bot's answer follows (interactionLine.ts).
+    const interaction = author.kind === 'bot' ? await interactionMetadata(object['harmony:interaction']) : null;
 
     const stub = threadRef && thread?.status === 'absent'
       ? await openStubThread(supabase, {
@@ -4215,6 +4218,7 @@ export class ActivityProcessor {
         ap_id: object.id,
         from_domain: new URL(actorUrl).hostname,
         ...remoteAuthorMetadata(author),
+        ...(interaction ? { interaction } : {}),
       },
     });
     if (error) {

@@ -536,6 +536,7 @@ async function submit() {
       commandId: command.command.id,
       path: command.path,
       options: botOptionValues(command.options, fields),
+      remote: command.remote,
     })
     interactions.addInvoked({
       result,

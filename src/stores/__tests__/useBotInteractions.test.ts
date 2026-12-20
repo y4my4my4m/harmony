@@ -221,6 +221,23 @@ describe('useBotInteractions', () => {
     expect(store.rows[ID2]).toBeUndefined()
   })
 
+  it('primes the bot of an interaction on another instance, from a push and from a resync', async () => {
+    const store = useBotInteractionsStore()
+    const remoteBot = { id: 'b0000000-0000-4000-8000-0000000000ff', username: 'pokebot', display_name: 'PokéBot', avatar_url: 'https://peer.test/p.png' }
+    primeBots.mockClear()
+    push({ id: ID2, bot_id: remoteBot.id, bot: remoteBot, channel_id: CHANNEL, thread_id: null, command_name: 'catch', status: 'deferred' })
+    expect(primeBots).toHaveBeenCalledWith([remoteBot])
+    primeBots.mockClear()
+    getMine.mockResolvedValueOnce([{
+      id: ID2, bot_id: remoteBot.id, bot: remoteBot, channel_id: CHANNEL, thread_id: null, command_name: 'catch',
+      status: 'responded', error: null, ephemeral: true, response_message_id: null,
+      replies: [reply('r1', 'Caught!')], respond_in_ms: 0, expires_in_ms: 600_000,
+    }])
+    await store.resync([ID2])
+    expect(primeBots).toHaveBeenCalledWith([remoteBot])
+    expect(interactionPhase(store.rows[ID2])).toBe('replied')
+  })
+
   it('a failed resync keeps the rows', async () => {
     const store = useBotInteractionsStore()
     invoke(store)

@@ -292,6 +292,8 @@ On the host, a post a message opens settles with that message, which may be anot
 | `POST /api/livekit/federated-token` | LiveKit token for a federated direct-message call (see [Voice](#voice)) |
 | `POST /api/federation/activities/ticket` | Ticket to this instance's activity relay, for a player of another instance (see [Play together](#play-together)) |
 | `POST /api/federation/activities/start` | Starts an activity in a channel of a server hosted here, for a member of another instance (see [Play together](#play-together)) |
+| `POST /api/federation/bot-commands/list`, `/invoke` | A server's slash commands and their invocation, for a member of another instance (see [Bot commands](#bot-commands)) |
+| `POST /api/federation/bot-commands/interaction` | The state of a command a local account ran on a server hosted elsewhere, from that server's `Group` (see [Bot commands](#bot-commands)) |
 
 Except `featured`, collections requested without a page parameter answer with `totalItems` and `first`. Account collections page with `?cursor=start&limit=<n>` (default 20, at most 100) and link `next` by cursor. Post and server collections page with `?page=<n>`.
 
@@ -910,6 +912,23 @@ A member on another instance hears of moderation from the server's Group. The ho
 A move and a disconnect are delivered once and retried for a short while, since the move's admission expires; a state change is retried as any delivery. Channels are named by their id under the Group. This is not ActivityPub's `Move`, which migrates an account.
 
 A receiver accepts them only from the Group of a server it mirrors (`servers.ap_id`, exact, the signing key the Group's), for an account of its own that is an accepted member of its copy, naming voice channels of that copy. It refuses anything else and stores nothing. It tells the member's client as the host tells its own: a move or disconnect as `voice:moved` on the member's user channel, a state stored in the copy, where the copy's rosters and the member's controls read it. Harmony before 1.8.4 ignores them.
+
+## Bot commands
+
+A bot's slash commands run on the instance hosting its server. A member of another instance lists and runs them through their own instance, which asks the host; the host answers that member as it answers its own, with the member's permissions there.
+
+**On the host**, signed by the member's actor (the body's `actor` must be the signer):
+
+- `POST /api/federation/bot-commands/list` `{v: 1, actor, channel, thread?}` answers `{v, commands}`: each command's `id`, `name`, `description`, `options` and `bot` (`id`, `username`, `display_name`, an absolute `avatar_url` or `null`), as the host's own app lists them.
+- `POST /api/federation/bot-commands/invoke` `{v: 1, actor, channel, thread?, command, path, options}` answers `{v, id, respondInMs, expiresInMs}`. A `USER` option is an actor URL; the host reads its profile of that account, and refuses one it holds none of with `BOT_COMMAND_INVALID_OPTION:<name>`.
+
+`channel` is the channel's URL under its `Group` (`https://<host>/servers/<server>/channels/<channel>`); `thread` is the thread's `id` (its `ap_id`, or `https://<instance>/threads/<uuid>` on the instance that opened it). Refusals are `{error}`: `BAD_REQUEST`, `UNSUPPORTED_VERSION` and `BOT_COMMAND_INVALID_OPTION[:name]` with 400, `SIGNATURE` with 401, `FEDERATION_OFF`, `NOT_FOUND` and every other `BOT_COMMAND_<code>` of the host with 403, `RATE_LIMITED`, `BOT_COMMAND_RATE_LIMITED:<s>` and `BOT_COMMAND_SLOWMODE:<s>` with 429.
+
+**The answer.** Each change of the interaction's status, error, replies or answering message goes to `POST https://<member's instance>/api/federation/bot-commands/interaction`, signed by the server's `Group`, as `{v: 1, actor: <Group>, interaction}`: `id`, `server`, `channel`, `actor` (the member), `bot`, `command`, `status`, `error`, `ephemeral`, `response` (the answering message's `https://<host>/messages/<uuid>`, or `null`), `replies` (each `id`, `content` as `harmony:rawContent` carries a message's, `created_at`, `edited_at`), `respondInMs`, `expiresInMs` and `revision`, which grows with every change. The receiver takes it only for an interaction it started, from the `Group` of the server it belongs to, and keeps the highest revision; an older one is answered 202 and changes nothing. A failed delivery is retried as any other.
+
+**The public answer** is the bot's channel message, sent by the `Group` as every bot message is. Its `Note` carries `harmony:interaction` `{id, name, actor, followup?}`: the interaction, the command as typed, and the invoker's actor URL. A receiver heads the message "<invoker> used /<name>" with the account it holds for `actor`, and "Someone used /<name>" without one.
+
+The member's instance asks only a host whose NodeInfo names Harmony 1.9.10 or later, and reads a host answering 404 as one that has no bot commands across instances. `/instance-info` lists `bot-commands-federation` among its capabilities.
 
 ## Play together
 

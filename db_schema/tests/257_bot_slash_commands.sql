@@ -679,7 +679,8 @@ SELECT is((SELECT (v - 'data' - 'member' - 'created_at' - 'respond_by' - 'expire
                              'server_id', 'f2572000-0000-0000-0000-000000000001',
                              'channel_id', 'f2573000-0000-0000-0000-000000000001', 'thread_id', NULL,
                              'user', jsonb_build_object('id', '22222222-0000-0000-0000-000000000002', 'username', 'bob',
-                                                        'display_name', 'Bob', 'bot', false)),
+                                                        'display_name', 'Bob', 'bot', false,
+                                                        'domain', 'localhost', 'is_local', true)),
           'the event names the invoker and the room');
 SELECT is((SELECT v -> 'member' -> 'roles' FROM out257 WHERE k = 'event'), '["f2574000-0000-0000-0000-000000000001"]'::jsonb,
           'member.roles lists the invoker''s roles without @everyone');

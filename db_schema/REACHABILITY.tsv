@@ -143,13 +143,13 @@ batch_set_instance_config	definer	boolean	authenticated+service_role	client	rpc 
 before_user_created_hook	definer	jsonb	-	nothing	nothing references it
 begin_account_move	definer	jsonb	authenticated+service_role	client	rpc in federation-backend/src/routes/accountMigration.ts
 begin_channel_history_view	definer	timestamp with time zone	authenticated+service_role	client	rpc in src/services/channelHistoryCutoff.ts
-bot_channel_access	definer	text	service_role	client	called by bot_interaction_resolved, claim_bot_interactions, get_channel_bot_commands, +1
+bot_channel_access	definer	text	service_role	client	called by bot_interaction_resolved, claim_bot_interactions, get_channel_bot_commands_as, +1
 bot_channel_bits	invoker	bigint	service_role	client	called by bot_update_thread, bridge_forum_checked, bridge_import_thread
-bot_command_caller_state	definer	record	-	client	called by get_channel_bot_commands, invoke_bot_command
+bot_command_caller_state	definer	record	-	client	called by get_channel_bot_commands_as, invoke_bot_command_as
 bot_command_json	invoker	jsonb	-	client	called by bot_command_upsert, get_bot_commands
 bot_command_name	invoker	text	-	client	called by bot_command_upsert, bot_command_upsert_row, bot_commands_replace
 bot_command_number	invoker	numeric	-	client	called by bot_command_options
-bot_command_options	definer	jsonb	-	client	called by invoke_bot_command
+bot_command_options	definer	jsonb	-	client	called by invoke_bot_command_as
 bot_command_upsert	definer	jsonb	service_role	client	rpc in bot-gateway/src/api/BotRestAPI.ts
 bot_command_upsert_row	definer	record	-	client	called by bot_command_upsert, bot_commands_replace
 bot_commands_replace	definer	jsonb	service_role	client	rpc in bot-gateway/src/api/BotRestAPI.ts
@@ -163,11 +163,13 @@ bot_interaction_content	definer	jsonb	-	client	called by bot_interaction_ack, bo
 bot_interaction_error	invoker	text	-	client	called by bot_interaction_fail, bot_interaction_record
 bot_interaction_event	definer	jsonb	-	client	called by claim_bot_interactions
 bot_interaction_fail	definer	void	service_role	client	rpc in bot-gateway/src/gateway/InteractionPoller.ts
-bot_interaction_ms	invoker	bigint	-	client, trigger	called by bot_interaction_push, get_my_bot_interactions, invoke_bot_command
+bot_interaction_ms	invoker	bigint	-	client, trigger	called by bot_interaction_push, get_my_bot_interactions, invoke_bot_command_as, +1
 bot_interaction_push	definer	trigger	-	trigger	trigger public.bot_interactions AFTER UPDATE (z_bot_interactions_push)
 bot_interaction_record	definer	void	service_role	client	rpc in bot-gateway/src/api/BotRestAPI.ts
+bot_interaction_remote	definer	trigger	-	trigger	trigger public.bot_interactions AFTER UPDATE (z_bot_interactions_remote)
 bot_interaction_reply	definer	jsonb	service_role	client	rpc in bot-gateway/src/api/BotRestAPI.ts
 bot_interaction_resolved	definer	jsonb	-	client	called by bot_interaction_event
+bot_interaction_revision	invoker	trigger	-	trigger	trigger public.bot_interactions BEFORE UPDATE (z_bot_interactions_revision)
 bot_is_integration	definer	boolean	authenticated+service_role	policy, trigger	policy public.bot_server_permissions SELECT on Server members can view bot permissions
 bot_is_managed_bridge	definer	boolean	authenticated+service_role	client, trigger	called by guard_bridge_bot_client_write, guard_bridge_bot_token_client_write, rotate_bot_token
 bot_permission_mask	invoker	bigint	-	client	called by bot_command_upsert_row, bot_commands_replace, bot_install_mask
@@ -308,7 +310,7 @@ can_see_sticker	definer	boolean	anon+authenticated+service_role	policy	policy pu
 can_send_to_topic	definer	boolean	authenticated+service_role	policy	policy realtime.messages INSERT on authenticated_users_can_send
 can_subscribe_to_topic	definer	boolean	anon+authenticated+service_role	policy	policy realtime.messages SELECT on authenticated_users_can_receive
 can_track_on_topic	definer	boolean	authenticated+service_role	policy	policy realtime.messages INSERT on authenticated_users_can_send
-can_view_channel	definer	boolean	service_role	client, policy, trigger	rpc in federation-backend/src/activities/federationRoutes.ts, federation-backend/src/services/ServerDiscoveryService.ts
+can_view_channel	definer	boolean	service_role	client, policy, trigger	rpc in federation-backend/src/activities/federationRoutes.ts, federation-backend/src/botCommands/federationRoutes.ts, federation-backend/src/services/ServerDiscoveryService.ts
 can_write_sticker_object	definer	boolean	authenticated+service_role	policy	policy storage.objects DELETE on Sticker writers delete stickers, storage.objects INSERT on Sticker writers upload stickers, storage.objects SELECT on Sticker writers read stickers
 cancel_device_pairing_request	definer	boolean	authenticated+service_role	client	rpc in src/services/encryption/DeviceIdentityService.ts
 cancel_my_account_redirect	definer	jsonb	authenticated+service_role	client	rpc in federation-backend/src/routes/accountMigration.ts
@@ -648,12 +650,13 @@ get_bot_channel_access	definer	jsonb	authenticated+service_role	client	rpc in sr
 get_bot_commands	definer	jsonb	service_role	client	rpc in bot-gateway/src/api/BotRestAPI.ts
 get_bot_profile	definer	jsonb	authenticated+service_role	client	rpc in src/services/botProfileService.ts, src/services/userDataService.ts
 get_channel_bot_commands	definer	jsonb	authenticated+service_role	client	rpc in src/services/botCommandService.ts
+get_channel_bot_commands_as	definer	jsonb	service_role	client	rpc in federation-backend/src/botCommands/federationRoutes.ts
 get_channel_server_id	invoker	uuid	service_role	trigger	called by index_message_row
 get_conversation_context	invoker	jsonb	anon+authenticated+service_role	http anon	nothing references it
 get_conversation_encryption_status	invoker	jsonb	service_role	service key	nothing references it
 get_conversation_participants	invoker	TABLE(user_id uuid, role text, joined_at timestamp with time zone, is_muted boolean, last_read_at timestamp with time zone)	service_role	service key	nothing references it
 get_conversation_thread	invoker	jsonb	service_role	service key	nothing references it
-get_current_profile_id	definer	uuid	anon+authenticated+service_role	client, policy, trigger	policy public.ap_activities SELECT on Users can view their own activities, public.bot_audit_log SELECT on bot_audit_log_select_owner, public.bot_commands SELECT on bot_commands_select_owner, +202
+get_current_profile_id	definer	uuid	anon+authenticated+service_role	client, policy, trigger	policy public.ap_activities SELECT on Users can view their own activities, public.bot_audit_log SELECT on bot_audit_log_select_owner, public.bot_commands SELECT on bot_commands_select_owner, +203
 get_current_user_profile_id	definer	uuid	anon+authenticated+service_role	client	called by search_messages
 get_custom_status	definer	jsonb	service_role	service key	nothing references it
 get_default_channel	definer	uuid	service_role	client, trigger	called by ban_server_member, handle_member_join_system_message, handle_member_leave_system_message, +2
@@ -848,6 +851,7 @@ instance_server_member_leaves	definer	boolean	service_role	client, trigger	calle
 instance_set_server_blocked	definer	jsonb	authenticated+service_role	client	rpc in src/services/instanceServerTools.ts
 instance_set_server_media_hidden	definer	boolean	authenticated+service_role	client	rpc in src/services/instanceServerTools.ts
 invoke_bot_command	definer	jsonb	authenticated+service_role	client	rpc in src/services/botCommandService.ts
+invoke_bot_command_as	definer	jsonb	service_role	client	rpc in federation-backend/src/botCommands/federationRoutes.ts
 is_active_instance_staff	definer	boolean	service_role	client	called by admin_get_webhook_settings, admin_list_outgoing_webhooks, admin_set_outgoing_webhook_active, +2
 is_author_suspended	definer	boolean	service_role	service key	nothing references it
 is_conversation_participant	definer	boolean	anon+authenticated+service_role	client, policy	policy public.conversation_participants SELECT on conversation_participants_select_policy, public.dm_call_participants SELECT on dm_call_participants_select_participant, public.message_heads SELECT on message_heads_select_visible
@@ -1052,7 +1056,7 @@ purge_following_imports	definer	integer	service_role	client	rpc in federation-ba
 purge_processed_ap_activities	definer	integer	service_role	cron	cron 0 3 * * * (activitypub-cleanup-old-activities)
 purge_signup_ledger	definer	void	service_role	cron	cron 17 * * * * (signup-ledger-purge)
 purge_stale_invites	definer	integer	service_role	cron	cron 20 4 * * * (purge-stale-invites)
-queue_federation_job	definer	uuid	service_role	client, trigger	called by admin_drive_remove_file, apply_account_move, drive_delete_files, +56
+queue_federation_job	definer	uuid	service_role	client, trigger	called by admin_drive_remove_file, apply_account_move, bot_interaction_remote, +57
 queue_message_media_cleanup	definer	trigger	service_role	trigger	trigger public.messages AFTER DELETE/UPDATE (z_messages_media_cleanup)
 queue_message_poll_federation	definer	void	service_role	client	called by end_federated_message_poll, end_message_poll, record_federated_message_poll_vote, +1
 queue_outgoing_webhook_ping	definer	uuid	service_role	client	called by create_outgoing_webhook, outgoing_webhook_probes, test_outgoing_webhook, +1
@@ -1101,6 +1105,7 @@ register_recovery_key	definer	recovery_key_metadata	authenticated+service_role	c
 rehost_emoji	definer	emojis	service_role	client	rpc in federation-backend/src/routes/adminEmojis.ts
 remote_activity_session_end	definer	boolean	service_role	client	rpc in federation-backend/src/activities/remoteSessions.ts
 remote_activity_session_json	definer	jsonb	service_role	client	called by activity_session_start, get_activity_session, get_activity_sessions
+remote_bot_interaction_push	definer	trigger	-	trigger	trigger public.remote_bot_interactions AFTER INSERT/UPDATE (z_remote_bot_interactions_push)
 remote_engagement_figure	invoker	integer	service_role	trigger	called by apply_remote_engagement_counts, update_post_reaction_counts, update_post_reblog_count, +1
 remove_activity_package	definer	boolean	service_role	client	rpc in federation-backend/src/activities/packageRoutes.ts
 remove_emoji	definer	void	authenticated+service_role	client	rpc in src/services/InstanceEmojiAdminService.ts, src/services/UserEmojiService.ts, src/services/emojiService.ts

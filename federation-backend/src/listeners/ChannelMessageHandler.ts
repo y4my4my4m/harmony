@@ -9,6 +9,7 @@
  * - Delete: Message deletion
  */
 
+import { withInteractionActors } from '../activitypub/interactionLine.js';
 import { getSupabaseClient } from '../config/supabase.js';
 import { DeliveryQueue, type DeliverySigner } from '../activitypub/DeliveryQueue.js';
 import { logger } from '../utils/logger.js';
@@ -95,6 +96,7 @@ export async function handleChannelMessageFederation(
     await withParentObjectIds(supabase, [message]);
     await withDriveLinkFiles(supabase, [message]);
     await withCardActors(supabase, [message]);
+    await withInteractionActors(supabase, [message]);
     await withMessagePolls(supabase, [message]);
 
     const { data: server } = await supabase
@@ -343,6 +345,7 @@ export async function handleChannelMessageUpdate(
     await withParentObjectIds(supabase, [message]);
     await withDriveLinkFiles(supabase, [message]);
     await withCardActors(supabase, [message]);
+    await withInteractionActors(supabase, [message]);
     await withMessagePolls(supabase, [message]);
 
     const { data: server } = await supabase

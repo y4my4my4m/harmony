@@ -882,7 +882,12 @@ const updateText = (newText: string, cursorPosition?: number) => {
 const botCommandTarget = (): BotCommandTarget | null => {
   if (props.conversationId) return null;
   const channelId = props.threadId ? props.threadChannelId : props.channelId;
-  return channelId ? { channelId, threadId: props.threadId || null } : null;
+  if (!channelId) return null;
+  const channel = serverChannelStore.channels.find(c => c.id === channelId);
+  const server = serverChannelStore.servers.find(s => s.id === (channel?.server_id ?? props.serverId))
+    ?? serverChannelStore.currentServer;
+  const remote = channel?.is_remote === true || server?.is_local_server === false;
+  return { channelId, threadId: props.threadId || null, remote };
 };
 // '#' channel autocomplete only in server channels - in DMs '#' is plain text.
 const autoSuggest = useAutoSuggest(richEditorRef, getCurrentText, updateText, {

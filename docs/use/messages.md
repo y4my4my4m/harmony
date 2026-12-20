@@ -23,7 +23,7 @@ Type in the composer at the bottom of the channel and send:
 
 ## Bot commands
 
-Bots added to a server can offer their own slash commands. They are listed under `/` in the server's text channels and threads, with the bot's avatar and name, where the bot can post and you hold the permissions the command asks for. Encrypted channels and direct messages have none.
+Bots added to a server can offer their own slash commands. They are listed under `/` in the server's text channels and threads, with the bot's avatar and name, where the bot can post and you hold the permissions the command asks for. Encrypted channels and direct messages have none. In a server hosted on another Harmony instance, its bots' commands come from that instance and run there, as they do for its own members; that instance needs Harmony 1.9.10 or later.
 
 - Pick a command and fill in its options in the bar above the composer: text, numbers, true or false, a choice from a list, a member, a channel or a role. Required options are marked. Enter or the send button runs it; Escape closes the bar.
 - Until the bot answers, a line only you see reads "You used /weather · Weatherbot is thinking…".

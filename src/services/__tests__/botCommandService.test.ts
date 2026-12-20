@@ -1,14 +1,15 @@
 /**
  * botCommandService: P0001 refusals map to typed errors, lists are cached 60 s per channel and
  * thread and dropped on a server bot change, subcommands flatten to their paths, and an
- * instance without the 'bot-commands' capability gets no call.
+ * instance without the 'bot-commands' capability gets no call. A channel of a copy lists and
+ * invokes through this instance's /bot-commands/remote, which asks the server's host.
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const capability = vi.hoisted(() => ({ on: true }))
 vi.mock('@/services/instanceCapabilities', () => ({
-  hasCapability: (name: string) => name === 'bot-commands' && capability.on,
+  hasCapability: (name: string) => (name === 'bot-commands' || name === 'bot-commands-federation') && capability.on,
 }))
 
 import { supabase } from '@/supabase'
@@ -193,5 +194,50 @@ describe('flattenBotCommands', () => {
       ['bridge link add', ['link', 'add'], ['channel'], 'Links'],
       ['bridge link remove', ['link', 'remove'], [], 'Remove a link'],
     ])
+  })
+})
+
+describe('channels of copies', () => {
+  const fetchMock = vi.fn()
+  const answer = (status: number, body: unknown) => new Response(JSON.stringify(body), { status })
+
+  beforeEach(() => {
+    fetchMock.mockReset()
+    vi.stubGlobal('fetch', fetchMock)
+    ;(supabase.auth.getSession as unknown as ReturnType<typeof vi.fn>)
+      .mockResolvedValue({ data: { session: { access_token: 'tok' } }, error: null })
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('lists through /bot-commands/remote/list with the session, cached apart from a local list', async () => {
+    fetchMock.mockResolvedValueOnce(answer(200, { commands: [weather] }))
+    expect(await getChannelBotCommands(CHANNEL, THREAD, true)).toEqual([weather])
+    const [url, init] = fetchMock.mock.calls[0]
+    expect(String(url)).toMatch(/\/api\/federation\/bot-commands\/remote\/list$/)
+    expect(init.headers.Authorization).toBe('Bearer tok')
+    expect(JSON.parse(init.body)).toEqual({ channel: CHANNEL, thread: THREAD })
+    expect(await getChannelBotCommands(CHANNEL, THREAD, true)).toEqual([weather])
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(rpc).not.toHaveBeenCalled()
+  })
+
+  it('invokes through /bot-commands/remote/invoke', async () => {
+    fetchMock.mockResolvedValueOnce(answer(200, { id: 'i1', respond_in_ms: 6000, expires_in_ms: 900000 }))
+    const result = await invokeBotCommand({ channelId: CHANNEL, threadId: null, commandId: weather.id, path: [], options: { city: 'Oslo' }, remote: true })
+    expect(result).toEqual({ id: 'i1', respond_in_ms: 6000, expires_in_ms: 900000 })
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ channel: CHANNEL, thread: null, command: weather.id, path: [], options: { city: 'Oslo' } })
+    expect(rpc).not.toHaveBeenCalled()
+  })
+
+  it('maps the host\'s refusals to the bar\'s errors', async () => {
+    const invoke = () => invokeBotCommand({ channelId: CHANNEL, threadId: null, commandId: weather.id, path: [], options: {}, remote: true })
+    fetchMock.mockResolvedValueOnce(answer(429, { error: 'BOT_COMMAND_SLOWMODE:4' }))
+    await expect(invoke()).rejects.toMatchObject({ code: 'slowmode', seconds: 4 })
+    fetchMock.mockResolvedValueOnce(answer(502, { error: 'HOST_UNSUPPORTED' }))
+    await expect(invoke()).rejects.toMatchObject({ code: 'unavailable' })
+    fetchMock.mockRejectedValueOnce(new TypeError('offline'))
+    await expect(invoke()).rejects.toMatchObject({ code: 'failed' })
   })
 })

@@ -63,6 +63,7 @@ import pushRelayRouter from './routes/pushRelay.js';
 import activityFrameRouter, { assetOrigin } from './activities/frame.js';
 import { adminActivitiesRouter, packageFilesRouter } from './activities/packageRoutes.js';
 import activityFederationRouter from './activities/federationRoutes.js';
+import botCommandsFederationRouter from './botCommands/federationRoutes.js';
 import { ActivityRelay, isRelayUpgrade } from './activities/relay.js';
 import { reapActivitySessions, supabaseRelayDeps } from './activities/relayDeps.js';
 import { sendDueActivityNotices } from './activities/notices.js';
@@ -160,6 +161,8 @@ export function createApp(): Application {
   app.use('/api/federation/activities', activityFrameRouter);
   app.use('/activities', activityFederationRouter);
   app.use('/api/federation/activities', activityFederationRouter);
+  app.use('/bot-commands', botCommandsFederationRouter);
+  app.use('/api/federation/bot-commands', botCommandsFederationRouter);
   app.use('/activities', packageFilesRouter);
   app.use('/api/federation/activities', packageFilesRouter);
   app.use('/admin/activities', adminActivitiesRouter);

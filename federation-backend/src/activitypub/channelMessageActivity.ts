@@ -20,6 +20,7 @@ import { HARMONY_AUTHOR, wireGroupAuthor, type GroupAuthor } from './groupAuthor
 import { contentWithCardActors } from '../utils/cardUsers.js';
 import { groupIdOf, hostServerId, type GroupRow } from './groupId.js';
 import { contentWithDriveFiles } from './driveLinkFiles.js';
+import { harmonyInteraction } from './interactionLine.js';
 
 /**
  * The Note id of a stored message: the id another instance sent it under (metadata.ap_id), else
@@ -46,6 +47,25 @@ export async function withParentObjectIds(supabase: any, rows: any[]): Promise<v
     if (m?.reply_to) m.reply_to_ap_id = apIds.get(m.reply_to);
     if (m?.thread_parent_message_id) m.thread_parent_ap_id = apIds.get(m.thread_parent_message_id);
   }
+}
+
+/**
+ * Content parts as they cross to another instance: emoji URLs absolute, attachments as the
+ * audience's capability URLs, card accounts as actor URLs (utils/cardUsers.ts withCardActors).
+ */
+export function federatedContentParts(content: any, cardActors: unknown, audience: string): any {
+  if (!Array.isArray(content)) return content;
+  return federateContentParts(withoutPollParts(contentWithCardActors(content, cardActors as any)), audience).map((item: any) => {
+    if (item.type === 'emoji' && item.emoji?.url) {
+      let emojiUrl = item.emoji.url;
+      if (!emojiUrl.startsWith('http://') && !emojiUrl.startsWith('https://')) {
+        const baseUrl = config.PUBLIC_SUPABASE_URL || config.SUPABASE_URL;
+        emojiUrl = emojiUrl.startsWith('/') ? `${baseUrl}${emojiUrl}` : `${baseUrl}/${emojiUrl}`;
+      }
+      return { ...item, emoji: { ...item.emoji, url: emojiUrl } };
+    }
+    return item;
+  });
 }
 
 /**
@@ -94,27 +114,7 @@ export function channelMessageActivity(
     ...fileAttachmentsToAp(content, audience),
   ];
 
-  // Emoji URLs become absolute; attachments carry the audience's capability URLs; card accounts
-  // are actor URLs (message.card_actors, utils/cardUsers.ts withCardActors).
-  const federatedContent = Array.isArray(content)
-    ? federateContentParts(withoutPollParts(contentWithCardActors(content, message.card_actors)), audience).map((item: any) => {
-        if (item.type === 'emoji' && item.emoji?.url) {
-          let emojiUrl = item.emoji.url;
-          if (!emojiUrl.startsWith('http://') && !emojiUrl.startsWith('https://')) {
-            const baseUrl = config.PUBLIC_SUPABASE_URL || config.SUPABASE_URL;
-            emojiUrl = emojiUrl.startsWith('/') ? `${baseUrl}${emojiUrl}` : `${baseUrl}/${emojiUrl}`;
-          }
-          return {
-            ...item,
-            emoji: {
-              ...item.emoji,
-              url: emojiUrl
-            }
-          };
-        }
-        return item;
-      })
-    : content;
+  const federatedContent = federatedContentParts(content, message.card_actors, audience);
 
   let inReplyTo: string | undefined;
   if (message.reply_to) {
@@ -152,6 +152,7 @@ export function channelMessageActivity(
         'parentMessageId': 'harmony:parentMessageId',
         'voiceMessage': 'harmony:voiceMessage',
         'poll': 'harmony:poll',
+        'interaction': 'harmony:interaction',
       },
     ],
     id: activityType === 'Update' ? `${activityId}/updates/${Date.now()}` : activityId,
@@ -197,6 +198,9 @@ export function channelMessageActivity(
       ...(voiceHarmony ? { 'harmony:voiceMessage': voiceHarmony } : {}),
 
       ...(poll ? { 'harmony:poll': harmonyPollExtension(poll) } : {}),
+
+      // The slash command a bot's answer follows (interactionLine.ts).
+      ...(groupAuthor?.kind === 'bot' && harmonyInteraction(message) ? { 'harmony:interaction': harmonyInteraction(message) } : {}),
     },
 
     // Addressing - to server members

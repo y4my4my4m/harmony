@@ -9,6 +9,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- **Bot commands work in servers hosted on other instances.** In a server you joined from another
+  Harmony instance, typing `/` lists its bots' commands, and running one works as it does for that
+  instance's own members: the bot answers you, privately or in the channel under "*your name* used
+  /catch". Before, the list was empty there and `/catch` went out as text. Bots see which instance
+  you are on. Both instances need 1.9.10.
 - **Forum channels.** **Create channel** offers **Forum**: a channel of posts, each with a title, up
   to five tags and a first message (images, files, GIFs and stickers included), and its own replies.
   Posts are listed by latest activity or by date posted, as a list or a gallery of their first

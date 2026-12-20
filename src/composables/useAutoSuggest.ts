@@ -95,6 +95,8 @@ export interface AutoSuggestConfig {
 export interface BotCommandTarget {
   channelId: string;
   threadId: string | null;
+  /** A channel of a copy: its commands are the host's. */
+  remote?: boolean;
 }
 
 /** A bot command picked from the '/' list, waiting for its option values. */
@@ -106,6 +108,7 @@ export interface ActiveBotCommand {
   bot: BotCommandBot;
   channelId: string;
   threadId: string | null;
+  remote: boolean;
 }
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -691,7 +694,7 @@ export function useAutoSuggest(
     const target = finalConfig.botCommandTarget?.() ?? null;
     return isBotCommandTarget(target) ? target : null;
   };
-  const botTargetKey = (target: BotCommandTarget) => `${target.channelId}:${target.threadId ?? ''}`;
+  const botTargetKey = (target: BotCommandTarget) => `${target.channelId}:${target.threadId ?? ''}${target.remote ? ':remote' : ''}`;
 
   // Asked on every '/' keystroke; botCommandService answers from its 60 s cache.
   /**
@@ -717,7 +720,7 @@ export function useAutoSuggest(
   const loadBotCommands = (target: BotCommandTarget) => {
     const key = botTargetKey(target);
     const request = ++botCommandsRequest;
-    void getChannelBotCommands(target.channelId, target.threadId).then((commands) => {
+    void getChannelBotCommands(target.channelId, target.threadId, target.remote === true).then((commands) => {
       if (request !== botCommandsRequest) return;
       botCommands.value = { key, items: flattenBotCommands(commands) };
     });
@@ -1197,6 +1200,7 @@ export function useAutoSuggest(
           bot: item.command.bot,
           channelId: target.channelId,
           threadId: target.threadId,
+          remote: target.remote === true,
         };
         if (updateText) {
           updateText('', 0);

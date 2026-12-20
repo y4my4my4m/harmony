@@ -38,6 +38,7 @@ import { handleOutgoingWebhookJob } from './handlers/outgoingWebhookHandler.js';
 import { handleAccountDeletedJob } from './handlers/accountDeletedHandler.js';
 import { handleAccountMovedJob } from './handlers/accountMovedHandler.js';
 import { handleSignupMailHostJob } from '../services/signupMailHosts.js';
+import { handleBotInteractionRemoteJob } from './handlers/botInteractionRemoteHandler.js';
 import { handleFollowingImportJob } from './handlers/followingImportHandler.js';
 import { handleGroupInviteJob } from './handlers/groupInviteHandler.js';
 import { handleGroupUpdateJob } from './handlers/groupUpdateHandler.js';
@@ -85,6 +86,7 @@ export type JobType =
   | 'account-deleted'
   | 'account-moved'
   | 'signup-mail-host'
+  | 'bot-interaction-remote'
   | 'following-import'
   | 'delete-message-media'
   | 'drive-hash'
@@ -138,6 +140,7 @@ const JOB_TYPES: JobType[] = [
   'account-deleted',
   'account-moved',
   'signup-mail-host',
+  'bot-interaction-remote',
   'following-import',
   'delete-message-media',
   'drive-hash',
@@ -289,6 +292,7 @@ class BullMQManagerService {
     this.handlerMap.set('account-deleted', handleAccountDeletedJob as unknown as HandlerFn);
     this.handlerMap.set('account-moved', handleAccountMovedJob as unknown as HandlerFn);
     this.handlerMap.set('signup-mail-host', handleSignupMailHostJob as unknown as HandlerFn);
+    this.handlerMap.set('bot-interaction-remote', handleBotInteractionRemoteJob as unknown as HandlerFn);
     this.handlerMap.set('following-import', handleFollowingImportJob);
     this.handlerMap.set('delete-message-media', handleMessageMediaCleanupJob as unknown as HandlerFn);
     this.handlerMap.set('drive-hash', handleDriveHashJob as unknown as HandlerFn);

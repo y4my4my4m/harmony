@@ -166,8 +166,10 @@ bot_interaction_fail	p_bot_id uuid, p_id uuid, p_error text	void	definer	public,
 bot_interaction_ms	p_at timestamp with time zone	bigint	invoker	public, pg_temp		unreferenced
 bot_interaction_push		trigger	definer	public, pg_temp		trigger
 bot_interaction_record	p_bot_id uuid, p_id uuid, p_message_id uuid, p_error text	void	definer	public, pg_temp	service_role	client
+bot_interaction_remote		trigger	definer	public, pg_temp		trigger
 bot_interaction_reply	p_bot_id uuid, p_id uuid, p_kind text, p_ephemeral boolean, p_reply jsonb	jsonb	definer	public, pg_temp	service_role	client
 bot_interaction_resolved	p_bot_id uuid, p_server_id uuid, p_data jsonb	jsonb	definer	public, pg_temp		unreferenced
+bot_interaction_revision		trigger	invoker	public, pg_temp		trigger
 bot_is_integration	p_bot_id uuid	boolean	definer	public, pg_temp	authenticated+service_role	policy
 bot_is_managed_bridge	p_bot_id uuid	boolean	definer	public, pg_temp	authenticated+service_role	unreferenced
 bot_permission_mask	p_names jsonb	bigint	invoker	public, pg_temp		unreferenced
@@ -648,6 +650,7 @@ get_bot_channel_access	p_server_id uuid, p_bot_id uuid	jsonb	definer	public, pg_
 get_bot_commands	p_bot_id uuid	jsonb	definer	public, pg_temp	service_role	client
 get_bot_profile	p_bot_id uuid	jsonb	definer	public, pg_temp	authenticated+service_role	client
 get_channel_bot_commands	p_channel_id uuid, p_thread_id uuid	jsonb	definer	public, pg_temp	authenticated+service_role	client
+get_channel_bot_commands_as	p_profile_id uuid, p_channel_id uuid, p_thread_id uuid	jsonb	definer	public, pg_temp	service_role	client
 get_channel_server_id	channel_uuid uuid	uuid	invoker	public, extensions, pg_temp	service_role	unreferenced
 get_conversation_context	in_post_id uuid, in_user_id uuid	jsonb	invoker	public, extensions, pg_temp	anon+authenticated+service_role	unreferenced
 get_conversation_encryption_status	p_conversation_id uuid	jsonb	invoker	public, extensions, pg_temp	service_role	unreferenced
@@ -848,6 +851,7 @@ instance_server_member_leaves	p_server_id uuid, p_profile_id uuid, p_action text
 instance_set_server_blocked	p_server_id uuid, p_blocked boolean, p_reason text	jsonb	definer	public, pg_temp	authenticated+service_role	client
 instance_set_server_media_hidden	p_server_id uuid, p_hidden boolean	boolean	definer	public, pg_temp	authenticated+service_role	client
 invoke_bot_command	p_channel_id uuid, p_thread_id uuid, p_command_id uuid, p_path text[], p_options jsonb	jsonb	definer	public, pg_temp	authenticated+service_role	client
+invoke_bot_command_as	p_profile_id uuid, p_channel_id uuid, p_thread_id uuid, p_command_id uuid, p_path text[], p_options jsonb	jsonb	definer	public, pg_temp	service_role	client
 is_active_instance_staff	p_profile_id uuid	boolean	definer	public, pg_temp	service_role	unreferenced
 is_author_suspended	p_author_id uuid	boolean	definer	public, pg_temp	service_role	unreferenced
 is_conversation_participant	p_conversation_id uuid, p_user_id uuid	boolean	definer	public, pg_temp	anon+authenticated+service_role	policy
@@ -1101,6 +1105,7 @@ register_recovery_key	p_user_id uuid, p_verification_code text, p_word_count int
 rehost_emoji	p_emoji_id uuid, p_path text, p_url text, p_actor uuid	emojis	definer	public, pg_temp	service_role	client
 remote_activity_session_end	p_session uuid, p_ended_at timestamp with time zone, p_played uuid[], p_played_count integer	boolean	definer	public, pg_temp	service_role	client
 remote_activity_session_json	p_session remote_activity_sessions	jsonb	definer	public, pg_temp	service_role	unreferenced
+remote_bot_interaction_push		trigger	definer	public, pg_temp		trigger
 remote_engagement_figure	p_post_id uuid, p_kind text, p_figure integer, p_fetched_at timestamp with time zone	integer	invoker	public, pg_temp	service_role	unreferenced
 remove_activity_package	p_admin uuid, p_app text	boolean	definer	public, pg_temp	service_role	client
 remove_emoji	p_emoji_id uuid	void	definer	public, pg_temp	authenticated+service_role	client

@@ -13,6 +13,7 @@
  *   signed remote member that can view them (groupAccess.ts)
  */
 
+import { withInteractionActors } from './interactionLine.js';
 import { Router, Request, Response } from 'express';
 import { getSupabaseClient } from '../config/supabase.js';
 import { asyncHandler } from '../middleware/errorHandler.js';
@@ -679,6 +680,7 @@ async function channelNotes(
   await withParentObjectIds(supabase, rows.filter((m: any) => !m.is_system));
   await withDriveLinkFiles(supabase, rows.filter((m: any) => !m.is_system));
   await withCardActors(supabase, rows.filter((m: any) => !m.is_system));
+  await withInteractionActors(supabase, rows.filter((m: any) => !m.is_system));
   await withMessagePolls(supabase, rows);
   const people = await loadSystemPeople(supabase, rows.filter((m: any) => m.is_system));
   const server = await serverNameRow(supabase, ctx.serverId);
@@ -1061,6 +1063,7 @@ router.get(
     await withParentObjectIds(supabase, messages.filter((m: any) => !m.is_system));
     await withDriveLinkFiles(supabase, messages.filter((m: any) => !m.is_system));
     await withCardActors(supabase, messages.filter((m: any) => !m.is_system));
+    await withInteractionActors(supabase, messages.filter((m: any) => !m.is_system));
     await withMessagePolls(supabase, messages);
     const server = await serverNameRow(supabase, serverId);
     const people = await loadSystemPeople(supabase, messages.filter((m: any) => m.is_system));
