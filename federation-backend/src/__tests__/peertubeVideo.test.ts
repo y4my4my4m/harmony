@@ -1,5 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
-import { fragmentTags, peertubeActor, peertubeFixture, peertubeVideo } from './helpers/peertubeVideo.js'
+import {
+  captionUrl, chaptersUrl, fragmentTags, peertubeActor, peertubeFixture, peertubeTracks, peertubeVideo, storyboardUrl,
+} from './helpers/peertubeVideo.js'
 
 // A PeerTube Video as a post: the files a <video> plays, the one Video attachment and its
 // media_attachments row, and the account's avatar from a list of sizes.
@@ -14,7 +16,7 @@ vi.mock('../utils/logger.js', () => ({
 
 const {
   actorImageUrl, actorToProfile, asNoteObject, durationSeconds, extractMediaAttachments, noteToContent,
-  videoObjectSources,
+  videoCaptions, videoObjectSources, videoStoryboard,
 } = await import('../activitypub/converters/fromActivityPub.js')
 
 const F = peertubeFixture('https://tube.test')
@@ -189,6 +191,102 @@ describe('a Video as a post', () => {
     }])
     expect(row.preview_url).toBe('https://files.test/v.png')
     expect(row.sources).toBeUndefined()
+  })
+})
+
+describe('captions, storyboard and chapters of a Video', () => {
+  const rowOf = (video: any) => extractMediaAttachments(asNoteObject(video).attachment)[0]
+
+  it('are stored on its Video row', () => {
+    const row = rowOf(peertubeVideo(F, peertubeTracks(F)))
+    expect(row.captions).toEqual([
+      { lang: 'en', label: 'English', url: captionUrl(F, 'en') },
+      { lang: 'fr', label: 'French', url: captionUrl(F, 'fr'), auto: true },
+    ])
+    expect(row.storyboard).toEqual({
+      url: storyboardUrl(F), width: 1920, height: 1080, tileWidth: 192, tileHeight: 108, tileDuration: 1,
+    })
+    expect(row.chapters_url).toBe(chaptersUrl(F))
+    expect(row.sources).toHaveLength(2)
+  })
+
+  it('are absent from a row of a Video without them', () => {
+    const row = rowOf(peertubeVideo(F))
+    expect(row).not.toHaveProperty('captions')
+    expect(row).not.toHaveProperty('storyboard')
+    expect(row).not.toHaveProperty('chapters_url')
+  })
+
+  it('drop a chapters collection on another host', () => {
+    const row = rowOf(peertubeVideo(F, { ...peertubeTracks(F), hasParts: 'https://elsewhere.test/chapters' }))
+    expect(row).not.toHaveProperty('chapters_url')
+    expect(row.captions).toHaveLength(2)
+  })
+
+  it('go with the player: a live broadcast has none', () => {
+    const live = asNoteObject(peertubeVideo(F, { ...peertubeTracks(F), isLiveBroadcast: true }))
+    const [row] = extractMediaAttachments(live.attachment)
+    expect(row.type).toBe('Image')
+    expect(row).not.toHaveProperty('captions')
+  })
+
+  it('are read from Video attachments only', () => {
+    const [row] = extractMediaAttachments([{
+      type: 'Document', mediaType: 'video/mp4', url: 'https://files.test/v.mp4', ...peertubeTracks(F),
+    }])
+    expect(row).not.toHaveProperty('captions')
+    expect(row).not.toHaveProperty('storyboard')
+    expect(row).not.toHaveProperty('chapters_url')
+  })
+})
+
+describe('videoCaptions', () => {
+  it('reads a WebVTT file given as a string (PeerTube before 6.3)', () => {
+    expect(videoCaptions([{ identifier: 'de', name: 'German', url: 'https://tube.test/c-de.vtt' }]))
+      .toEqual([{ lang: 'de', label: 'German', url: 'https://tube.test/c-de.vtt' }])
+  })
+
+  it('leaves out entries without a file, a tag or an http(s) URL, and repeats of a file', () => {
+    expect(videoCaptions([
+      { identifier: 'en', name: 'English' },
+      { identifier: 'en', name: 'English', url: [{ type: 'Link', mediaType: 'application/x-mpegURL', href: 'https://tube.test/c.m3u8' }] },
+      { identifier: 'not a tag', name: 'x', url: 'https://tube.test/x.vtt' },
+      { identifier: 'es', name: 'Spanish', url: 'javascript:alert(1)' },
+      { identifier: 'it', name: 'Italian', url: 'https://tube.test/c-it.vtt' },
+      { identifier: 'it', name: 'Italian again', url: 'https://tube.test/c-it.vtt' },
+    ])).toEqual([{ lang: 'it', label: 'Italian', url: 'https://tube.test/c-it.vtt' }])
+    expect(videoCaptions(null)).toEqual([])
+    expect(videoCaptions('en')).toEqual([])
+  })
+
+  it('names a caption by its tag without a name, cuts long names and keeps sixty', () => {
+    const many = Array.from({ length: 70 }, (_, i) => ({ identifier: 'en', name: 'x'.repeat(150), url: `https://tube.test/${i}.vtt` }))
+    const captions = videoCaptions(many)
+    expect(captions).toHaveLength(60)
+    expect(captions[0].label).toHaveLength(100)
+    expect(videoCaptions([{ identifier: 'PT-br', url: 'https://tube.test/p.vtt' }])[0]).toMatchObject({ lang: 'pt-br', label: 'pt-br' })
+  })
+})
+
+describe('videoStoryboard', () => {
+  const image = (link: Record<string, unknown>, rel: unknown = ['storyboard']) => [{ type: 'Image', rel, url: [link] }]
+  const link = { mediaType: 'image/jpeg', href: 'https://tube.test/s.jpg', width: 2112, height: 1188, tileWidth: 192, tileHeight: 108, tileDuration: 'PT45S' }
+
+  it('reads the sizes and the seconds of a tile (framatube.org, 89 min video)', () => {
+    expect(videoStoryboard(image(link))).toEqual({
+      url: 'https://tube.test/s.jpg', width: 2112, height: 1188, tileWidth: 192, tileHeight: 108, tileDuration: 45,
+    })
+    expect(videoStoryboard(image(link, 'storyboard'))).not.toBeNull()
+  })
+
+  it('is null without the storyboard rel, an image, a size, a tile that fits or an http(s) URL', () => {
+    expect(videoStoryboard(image(link, ['thumbnail']))).toBeNull()
+    expect(videoStoryboard(image({ ...link, mediaType: 'video/mp4' }))).toBeNull()
+    expect(videoStoryboard(image({ ...link, tileDuration: undefined }))).toBeNull()
+    expect(videoStoryboard(image({ ...link, tileWidth: 0 }))).toBeNull()
+    expect(videoStoryboard(image({ ...link, tileWidth: 3000 }))).toBeNull()
+    expect(videoStoryboard(image({ ...link, href: 'data:image/png;base64,AA' }))).toBeNull()
+    expect(videoStoryboard(undefined)).toBeNull()
   })
 })
 

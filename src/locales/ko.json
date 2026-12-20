@@ -9666,7 +9666,11 @@
     "exitPip": "PIP 모드 종료",
     "fullscreen": "전체 화면",
     "exitFullscreen": "전체 화면 종료",
-    "expand": "뷰어에서 열기"
+    "expand": "뷰어에서 열기",
+    "captions": "자막",
+    "captionsOff": "끄기",
+    "captionAuto": "{label} (자동 생성됨)",
+    "seekValueChapter": "{total} 중 {current}, {chapter}"
   },
   "activities": {
     "title": "함께 보기 또는 듣기",

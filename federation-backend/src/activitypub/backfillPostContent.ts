@@ -48,8 +48,13 @@ export function refetchedPost(
   return { content: noteToContent(note), media_attachments };
 }
 
-const hasVideoRow = (rows: unknown): boolean =>
-  Array.isArray(rows) && rows.some((row) => String(row?.type ?? '').toLowerCase() === 'video');
+const videoRowOf = (rows: unknown): any | null =>
+  Array.isArray(rows) ? rows.find((row) => String(row?.type ?? '').toLowerCase() === 'video') ?? null : null;
+
+/** Fields of a Video row read from the object around its files (extractMediaAttachments). */
+const VIDEO_TRACK_FIELDS = ['captions', 'storyboard', 'chapters_url'] as const;
+const videoTracks = (row: any): string =>
+  JSON.stringify(VIDEO_TRACK_FIELDS.map((field) => row?.[field] ?? null));
 
 /** `metadata` without the stored previews of links `before` held and `after` does not. */
 function withoutDroppedPreviews(metadata: any, before: unknown, after: any[]): any {
@@ -64,8 +69,10 @@ function withoutDroppedPreviews(metadata: any, before: unknown, after: any[]): a
 /**
  * A Video stored before 1.9.10 holds its thumbnail, its page link and that page's preview; the
  * same document now reads as one playable attachment. Rewrites such a row from `fetched`, the
- * document read from its ap_id. A row that holds a video already, or whose document has no
- * playable file (a live broadcast), is left. True when the row was rewritten.
+ * document read from its ap_id. A Video stored before 1.9.11 holds its player without captions,
+ * storyboard or chapters: only its `media_attachments` is rewritten, when those differ. A row
+ * whose document has no playable file (a live broadcast) is left. True when the row was
+ * rewritten.
  */
 export async function upgradeStoredVideo(
   supabase: SupabaseClient,
@@ -78,11 +85,16 @@ export async function upgradeStoredVideo(
     .select('id, ap_id, ap_type, is_deleted, content, metadata, updated_at, media_attachments, author:profiles!posts_author_id_fkey(federated_id)')
     .eq('id', postId)
     .maybeSingle();
-  if (!row || row.is_deleted || row.ap_type !== 'Video' || hasVideoRow(row.media_attachments)) return false;
+  if (!row || row.is_deleted || row.ap_type !== 'Video') return false;
+  const stored = videoRowOf(row.media_attachments);
   const reread = refetchedPost(row.ap_id, (row as any).author?.federated_id, fetched);
-  if (!reread || !hasVideoRow(reread.media_attachments)) return false;
-  const metadata = withoutDroppedPreviews(row.metadata, row.content, reread.content);
-  const { error } = await supabase.from('posts').update({ ...reread, metadata }).eq('id', postId);
+  const rereadVideo = videoRowOf(reread?.media_attachments);
+  if (!reread || !rereadVideo) return false;
+  if (stored && videoTracks(stored) === videoTracks(rereadVideo)) return false;
+  const update = stored
+    ? { media_attachments: reread.media_attachments }
+    : { ...reread, metadata: withoutDroppedPreviews(row.metadata, row.content, reread.content) };
+  const { error } = await supabase.from('posts').update(update).eq('id', postId);
   if (error) return false;
   // handle_posts_updated_at stamps a content change, and the post then reads as edited. An
   // update of updated_at alone is kept as given.

@@ -20,6 +20,12 @@
   Per-frame state (progress, scrub position) is written to CSS variables and text nodes, not
   to reactive state; Vue re-renders only on play/pause, volume, rate, fullscreen and idle
   changes. The rAF loop runs only while the video plays.
+
+  Captions are the video's subtitle and caption text tracks (<track> children of the host's
+  <video>). The picked track is `hidden` and its cues are drawn here, above the dock; it is
+  `showing`, drawn by the browser, while the video plays where this chrome is not seen: picture
+  in picture and the iOS system player. `storyboard` puts a frame in the seek tip; chapters,
+  read from `chaptersUrl` on the first play or seek, mark the seek bar and name the tip.
 -->
 <template>
   <div
@@ -38,6 +44,7 @@
       'hv--nano': nano,
       'hv--large': large,
       'hv--expandable': expandable,
+      'hv--short': short,
     }"
     role="group"
     :aria-label="label || t('videoPlayer.player')"
@@ -56,6 +63,8 @@
     ></div>
 
     <div v-if="waiting && playing" class="hv-spinner" aria-hidden="true"></div>
+
+    <div ref="captionsEl" class="hv-captions" aria-hidden="true" data-testid="video-captions-text"></div>
 
     <button
       v-show="!playing && !scrubbing"
@@ -94,19 +103,38 @@
           aria-valuemin="0"
           :aria-valuemax="Math.round(duration)"
           :aria-valuenow="second"
-          :aria-valuetext="t('videoPlayer.seekValue', { current: formatTime(second), total: formatTime(duration) })"
+          :aria-valuetext="seekValueText"
           data-testid="video-seek"
           @pointerdown="onSeekDown"
+          @pointerenter="ensureChapters"
           @pointermove="onSeekHover"
           @pointerleave="onSeekLeave"
+          @focus="ensureChapters"
         >
           <div class="hv-track">
             <div class="hv-fill hv-fill--buffered"></div>
             <div class="hv-fill hv-fill--hover"></div>
             <div class="hv-fill hv-fill--played"></div>
+            <span
+              v-for="(left, i) in chapterMarks"
+              :key="i"
+              class="hv-mark"
+              :style="{ left: `${left}%` }"
+              data-testid="video-chapter-mark"
+            ></span>
           </div>
           <div class="hv-thumb-rail" aria-hidden="true"><span class="hv-thumb"></span></div>
-          <div ref="tipEl" class="hv-tip" aria-hidden="true">0:00</div>
+          <div ref="tipEl" class="hv-tip" aria-hidden="true">
+            <span
+              v-if="storyboard"
+              ref="frameEl"
+              class="hv-frame"
+              :style="{ aspectRatio: `${storyboard.tileWidth} / ${storyboard.tileHeight}` }"
+              data-testid="video-storyboard"
+            ></span>
+            <span ref="tipChapterEl" class="hv-tip-chapter" data-testid="video-tip-chapter"></span>
+            <span ref="tipTimeEl" class="hv-tip-time">0:00</span>
+          </div>
         </div>
 
         <span class="hv-time hv-time--total" aria-hidden="true">{{ formatTime(duration) }}</span>
@@ -158,6 +186,25 @@
         >{{ rateText }}×</button>
 
         <button
+          v-if="captionTracks.length > 0"
+          ref="captionButton"
+          type="button"
+          class="hv-btn hv-btn--cc"
+          :class="{ 'hv-btn--on': activeCaption }"
+          :aria-label="t('videoPlayer.captions')"
+          aria-haspopup="menu"
+          :aria-expanded="captionMenuOpen"
+          :aria-controls="captionMenuOpen ? captionMenuId : undefined"
+          data-testid="video-captions"
+          @click="toggleCaptionMenu"
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <rect x="3" y="5" width="18" height="14" rx="3" class="hv-stroke" />
+            <path d="M10.6 10.3a2.1 2.1 0 1 0 0 3.4M16.6 10.3a2.1 2.1 0 1 0 0 3.4" class="hv-stroke" />
+          </svg>
+        </button>
+
+        <button
           v-if="pipSupported"
           type="button"
           class="hv-btn hv-btn--pip"
@@ -195,12 +242,46 @@
         </button>
       </div>
     </div>
+
+    <div
+      v-if="captionMenuOpen"
+      :id="captionMenuId"
+      ref="captionMenuEl"
+      class="hv-menu"
+      role="menu"
+      :aria-label="t('videoPlayer.captions')"
+      data-testid="video-captions-menu"
+      @keydown="onCaptionMenuKeydown"
+      @click.stop
+      @dblclick.stop
+    >
+      <button
+        type="button"
+        role="menuitemradio"
+        class="hv-menu-item"
+        :aria-checked="activeCaption === null"
+        tabindex="-1"
+        @click="selectCaption(null)"
+      >{{ t('videoPlayer.captionsOff') }}</button>
+      <button
+        v-for="(track, i) in captionTracks"
+        :key="i"
+        type="button"
+        role="menuitemradio"
+        class="hv-menu-item"
+        :aria-checked="activeCaption === track"
+        :lang="track.language || undefined"
+        tabindex="-1"
+        @click="selectCaption(track)"
+      >{{ track.label || track.language }}</button>
+    </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useT } from '@/composables/useT'
+import { uid } from '@/utils/a11y/focus'
 import {
   NATIVE_VIDEO_FULLSCREEN_EVENTS,
   canFullscreen,
@@ -208,7 +289,18 @@ import {
   isFullscreen,
   onFullscreenChange,
   toggleFullscreen as toggleMediaFullscreen,
+  type WebkitVideo,
 } from '@/utils/mediaFullscreen'
+import {
+  chapterAt,
+  loadChapters,
+  matchLanguage,
+  saveCaptionLanguage,
+  savedCaptionLanguage,
+  storyboardTile,
+  type VideoChapter,
+  type VideoStoryboard,
+} from '@/utils/videoTracks'
 
 const props = defineProps<{
   /** Accessible name of the player, e.g. the file name. */
@@ -224,6 +316,10 @@ const props = defineProps<{
    * (PeerTube's HLS files) with duration Infinity, yet seeks in it.
    */
   statedDuration?: number
+  /** Tiles of the video's frames, one shown in the seek tip. */
+  storyboard?: VideoStoryboard | null
+  /** The video's chapters collection, read on the first play or seek. */
+  chaptersUrl?: string | null
 }>()
 
 const emit = defineEmits<{
@@ -231,7 +327,7 @@ const emit = defineEmits<{
   expand: [video: HTMLVideoElement]
 }>()
 
-const { t } = useT()
+const { t, locale } = useT()
 
 // Host widths below which the dock drops controls: picture in picture under NARROW; speed and
 // total time under COMPACT, where the volume slider stands above the mute button; the current
@@ -243,6 +339,8 @@ const COMPACT_WIDTH = 320
 const TINY_WIDTH = 260
 const MICRO_WIDTH = 190
 const NANO_WIDTH = 150
+// Host height below which the seek tip drops its storyboard frame.
+const SHORT_HEIGHT = 200
 const LARGE_SCALE = 1.25
 const IDLE_MS = 2200
 const SEEK_STEP = 5
@@ -254,7 +352,14 @@ const rootEl = ref<HTMLElement | null>(null)
 const seekEl = ref<HTMLElement | null>(null)
 const volumeEl = ref<HTMLElement | null>(null)
 const tipEl = ref<HTMLElement | null>(null)
+const tipTimeEl = ref<HTMLElement | null>(null)
+const tipChapterEl = ref<HTMLElement | null>(null)
+const frameEl = ref<HTMLElement | null>(null)
 const currentEl = ref<HTMLElement | null>(null)
+const captionsEl = ref<HTMLElement | null>(null)
+const captionButton = ref<HTMLButtonElement | null>(null)
+const captionMenuEl = ref<HTMLElement | null>(null)
+const captionMenuId = uid('hv-captions')
 
 const video = shallowRef<HTMLVideoElement | null>(null)
 const host = shallowRef<HTMLElement | null>(null)
@@ -278,9 +383,25 @@ const compact = ref(false)
 const tiny = ref(false)
 const micro = ref(false)
 const nano = ref(false)
+const short = ref(false)
 
 const pipSupported = typeof document !== 'undefined' && document.pictureInPictureEnabled === true
 const rateText = computed(() => String(rate.value))
+
+const chapters = shallowRef<VideoChapter[]>([])
+/** Chapter starts after 0 and before the end, as percentages of the length. */
+const chapterMarks = computed(() => {
+  const d = duration.value
+  if (d <= 0) return []
+  return chapters.value.filter((c) => c.start > 0 && c.start < d).map((c) => (c.start / d) * 100)
+})
+const seekValueText = computed(() => {
+  const values = { current: formatTime(second.value), total: formatTime(duration.value) }
+  const chapter = chapterAt(chapters.value, second.value)
+  return chapter
+    ? t('videoPlayer.seekValueChapter', { ...values, chapter: chapter.title })
+    : t('videoPlayer.seekValue', values)
+})
 
 /** The video's own duration, else `statedDuration`, else 0. */
 const lengthOf = (v: HTMLVideoElement | null): number => {
@@ -376,6 +497,7 @@ const adopt = (v: HTMLVideoElement) => {
   v.controls = false
   fullscreenSupported.value = canFullscreen(v)
   syncFromVideo(v)
+  followTracks(v)
 }
 
 const onMedia = (event: Event) => {
@@ -388,6 +510,7 @@ const onMedia = (event: Event) => {
       playing.value = true
       started.value = true
       ended.value = false
+      ensureChapters()
       if (event.type === 'playing') waiting.value = false
       scheduleIdle()
       startLoop()
@@ -432,13 +555,16 @@ const onMedia = (event: Event) => {
       break
     case 'enterpictureinpicture':
       pipActive.value = true
+      applyCaptionDisplay()
       break
     case 'leavepictureinpicture':
       pipActive.value = false
+      applyCaptionDisplay()
       break
     case 'webkitbeginfullscreen':
     case 'webkitendfullscreen':
       onFullscreenChanged()
+      applyCaptionDisplay()
       break
   }
 }
@@ -459,7 +585,7 @@ const scheduleIdle = () => {
   idleTimer = setTimeout(() => {
     idleTimer = null
     const focusInside = !!rootEl.value?.contains(document.activeElement) && rootEl.value !== document.activeElement
-    if (playing.value && !scrubbing.value && !focusInside) idle.value = true
+    if (playing.value && !scrubbing.value && !focusInside && !captionMenuOpen.value) idle.value = true
   }, IDLE_MS)
 }
 const wake = () => {
@@ -576,6 +702,10 @@ const expand = () => {
 // A tap shows hidden chrome first; with the chrome up it plays or pauses.
 const lastPointer = ref('mouse')
 const onHitClick = () => {
+  if (captionMenuOpen.value) {
+    closeCaptionMenu(false)
+    return
+  }
   if (lastPointer.value === 'touch' && idle.value) {
     wake()
     return
@@ -606,6 +736,7 @@ const onSeekDown = (event: PointerEvent) => {
   const v = video.value
   if (!el || !v || event.button !== 0) return
   event.preventDefault()
+  ensureChapters()
   el.setPointerCapture(event.pointerId)
   el.focus({ preventScroll: true })
   scrubbing.value = true
@@ -642,7 +773,9 @@ const showTip = (clientX: number, time: number) => {
   const tip = tipEl.value
   if (!el || !tip) return
   const box = el.getBoundingClientRect()
-  tip.textContent = formatTime(time)
+  if (tipTimeEl.value) tipTimeEl.value.textContent = formatTime(time)
+  if (tipChapterEl.value) tipChapterEl.value.textContent = chapterAt(chapters.value, time)?.title ?? ''
+  showFrame(time)
   const half = tip.offsetWidth / 2
   const x = Math.min(Math.max(clientX - box.left, half), box.width - half)
   tip.style.transform = `translateX(${x - half}px)`
@@ -686,12 +819,218 @@ const onVolumeDown = (event: PointerEvent) => {
   move(event)
 }
 
+// --- Captions --------------------------------------------------------------------------
+const captionTracks = shallowRef<TextTrack[]>([])
+const activeCaption = shallowRef<TextTrack | null>(null)
+const captionMenuOpen = ref(false)
+let trackList: TextTrackList | null = null
+/** Tracks the saved language was already tried on: a later Off is not undone. */
+let triedTracks = new WeakSet<TextTrack>()
+
+const isCaptionTrack = (track: TextTrack) => track.kind === 'subtitles' || track.kind === 'captions'
+
+/** The browser draws the picked track where this chrome is not seen. */
+const nativeCaptionDisplay = (): boolean =>
+  pipActive.value || (video.value as WebkitVideo | null)?.webkitDisplayingFullscreen === true
+
+const renderCues = () => {
+  const el = captionsEl.value
+  if (!el) return
+  el.replaceChildren()
+  const track = activeCaption.value
+  if (!track || nativeCaptionDisplay()) return
+  const cues = track.activeCues
+  if (!cues) return
+  for (let i = 0; i < cues.length; i++) {
+    const cue = cues[i] as VTTCue
+    const line = document.createElement('span')
+    line.className = 'hv-cue'
+    // getCueAsHTML builds the cue's text and WebVTT tags (b, i, u, ruby, spans) as nodes.
+    if (typeof cue.getCueAsHTML === 'function') line.append(cue.getCueAsHTML())
+    else line.textContent = cue.text ?? ''
+    el.append(line)
+  }
+}
+
+const applyCaptionDisplay = () => {
+  const track = activeCaption.value
+  if (track) track.mode = nativeCaptionDisplay() ? 'showing' : 'hidden'
+  renderCues()
+}
+
+const setCaption = (track: TextTrack | null) => {
+  const previous = activeCaption.value
+  if (previous && previous !== track) {
+    previous.removeEventListener('cuechange', renderCues)
+    previous.mode = 'disabled'
+  }
+  for (const other of captionTracks.value) {
+    if (other !== track && other.mode !== 'disabled') other.mode = 'disabled'
+  }
+  activeCaption.value = track
+  if (track && track !== previous) track.addEventListener('cuechange', renderCues)
+  applyCaptionDisplay()
+}
+
+const refreshTracks = () => {
+  const tracks = trackList ? Array.from(trackList).filter(isCaptionTrack) : []
+  captionTracks.value = tracks
+  if (activeCaption.value && !tracks.includes(activeCaption.value)) setCaption(null)
+  if (activeCaption.value) return
+  // A track turned on before this chrome took the video (the browser's own controls).
+  const shown = tracks.find((track) => track.mode === 'showing')
+  if (shown) {
+    setCaption(shown)
+    return
+  }
+  const fresh = tracks.filter((track) => !triedTracks.has(track))
+  if (fresh.length === 0) return
+  fresh.forEach((track) => triedTracks.add(track))
+  const saved = savedCaptionLanguage()
+  if (!saved) return
+  const index = matchLanguage(fresh.map((track) => track.language), saved)
+  if (index >= 0) setCaption(fresh[index])
+}
+
+const unfollowTracks = () => {
+  if (!trackList) return
+  trackList.removeEventListener('addtrack', refreshTracks)
+  trackList.removeEventListener('removetrack', refreshTracks)
+  trackList = null
+}
+
+const followTracks = (v: HTMLVideoElement) => {
+  unfollowTracks()
+  setCaption(null)
+  triedTracks = new WeakSet()
+  trackList = v.textTracks ?? null
+  trackList?.addEventListener('addtrack', refreshTracks)
+  trackList?.addEventListener('removetrack', refreshTracks)
+  refreshTracks()
+}
+
+const selectCaption = (track: TextTrack | null) => {
+  setCaption(track)
+  saveCaptionLanguage(track ? track.language || track.label : null)
+  closeCaptionMenu(true)
+}
+
+/** Off, or the saved language, else the app's, else the first track. */
+const toggleCaptions = () => {
+  const tracks = captionTracks.value
+  if (activeCaption.value) {
+    selectCaption(null)
+    return
+  }
+  const langs = tracks.map((track) => track.language)
+  const saved = savedCaptionLanguage()
+  let index = saved ? matchLanguage(langs, saved) : -1
+  if (index < 0) index = matchLanguage(langs, locale.value)
+  selectCaption(tracks[Math.max(0, index)] ?? null)
+}
+
+const menuItems = (): HTMLElement[] =>
+  Array.from(captionMenuEl.value?.querySelectorAll<HTMLElement>('[role="menuitemradio"]') ?? [])
+
+const onDocumentPointerDown = (event: PointerEvent) => {
+  const target = event.target as Node | null
+  if (captionMenuEl.value?.contains(target) || captionButton.value?.contains(target)) return
+  closeCaptionMenu(false)
+}
+
+const openCaptionMenu = async () => {
+  captionMenuOpen.value = true
+  showControls()
+  document.addEventListener('pointerdown', onDocumentPointerDown, true)
+  await nextTick()
+  const items = menuItems()
+  ;(items.find((item) => item.getAttribute('aria-checked') === 'true') ?? items[0])?.focus()
+}
+
+function closeCaptionMenu(refocus: boolean) {
+  if (!captionMenuOpen.value) return
+  captionMenuOpen.value = false
+  document.removeEventListener('pointerdown', onDocumentPointerDown, true)
+  if (refocus) captionButton.value?.focus()
+  wake()
+}
+
+const toggleCaptionMenu = () => {
+  if (captionMenuOpen.value) closeCaptionMenu(true)
+  else void openCaptionMenu()
+}
+
+const onCaptionMenuKeydown = (event: KeyboardEvent) => {
+  const items = menuItems()
+  const at = items.indexOf(document.activeElement as HTMLElement)
+  let next = -1
+  switch (event.key) {
+    case 'ArrowDown': next = (at + 1) % items.length; break
+    case 'ArrowUp': next = (at - 1 + items.length) % items.length; break
+    case 'Home': next = 0; break
+    case 'End': next = items.length - 1; break
+    case 'Escape':
+      event.preventDefault()
+      event.stopPropagation()
+      closeCaptionMenu(true)
+      return
+    case 'Tab':
+      closeCaptionMenu(false)
+      return
+    default:
+      return
+  }
+  event.preventDefault()
+  event.stopPropagation()
+  items[next]?.focus()
+}
+
+watch(captionTracks, (tracks) => {
+  if (tracks.length === 0) closeCaptionMenu(false)
+})
+
+// --- Storyboard and chapters -----------------------------------------------------------
+let frameImage = ''
+
+/** The storyboard tile at `time`, scaled to the frame's width. */
+const showFrame = (time: number) => {
+  const sb = props.storyboard
+  const el = frameEl.value
+  if (!sb || !el) return
+  if (frameImage !== sb.url) {
+    frameImage = sb.url
+    el.style.backgroundImage = `url("${sb.url}")`
+  }
+  const scale = el.offsetWidth / sb.tileWidth
+  const { x, y } = storyboardTile(sb, time)
+  el.style.backgroundSize = `${sb.width * scale}px ${sb.height * scale}px`
+  el.style.backgroundPosition = `${-x * scale}px ${-y * scale}px`
+}
+
+let chaptersRead: string | null = null
+function ensureChapters() {
+  const url = props.chaptersUrl
+  if (!url || chaptersRead === url) return
+  chaptersRead = url
+  void loadChapters(url).then((list) => {
+    if (props.chaptersUrl === url) chapters.value = list
+  })
+}
+
+watch(() => props.chaptersUrl, () => {
+  chapters.value = []
+  chaptersRead = null
+  if (started.value) ensureChapters()
+})
+watch(() => props.storyboard?.url, () => { frameImage = '' })
+
 // --- Keyboard --------------------------------------------------------------------------
 const onKeydown = (event: KeyboardEvent) => {
   if (event.altKey || event.ctrlKey || event.metaKey) return
   const v = video.value
   if (!v) return
   const target = event.target as HTMLElement
+  if (captionMenuEl.value?.contains(target)) return
   const onButton = target.tagName === 'BUTTON'
   const onVolume = target === volumeEl.value
   let handled = true
@@ -741,6 +1080,11 @@ const onKeydown = (event: KeyboardEvent) => {
     case 'F':
       void toggleFullscreen()
       break
+    case 'c':
+    case 'C':
+      if (captionTracks.value.length > 0) toggleCaptions()
+      else handled = false
+      break
     default:
       if (/^[0-9]$/.test(event.key) && lengthOf(v) > 0) seekTo((Number(event.key) / 10) * lengthOf(v))
       else handled = false
@@ -782,6 +1126,7 @@ onMounted(() => {
       tiny.value = width < TINY_WIDTH
       micro.value = width < MICRO_WIDTH
       nano.value = width < NANO_WIDTH
+      short.value = entry.contentRect.height / (props.large ? LARGE_SCALE : 1) < SHORT_HEIGHT
     })
     resizeObserver.observe(el)
   }
@@ -790,6 +1135,14 @@ onMounted(() => {
 onBeforeUnmount(() => {
   stopLoop()
   clearIdle()
+  closeCaptionMenu(false)
+  // The browser's own controls, if they take over, keep the picked track on.
+  const track = activeCaption.value
+  if (track) {
+    track.removeEventListener('cuechange', renderCues)
+    track.mode = 'showing'
+  }
+  unfollowTracks()
   if (seekFrame) cancelAnimationFrame(seekFrame)
   const el = host.value
   if (el) {
@@ -828,6 +1181,7 @@ defineExpose({ togglePlay, seekTo })
 
 <style scoped>
 .hv {
+  container-type: inline-size;
   --hv-accent: var(--harmony-primary, #0ea5e9);
   --hv-glass: rgb(12 14 20 / 0.76);
   --hv-edge: rgb(255 255 255 / 0.1);
@@ -948,6 +1302,43 @@ defineExpose({ togglePlay, seekTo })
 
 @keyframes hv-spin {
   to { transform: rotate(360deg); }
+}
+
+/* --- Captions: above the dock while it shows ------------------------------------------ */
+.hv-captions {
+  position: absolute;
+  left: 6%;
+  right: 6%;
+  bottom: 7%;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  font-size: clamp(12px, 3.4cqw, 34px);
+  line-height: 1.3;
+  text-align: center;
+  white-space: pre-line;
+  pointer-events: none;
+  transition: bottom 260ms var(--hv-ease);
+}
+
+.hv--started:not(.hv--idle) .hv-captions {
+  bottom: calc(var(--hv-inset) + 46px);
+}
+
+.hv--large.hv--started:not(.hv--idle) .hv-captions,
+.hv--fullscreen.hv--started:not(.hv--idle) .hv-captions {
+  bottom: calc(var(--hv-inset) + 58px);
+}
+
+.hv-captions :deep(.hv-cue) {
+  padding: 0.1em 0.45em;
+  border-radius: 4px;
+  background: rgb(0 0 0 / 0.78);
+  color: #fff;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
 }
 
 /* --- Dock: accent play key and the control pill ------------------------------------ */
@@ -1105,9 +1496,27 @@ defineExpose({ togglePlay, seekTo })
   border-color: rgb(255 255 255 / 0.35);
 }
 
+/* A picked caption track: the button underlined in the accent. */
+.hv-btn--on {
+  position: relative;
+  color: #fff;
+}
+
+.hv-btn--on::after {
+  content: '';
+  position: absolute;
+  left: 7px;
+  right: 7px;
+  bottom: 2px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--hv-accent);
+}
+
 .hv-play:focus-visible,
 .hv-btn:focus-visible,
 .hv-chip:focus-visible,
+.hv-menu-item:focus-visible,
 .hv-seek:focus-visible,
 .hv-volume-slider:focus-visible {
   outline: 2px solid #fff;
@@ -1178,6 +1587,16 @@ defineExpose({ togglePlay, seekTo })
   transform: scaleX(var(--p));
 }
 
+/* Chapter starts: gaps cut through the track. */
+.hv-mark {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 3px;
+  margin-left: -1.5px;
+  background: rgb(12 14 20 / 0.85);
+}
+
 /* Full-width rail moved by the fraction: translateX % is of the rail's own width. */
 .hv-thumb-rail {
   position: absolute;
@@ -1210,6 +1629,11 @@ defineExpose({ togglePlay, seekTo })
   position: absolute;
   left: 0;
   bottom: 30px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  max-width: 220px;
   padding: 4px 8px;
   border: 1px solid var(--hv-edge);
   border-radius: 7px;
@@ -1221,6 +1645,118 @@ defineExpose({ togglePlay, seekTo })
   opacity: 0;
   transition: opacity 120ms ease;
   box-shadow: 0 6px 16px rgb(0 0 0 / 0.35);
+}
+
+.hv-tip:has(.hv-frame) {
+  padding: 4px;
+}
+
+.hv-frame {
+  display: block;
+  width: 160px;
+  border-radius: 4px;
+  background-color: #000;
+  background-repeat: no-repeat;
+}
+
+.hv-tip-chapter {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 500;
+  color: rgb(255 255 255 / 0.85);
+}
+
+.hv-tip-chapter:empty {
+  display: none;
+}
+
+.hv-tip-time {
+  padding: 0 4px;
+}
+
+.hv--compact .hv-frame {
+  width: 120px;
+}
+
+.hv--short .hv-frame {
+  display: none;
+}
+
+.hv--large .hv-frame,
+.hv--fullscreen .hv-frame {
+  width: 200px;
+}
+
+/* --- Caption menu --------------------------------------------------------------- */
+.hv-menu {
+  position: absolute;
+  right: var(--hv-inset);
+  bottom: calc(var(--hv-inset) + 44px);
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  min-width: 150px;
+  max-width: min(260px, calc(100% - 2 * var(--hv-inset)));
+  max-height: calc(100% - var(--hv-inset) * 2 - 52px);
+  overflow-y: auto;
+  padding: 4px;
+  border: 1px solid var(--hv-edge);
+  border-radius: 11px;
+  background: var(--hv-glass);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.35);
+  pointer-events: auto;
+  overscroll-behavior: contain;
+}
+
+.hv-menu-item {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 30px;
+  padding: 4px 10px 4px 28px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: rgb(255 255 255 / 0.9);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  position: relative;
+}
+
+.hv-menu-item:hover,
+.hv-menu-item:focus-visible {
+  background: rgb(255 255 255 / 0.12);
+  color: #fff;
+}
+
+.hv-menu-item[aria-checked='true']::before {
+  content: '';
+  position: absolute;
+  left: 11px;
+  top: 50%;
+  width: 8px;
+  height: 8px;
+  margin-top: -4px;
+  border-radius: 50%;
+  background: var(--hv-accent);
+}
+
+.hv--large .hv-menu,
+.hv--fullscreen .hv-menu {
+  bottom: calc(var(--hv-inset) + 56px);
+}
+
+@media (pointer: coarse) {
+  .hv-menu-item {
+    min-height: 44px;
+  }
 }
 
 .hv-seek--hover .hv-tip {
@@ -1326,6 +1862,7 @@ defineExpose({ togglePlay, seekTo })
 }
 
 .hv--micro .hv-play,
+.hv--micro .hv-btn--cc,
 .hv--nano.hv--expandable .hv-btn--fullscreen {
   display: none;
 }

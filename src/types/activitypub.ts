@@ -1,6 +1,7 @@
 // Split out of the former monolithic src/types.ts. Import via '@/types'.
 import type { MessagePart, Profile, DisplayNamePart } from './chat'
 import type { MediaDetails } from '@/utils/stripMetadata'
+import type { VideoCaption, VideoStoryboard } from '@/utils/videoTracks'
 
 // ACTIVITYPUB / MONYVERSE FEDERATION TYPES
 
@@ -91,6 +92,12 @@ export interface MediaAttachment {
   sources?: Array<{ url: string; mediaType: string }>;
   /** Length in seconds, as the origin states it. */
   duration?: number;
+  /** WebVTT caption files of a video (PeerTube `subtitleLanguage`). */
+  captions?: VideoCaption[];
+  /** Tiles of a video's frames for the seek bar (PeerTube storyboard `preview`). */
+  storyboard?: VideoStoryboard;
+  /** A video's chapters collection (PeerTube `hasParts`), read when the player is used. */
+  chapters_url?: string;
   filename?: string; // Original filename if available
   size?: number; // Size in bytes
   file?: File; // Original File reference for reliable uploads

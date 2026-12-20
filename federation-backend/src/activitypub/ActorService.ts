@@ -1549,10 +1549,10 @@ async function _fetchRemotePostReactionsImpl(
     }
 
     const post = await postResponse.json();
-    // A Video stored before 1.9.10 gets its player here: this read runs whenever a remote
-    // post is shown.
+    // A Video stored before 1.9.10 gets its player here, one stored before 1.9.11 its captions,
+    // storyboard and chapters: this read runs whenever a remote post is shown.
     if (postId && await upgradeStoredVideo(supabase, postId, { doc: post, finalUrl: postResponse.url || postApId })) {
-      logger.info(`Stored Video ${postApId} rewritten with its playable attachment`);
+      logger.info(`Stored Video ${postApId} rewritten from its document`);
     }
     // A Harmony Note carries its reaction counts (postReactionCounts.ts); its likes collection
     // lists favourites only.

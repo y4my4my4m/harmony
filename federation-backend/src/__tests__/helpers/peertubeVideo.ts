@@ -108,6 +108,51 @@ export function peertubeVideo(f: PeerTubeFixture, extra: Record<string, unknown>
   }
 }
 
+export const captionUrl = (f: PeerTubeFixture, lang: string) => `${f.base}/lazy-static/video-captions/af1b1456-${lang}.vtt`
+export const storyboardUrl = (f: PeerTubeFixture) => `${f.base}/lazy-static/storyboards/5a374941.jpg`
+export const chaptersUrl = (f: PeerTubeFixture) => `${f.videoUrl}/chapters`
+
+/**
+ * `subtitleLanguage`, the storyboard `preview` and `hasParts` as PeerTube 7 serves them
+ * (framatube.org, read 2026-12-20), two of 34 languages kept. Each caption lists its WebVTT
+ * file and an HLS rendition whose href is null outside HLS.
+ */
+export function peertubeTracks(f: PeerTubeFixture): Record<string, unknown> {
+  const caption = (identifier: string, name: string, automaticallyGenerated: boolean) => ({
+    identifier,
+    name,
+    automaticallyGenerated,
+    url: [
+      { type: 'Link', mediaType: 'text/vtt', href: captionUrl(f, identifier) },
+      { type: 'Link', mediaType: 'application/x-mpegURL', href: null },
+    ],
+  })
+  return {
+    subtitleLanguage: [caption('en', 'English', false), caption('fr', 'French', true)],
+    preview: [{
+      type: 'Image',
+      rel: ['storyboard'],
+      url: [{
+        mediaType: 'image/jpeg', href: storyboardUrl(f),
+        width: 1920, height: 1080, tileWidth: 192, tileHeight: 108, tileDuration: 'PT1S',
+      }],
+    }],
+    hasParts: chaptersUrl(f),
+  }
+}
+
+/** The `hasParts` collection: `startOffset` and `endOffset` in seconds (framatube.org, read 2026-12-20). */
+export function peertubeChapters(f: PeerTubeFixture, parts: Array<[string, number, number]>): any {
+  return {
+    '@context': [
+      'https://www.w3.org/ns/activitystreams',
+      { pt: 'https://joinpeertube.org/ns#', sc: 'http://schema.org/', hasPart: 'sc:hasPart', endOffset: 'sc:endOffset', startOffset: 'sc:startOffset' },
+    ],
+    id: chaptersUrl(f),
+    hasPart: parts.map(([name, startOffset, endOffset]) => ({ name, startOffset, endOffset })),
+  }
+}
+
 /** The account (Person) or channel (Group) actor. `icon` lists two sizes, `url` several pages. */
 export function peertubeActor(f: PeerTubeFixture, kind: 'account' | 'channel', publicKeyPem: string): any {
   const id = kind === 'account' ? f.accountUrl : f.channelUrl

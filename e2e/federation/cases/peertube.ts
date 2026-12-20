@@ -325,6 +325,28 @@ export async function casePeerTube(ctx: PeerTubeContext): Promise<void> {
     eq(pushed?.media_attachments?.[0]?.url, pushedAt.fragmentUrl(720), 'with the same playable attachment')
     eq(pushed?.media_attachments?.[0]?.sources?.length, 2, 'and its two sources')
 
+    // Captions, storyboard and chapters ride on the Video row. jsonb orders object keys by length.
+    const canon = (value: unknown): string => JSON.stringify(value, (_key, v) =>
+      v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => a.localeCompare(b))) : v)
+    const tracksAt = fixtures.peertubeFixture(tube.base, crypto.randomUUID(), 'tracksShortId')
+    const tracksVideo = tube.addVideo(tracksAt, { name: 'A video with captions', ...fixtures.peertubeTracks(tracksAt) })
+    eq(await deliver({
+      id: `${tracksAt.videoUrl}/activity`, type: 'Create', actor: f.accountUrl,
+      to: tracksVideo.to, cc: tracksVideo.cc, object: tracksVideo,
+    }, f.accountUrl), 202, 'the inbox takes a Video with captions, a storyboard and chapters')
+    const withTracks = await stored(tracksAt.videoUrl)
+    assert(withTracks, 'that Video is stored as a post')
+    if (withTracks) postIds.push(withTracks.id)
+    const tracksRow = withTracks?.media_attachments?.[0]
+    eq(canon(tracksRow?.captions), canon([
+      { lang: 'en', label: 'English', url: fixtures.captionUrl(tracksAt, 'en') },
+      { lang: 'fr', label: 'French', url: fixtures.captionUrl(tracksAt, 'fr'), auto: true },
+    ]), 'its row lists the WebVTT file of each language, auto-generated ones marked')
+    eq(canon(tracksRow?.storyboard), canon({
+      url: fixtures.storyboardUrl(tracksAt), width: 1920, height: 1080, tileWidth: 192, tileHeight: 108, tileDuration: 1,
+    }), 'its storyboard, tile seconds read from PT1S')
+    eq(tracksRow?.chapters_url, fixtures.chaptersUrl(tracksAt), 'and its chapters collection')
+
     const soundAt = fixtures.peertubeFixture(tube.base, crypto.randomUUID(), 'audioWebShortId')
     const soundVideo = tube.addVideo(soundAt, { name: 'Sound in the web video, picture in the playlist' })
     const kinds = (...values: string[]) => values.map((value) => ({ type: 'PropertyValue', name: 'ffprobe_codec_type', value }))
@@ -382,6 +404,31 @@ export async function casePeerTube(ctx: PeerTubeContext): Promise<void> {
     eq((upgraded?.content as any[] | undefined)?.some((part) => part.type === 'url'), false, 'and without the page link')
     eq(Object.keys(upgraded?.metadata?.embeds ?? { missing: 1 }).length, 0, 'or its preview')
     eq(upgraded?.updated_at, upgraded?.created_at, 'and does not read as edited')
+
+    // A row of 1.9.10: the player without captions, storyboard or chapters.
+    const playerAt = fixtures.peertubeFixture(tube.base, crypto.randomUUID(), 'storedPlayerShortId')
+    tube.addVideo(playerAt, { name: 'Stored with its player', ...fixtures.peertubeTracks(playerAt) })
+    const playerContent = [{ type: 'text', text: 'Stored with its player' }]
+    const playerRow = await db.from('posts').insert({
+      author_id: author.id, ap_id: playerAt.videoUrl, ap_type: 'Video', url: playerAt.watchUrl, visibility: 'public', is_local: false,
+      content: playerContent,
+      media_attachments: [{
+        type: 'Video', mediaType: 'video/mp4', url: playerAt.fragmentUrl(720), preview_url: playerAt.thumbnailUrl, duration: 113,
+        sources: [{ url: playerAt.fragmentUrl(720), mediaType: 'video/mp4' }, { url: playerAt.playlistUrl, mediaType: 'application/x-mpegURL' }],
+      }],
+      created_at: new Date(Date.now() - 86_400_000).toISOString(),
+    }).select('id').single()
+    if (playerRow.error || !playerRow.data) return void ctx.fail('seed a Video row as 1.9.10 stored it', playerRow.error?.message)
+    postIds.push(playerRow.data.id)
+    const playerCounts = await ctx.post(`${ctx.localUrl}/fetch-reactions`, { 'Content-Type': 'application/json' },
+      JSON.stringify({ post_ap_id: playerAt.videoUrl, post_id: playerRow.data.id }))
+    eq(playerCounts.status, 200, 'the counts of the 1.9.10 row are read, as when it is shown')
+    const withPlayer = await stored(playerAt.videoUrl)
+    eq(withPlayer?.media_attachments?.[0]?.captions?.length, 2, 'the row gets its captions')
+    eq(withPlayer?.media_attachments?.[0]?.storyboard?.url, fixtures.storyboardUrl(playerAt), 'its storyboard')
+    eq(withPlayer?.media_attachments?.[0]?.chapters_url, fixtures.chaptersUrl(playerAt), 'and its chapters')
+    eq(canon(withPlayer?.content), canon(playerContent), 'its text as stored')
+    eq(withPlayer?.updated_at, withPlayer?.created_at, 'and it does not read as edited')
 
     // Reply -> comment.
     const reply = await alice.from('posts').insert({

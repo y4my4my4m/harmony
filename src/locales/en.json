@@ -9666,7 +9666,11 @@
     "exitPip": "Exit picture in picture",
     "fullscreen": "Full screen",
     "exitFullscreen": "Exit full screen",
-    "expand": "Open in viewer"
+    "expand": "Open in viewer",
+    "captions": "Subtitles/CC",
+    "captionsOff": "Off",
+    "captionAuto": "{label} (auto-generated)",
+    "seekValueChapter": "{current} of {total}, {chapter}"
   },
   "share": {
     "title": "Share to Harmony",

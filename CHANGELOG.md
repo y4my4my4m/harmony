@@ -7,6 +7,15 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Added
+
+- **Captions, frame previews and chapters on PeerTube videos.** The player's **CC** button lists
+  the video's subtitle languages, auto-generated ones marked, with **Off**; the captions sit above
+  the controls, follow the video into the media viewer and full screen, and the language you pick is
+  turned on for the next video that has it. **C** turns them on and off. Pointing at the seek bar
+  shows the frame at that time, and a video with chapters has them cut into the seek bar and named
+  above it. Videos already in your feed get them the next time they are shown.
+
 ### Fixed
 
 - **An instance that is down for a week keeps its follows.** After 7 days of failed deliveries,

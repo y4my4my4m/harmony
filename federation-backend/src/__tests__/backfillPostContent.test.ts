@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest'
 import type { FetchedDocument } from '../utils/apOrigin.js'
-import { peertubeFixture, peertubeVideo } from './helpers/peertubeVideo.js'
+import { captionUrl, chaptersUrl, peertubeFixture, peertubeTracks, peertubeVideo } from './helpers/peertubeVideo.js'
 
 vi.mock('../config/index.js', () => ({
   default: { INSTANCE_DOMAIN: 'harmony.test', VERSION: 'test', NODE_ENV: 'test' },
@@ -178,6 +178,31 @@ describe('a stored PeerTube Video', () => {
     await upgradeStoredVideo(fakeSupabase(rows), 'v1', fetched())
     expect(rows[0].metadata).toEqual({ ap_context: 'kept', embeds: { [OTHER_LINK]: { url: OTHER_LINK, title: 'About' } } })
     expect(rows[0].updated_at).toBe('stored')
+  })
+
+  it('stored with its player before 1.9.11 gets its captions, storyboard and chapters, its text untouched', async () => {
+    const before = refetchedPost(F.videoUrl, F.accountUrl, fetched())!
+    const content = [{ type: 'text', text: 'kept as stored' }]
+    const rows = [oldRow({ content, media_attachments: before.media_attachments })]
+    expect(await upgradeStoredVideo(fakeSupabase(rows), 'v1', fetched(peertubeTracks(F)))).toBe(true)
+    expect(rows[0].media_attachments[0]).toMatchObject({
+      type: 'Video',
+      captions: [{ lang: 'en', url: captionUrl(F, 'en') }, { lang: 'fr', auto: true }],
+      storyboard: { tileDuration: 1 },
+      chapters_url: chaptersUrl(F),
+    })
+    expect(rows[0].content).toEqual(content)
+    expect(rows[0].metadata).toEqual(oldRow().metadata)
+    expect(rows[0].updated_at).toBe('stored')
+    expect(await upgradeStoredVideo(fakeSupabase(rows), 'v1', fetched(peertubeTracks(F)))).toBe(false)
+  })
+
+  it('with its player and nothing new is not written', async () => {
+    const before = refetchedPost(F.videoUrl, F.accountUrl, fetched())!
+    const rows = [oldRow({ media_attachments: before.media_attachments })]
+    const stored = JSON.stringify(rows[0])
+    expect(await upgradeStoredVideo(fakeSupabase(rows), 'v1', fetched())).toBe(false)
+    expect(JSON.stringify(rows[0])).toBe(stored)
   })
 
   it('is left as stored for a live broadcast, a deleted row, another author, another id or a Note', async () => {

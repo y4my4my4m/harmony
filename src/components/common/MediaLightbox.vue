@@ -205,6 +205,7 @@
                   class="media-content media-video"
                   :class="{ 'media-audio-element': isAudio }"
                   :controls="nativeVideoControls || isGifv"
+                  :crossorigin="currentTracks.length > 0 ? 'anonymous' : undefined"
                   preload="auto"
                   :autoplay="autoplayCurrent"
                   playsinline
@@ -214,6 +215,14 @@
                   @loadedmetadata="onMediaLoaded"
                   @volumechange="onVolumeChange"
                 >
+                  <track
+                    v-for="track in currentTracks"
+                    :key="track.src"
+                    kind="subtitles"
+                    :src="track.src"
+                    :srclang="track.lang"
+                    :label="track.label"
+                  >
                   {{ t('a11y.lightbox.videoUnsupported') }}
                 </video>
                 <VideoControls
@@ -221,6 +230,8 @@
                   large
                   :label="mediaLabel"
                   :fullscreen-target="fullscreenTarget"
+                  :storyboard="currentVideo?.storyboard"
+                  :chapters-url="currentVideo?.chaptersUrl"
                 />
               </div>
             </div>
@@ -257,6 +268,8 @@ import {
   toggleFullscreen,
 } from '@/utils/mediaFullscreen';
 import { MIN_SCALE, ZOOM_STEP, type Size } from '@/utils/lightboxGestures';
+import type { LightboxTrack } from '@/composables/useLightbox';
+import type { VideoStoryboard } from '@/utils/videoTracks';
 
 /** `unavailable`: no source can be read (signing failed); the item shows as a file card. */
 interface ItemFields { src: string; alt?: string; name?: string; unavailable?: boolean }
@@ -264,7 +277,15 @@ interface ItemFields { src: string; alt?: string; name?: string; unavailable?: b
 export type LightboxItem =
   | string
   | (ItemFields & { type?: 'image' })
-  | (ItemFields & { type: 'video'; poster?: string; isGifv?: boolean; hls?: string })
+  | (ItemFields & {
+    type: 'video'
+    poster?: string
+    isGifv?: boolean
+    hls?: string
+    tracks?: LightboxTrack[]
+    storyboard?: VideoStoryboard
+    chaptersUrl?: string
+  })
   | (ItemFields & { type: 'audio'; poster?: string })
   | (ItemFields & { type: 'embed'; poster?: string })
   | (ItemFields & { type: 'pdf' })
@@ -364,6 +385,13 @@ const videoSrc = computed(() => {
   if (scriptedHls.value) return undefined;
   return (hlsHere && currentHls.value) || currentSrc.value;
 });
+/** The current item when it is a video. */
+const currentVideo = computed(() => {
+  const item = currentItem.value;
+  return typeof item === 'object' && item.type === 'video' && !item.unavailable ? item : null;
+});
+/** Subtitle files of the current video; none on a looping clip. */
+const currentTracks = computed(() => (currentVideo.value && !currentVideo.value.isGifv ? currentVideo.value.tracks ?? [] : []));
 const currentName = computed(() => {
   const item = currentItem.value;
   return item && typeof item === 'object' && item.name ? item.name : '';

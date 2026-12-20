@@ -103,11 +103,13 @@
       <template v-else-if="isVideoMedia(media)">
         <!-- Several sources (a PeerTube video: an MP4 file, then its HLS playlist): the
              element takes the first it plays; `src` would bypass the list. The playlist plays
-             through hls.js where HLS is not native (v-hls), with no list. -->
+             through hls.js where HLS is not native (v-hls), with no list. Caption files on
+             another host load only under CORS, so a video with captions is crossorigin. -->
         <video
           v-hls="{ src: scriptedPlaylist(media), lazy: true, onFail: () => hlsFailed.add(media.url) }"
           :src="scriptedPlaylist(media) || media.sources?.length ? undefined : media.url"
           :poster="media.preview_url"
+          :crossorigin="captionsOf(media).length > 0 ? 'anonymous' : undefined"
           class="media-video"
           :style="coverStyle(media)"
           :controls="media.type !== 'gifv' && nativeVideoControls"
@@ -125,12 +127,22 @@
             </template>
             <source v-else :src="media.url" :type="media.mime_type || 'video/mp4'">
           </template>
+          <track
+            v-for="caption in captionsOf(media)"
+            :key="caption.url"
+            kind="subtitles"
+            :src="caption.url"
+            :srclang="caption.lang"
+            :label="captionLabel(caption)"
+          >
           {{ t('a11y.lightbox.videoUnsupported') }}
         </video>
         <VideoControls
           v-if="media.type !== 'gifv' && !nativeVideoControls"
           :label="mediaName(media)"
           :stated-duration="media.duration"
+          :storyboard="videoStoryboard(media)"
+          :chapters-url="videoChaptersUrl(media)"
           expandable
           @expand="openMedia(index, $event)"
         />
@@ -212,6 +224,7 @@ import { attachmentObjectPosition } from '@/utils/focalPoint';
 import { getAttachmentThumbnailUrl } from '@/utils/storageImageUtils';
 import { uid } from '@/utils/a11y/focus';
 import { hlsByScript, hlsPlaylist, isHlsFile, nativeHls, type VideoFile } from '@/utils/nativeHls';
+import { videoCaptions, videoChaptersUrl, videoStoryboard, type VideoCaption } from '@/utils/videoTracks';
 import vHls from '@/directives/hlsDirective';
 
 interface Props {
@@ -244,6 +257,16 @@ async function setRevealed(revealed: boolean) {
   showSensitive.value = revealed;
   await nextTick();
   if (hadFocus) (revealed ? hideBtn.value : revealBtn.value)?.focus();
+}
+
+/** Caption files of a played video; none on a looping clip. */
+function captionsOf(media: MediaAttachment): VideoCaption[] {
+  return media.type === 'gifv' ? [] : videoCaptions(media);
+}
+
+/** A caption's menu label; speech-recognition captions say so. */
+function captionLabel(caption: VideoCaption): string {
+  return caption.auto ? t('videoPlayer.captionAuto', { label: caption.label }) : caption.label;
 }
 
 /** Accessible name of an attachment: its description, else its kind. */
@@ -391,6 +414,9 @@ function playsInPlace(media: MediaAttachment): boolean {
 function toLightboxMedia(media: MediaAttachment): LightboxMedia {
   const alt = mediaName(media);
   if (!isVideoMedia(media)) return { url: media.url, type: 'image', alt, name: media.filename || undefined };
+  const tracks = captionsOf(media).map((caption) => ({ src: caption.url, lang: caption.lang, label: captionLabel(caption) }));
+  const storyboard = videoStoryboard(media);
+  const chaptersUrl = videoChaptersUrl(media);
   return {
     url: media.url,
     type: 'video',
@@ -399,6 +425,9 @@ function toLightboxMedia(media: MediaAttachment): LightboxMedia {
     poster: media.preview_url || undefined,
     loop: media.type === 'gifv',
     name: media.filename || undefined,
+    ...(tracks.length > 0 ? { tracks } : {}),
+    ...(storyboard ? { storyboard } : {}),
+    ...(chaptersUrl ? { chaptersUrl } : {}),
   };
 }
 

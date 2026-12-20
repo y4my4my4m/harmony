@@ -9666,7 +9666,11 @@
     "exitPip": "ピクチャー・イン・ピクチャーを終了",
     "fullscreen": "全画面表示",
     "exitFullscreen": "全画面表示を終了",
-    "expand": "ビューアーで開く"
+    "expand": "ビューアーで開く",
+    "captions": "字幕",
+    "captionsOff": "オフ",
+    "captionAuto": "{label}（自動生成）",
+    "seekValueChapter": "{total} 中 {current}、{chapter}"
   },
   "activities": {
     "title": "一緒に見る・聴く",
