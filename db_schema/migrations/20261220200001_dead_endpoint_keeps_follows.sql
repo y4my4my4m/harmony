@@ -15,7 +15,19 @@
 
 BEGIN;
 
-DROP TRIGGER IF EXISTS federation_endpoint_health_cleanup_trigger ON public.federation_endpoint_health;
+-- Only while it exists: DROP TRIGGER on a table postgres owns, IF EXISTS included, locks
+-- supautils' auth, realtime and storage tables to COMMIT (20261203100001).
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM pg_trigger
+         WHERE tgname = 'federation_endpoint_health_cleanup_trigger'
+           AND tgrelid = 'public.federation_endpoint_health'::regclass
+    ) THEN
+        DROP TRIGGER federation_endpoint_health_cleanup_trigger ON public.federation_endpoint_health;
+    END IF;
+END;
+$$;
 DROP FUNCTION IF EXISTS public.trigger_cleanup_dead_endpoint();
 DROP FUNCTION IF EXISTS public.cleanup_dead_endpoint_users(text);
 
