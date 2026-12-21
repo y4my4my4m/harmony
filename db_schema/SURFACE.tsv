@@ -751,6 +751,7 @@ get_user_prekey_bundle	p_user_id uuid, p_device_id text	jsonb	definer	public, pg
 get_user_push_subscriptions	p_user_id uuid	TABLE(subscription_id uuid, endpoint text, p256dh text, auth text, push_enabled boolean, push_offline_only boolean, transport text)	definer	public, extensions, pg_temp	service_role	client
 get_voice_activity	p_channel uuid	jsonb	definer	public, pg_temp	authenticated+service_role	client
 get_voice_channel_participants	p_channel_id uuid	TABLE(user_id uuid, username text, display_name text, avatar_url text, is_federated boolean, federated_domain text, joined_at timestamp with time zone, is_muted boolean, is_deafened boolean, is_video_enabled boolean, is_screen_sharing boolean)	definer	public, extensions, pg_temp	service_role	unreferenced
+get_voice_occupancy		TABLE(server_id uuid, channel_id uuid)	definer	public, pg_temp	authenticated+service_role	client
 guard_bot_permission_grants		trigger	invoker	public, pg_temp	service_role	trigger
 guard_bridge_author_optout		trigger	definer	public, pg_temp	service_role	trigger
 guard_bridge_bot_client_write		trigger	invoker	public, pg_temp	service_role	trigger
@@ -1425,6 +1426,7 @@ voice_activity_stop	p_channel uuid	boolean	definer	public, pg_temp	authenticated
 voice_activity_viewable	p_channel uuid	boolean	definer	public, pg_temp	authenticated+service_role	policy
 voice_channel_admits	p_profile uuid, p_channel uuid	boolean	definer	public, pg_temp	service_role	unreferenced
 voice_channel_announce	p_server_id uuid, p_channel_id uuid, p_event text, p_call_start timestamp with time zone	void	definer	public, pg_temp	authenticated+service_role	client
+voice_channel_occupancy_track		trigger	definer	public, pg_temp	service_role	trigger
 voice_grants_changed	p_server_id uuid, p_channel_id uuid, p_user_id uuid	void	definer	public, pg_temp	service_role	unreferenced
 voice_grants_on_channel_encryption		trigger	definer	public, pg_temp	service_role	trigger
 voice_grants_on_channel_overrides		trigger	definer	public, pg_temp	service_role	trigger
@@ -1438,6 +1440,7 @@ voice_leave_on_timeout		trigger	definer	public, pg_temp	service_role	trigger
 voice_member_federates	p_server_id uuid, p_user_id uuid, p_accepted boolean	boolean	definer	public, pg_temp	service_role	unreferenced
 voice_moderation_actor	p_server_id uuid, p_target uuid	uuid	definer	public, pg_temp	service_role	unreferenced
 voice_moderation_federate		trigger	definer	public, pg_temp	service_role	trigger
+voice_occupancy_announce	p_server_id uuid, p_channel_id uuid, p_active boolean	void	definer	public, pg_temp	service_role	unreferenced
 voice_participant_grants	p_channels uuid[], p_users uuid[]	TABLE(channel_id uuid, user_id uuid, reason text, can_speak boolean, can_stream boolean, can_soundboard boolean, can_external_sounds boolean, server_muted boolean, server_deafened boolean)	definer	public, pg_temp	service_role	client
 voice_participant_joined_announce		trigger	definer	public, pg_temp	service_role	trigger
 voice_participant_joined_at		trigger	invoker	public, pg_temp	service_role	trigger

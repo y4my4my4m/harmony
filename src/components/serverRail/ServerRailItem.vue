@@ -25,6 +25,7 @@
     <div v-if="server.is_local_server === false" class="remote-server-badge" aria-hidden="true">
       <Icon name="globe" :size="10" />
     </div>
+    <RailVoiceBadge v-if="inVoice" />
     <div v-if="mentions > 0" class="unread-badge" aria-hidden="true">{{ mentions > 99 ? '99+' : mentions }}</div>
   </div>
 </template>
@@ -34,6 +35,7 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import ServerIcon from '@/components/common/ServerIcon.vue'
 import Icon from '@/components/common/Icon.vue'
+import RailVoiceBadge from './RailVoiceBadge.vue'
 import { serverDisplayLabel } from '@/utils/serverUtils'
 import { useRailServerState } from './railState'
 import { railLabel } from './railLabel'
@@ -45,9 +47,11 @@ const props = defineProps<{
 }>()
 
 const { t } = useI18n()
-const { selected, mentions, hasUnread, muted } = useRailServerState(() => props.server)
+const { selected, mentions, hasUnread, muted, inVoice } = useRailServerState(() => props.server)
 const label = computed(() =>
-  railLabel(t, serverDisplayLabel(props.server), { mentions: mentions.value, unread: hasUnread.value, muted: muted.value }))
+  railLabel(t, serverDisplayLabel(props.server), {
+    mentions: mentions.value, unread: hasUnread.value, inVoice: inVoice.value, muted: muted.value,
+  }))
 </script>
 
 <style scoped>

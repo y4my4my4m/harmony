@@ -8863,7 +8863,8 @@
     "rail": {
       "folder": "dossier",
       "servers": "{count} serveur | {count} serveurs",
-      "unreadMessages": "{count} message non lu | {count} messages non lus"
+      "unreadMessages": "{count} message non lu | {count} messages non lus",
+      "inVoice": "en vocal"
     },
     "dm": {
       "startNew": "Nouveau message privé",

@@ -85,6 +85,7 @@ import { isServerMuted, retainRailClock } from './railState'
 import { sourceFromElement, useRailDrag } from './useRailDrag'
 import { markServersRead } from './markRead'
 import { serverUnreadTotals, useUnreadCounts } from '@/composables/useUnreadCounts'
+import { useVoiceOccupancyStore } from '@/stores/useVoiceOccupancy'
 import { useLeaveServer } from '@/composables/useLeaveServer'
 import { useServerChannelStore } from '@/stores/useServerChannel'
 import { useNotificationStore } from '@/stores/useNotification'
@@ -103,7 +104,7 @@ const emit = defineEmits<{
   'select-server': [serverId: string]
   'hover-server': [serverId: string]
   'leave-server': []
-  'tooltip': [anchor: HTMLElement, name: string, serverCount?: number]
+  'tooltip': [anchor: HTMLElement, name: string, serverCount?: number, serverId?: string]
   'tooltip-hide': []
   'invite': [server: Server]
   'edit-folder': [folder: ServerFolderType]
@@ -117,6 +118,7 @@ const notificationStore = useNotificationStore()
 // Holds a subscriber: the rail outlives every channel view, and the unread
 // feed stops when its last subscriber unmounts.
 useUnreadCounts()
+const voiceOccupancy = useVoiceOccupancyStore()
 const { leaveServer, isOwner } = useLeaveServer()
 
 const scrollEl = ref<HTMLElement | null>(null)
@@ -375,7 +377,7 @@ const onMouseOver = (e: MouseEvent) => {
   if (!source) return
   if (source.kind === 'server') {
     const server = props.servers.find(s => s.id === source.id)
-    emit('tooltip', el, server ? serverDisplayLabel(server) : '')
+    emit('tooltip', el, server ? serverDisplayLabel(server) : '', undefined, source.id)
     emit('hover-server', source.id)
   } else {
     const folder = serverChannelStore.folders.find(f => f.id === source.id)
@@ -400,7 +402,7 @@ const onFocusIn = (e: FocusEvent) => {
   if (!el || !source || drag.isDragging()) return
   if (source.kind === 'server') {
     const server = props.servers.find(s => s.id === source.id)
-    emit('tooltip', el, server ? serverDisplayLabel(server) : '')
+    emit('tooltip', el, server ? serverDisplayLabel(server) : '', undefined, source.id)
   } else {
     const folder = serverChannelStore.folders.find(f => f.id === source.id)
     emit('tooltip', el, folder?.name || t('serverRail.folder.unnamed'), layout.value.folders[source.id]?.length ?? 0)
@@ -429,6 +431,7 @@ const queueEdges = () => { if (!edgeFrame) edgeFrame = requestAnimationFrame(mea
 let edgeObserver: ResizeObserver | null = null
 
 onMounted(() => {
+  void voiceOccupancy.start()
   releaseClock = retainRailClock()
   const el = scrollEl.value
   el?.addEventListener('touchmove', drag.onTouchMove, { passive: false })
@@ -443,6 +446,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  voiceOccupancy.stop()
   releaseClock?.()
   if (edgeFrame) cancelAnimationFrame(edgeFrame)
   edgeObserver?.disconnect()

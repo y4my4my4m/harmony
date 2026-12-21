@@ -8863,7 +8863,8 @@
     "rail": {
       "folder": "Ordner",
       "servers": "{count} Server | {count} Server",
-      "unreadMessages": "{count} ungelesene Nachricht | {count} ungelesene Nachrichten"
+      "unreadMessages": "{count} ungelesene Nachricht | {count} ungelesene Nachrichten",
+      "inVoice": "im Sprachkanal"
     },
     "dm": {
       "startNew": "Neue Direktnachricht",

@@ -1,8 +1,8 @@
 /**
- * Accessible names for server rail entries: the visible badge and pill carry
- * mentions, unread and mute, so the name says them in words.
+ * Accessible names for server rail entries: the visible badges and pill carry
+ * mentions, unread, voice activity and mute, so the name says them in words.
  *
- *   "Harmony, 3 mentions, muted"     "Games, folder, 4 servers, unread"
+ *   "Harmony, 3 mentions, in voice, muted"     "Games, folder, 4 servers, unread"
  *
  * A mention implies unread; "unread" is said only without mentions.
  */
@@ -12,6 +12,8 @@ type Translate = (key: string, named?: Record<string, unknown>, plural?: number)
 export interface RailLabelState {
   mentions: number
   unread: boolean
+  /** Someone is in one of its voice channels. */
+  inVoice?: boolean
   muted?: boolean
   /** Folders only: member server count. */
   servers?: number
@@ -24,6 +26,7 @@ export function railStateParts(t: Translate, state: RailLabelState): string[] {
   }
   if (state.mentions > 0) parts.push(t('chatNav.channel.mentions', { count: state.mentions }, state.mentions))
   else if (state.unread) parts.push(t('chatNav.channel.unread'))
+  if (state.inVoice) parts.push(t('chatNav.rail.inVoice'))
   if (state.muted) parts.push(t('chatNav.channel.muted'))
   return parts
 }

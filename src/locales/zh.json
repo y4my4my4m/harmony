@@ -8863,7 +8863,8 @@
     "rail": {
       "folder": "文件夹",
       "servers": "{count} 个服务器",
-      "unreadMessages": "{count} 条未读消息"
+      "unreadMessages": "{count} 条未读消息",
+      "inVoice": "语音中"
     },
     "dm": {
       "startNew": "发起新私信",

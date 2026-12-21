@@ -8863,7 +8863,8 @@
     "rail": {
       "folder": "carpeta",
       "servers": "{count} servidor | {count} servidores",
-      "unreadMessages": "{count} mensaje sin leer | {count} mensajes sin leer"
+      "unreadMessages": "{count} mensaje sin leer | {count} mensajes sin leer",
+      "inVoice": "en voz"
     },
     "dm": {
       "startNew": "Nuevo mensaje directo",

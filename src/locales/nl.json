@@ -8863,7 +8863,8 @@
     "rail": {
       "folder": "map",
       "servers": "{count} server | {count} servers",
-      "unreadMessages": "{count} ongelezen bericht | {count} ongelezen berichten"
+      "unreadMessages": "{count} ongelezen bericht | {count} ongelezen berichten",
+      "inVoice": "in spraak"
     },
     "dm": {
       "startNew": "Nieuwe DM starten",

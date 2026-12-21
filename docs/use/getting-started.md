@@ -153,7 +153,7 @@ On a phone, the chat area fills the screen. **Navigation menu** in the channel h
 | **Direct messages** | Opens your direct messages and group chats. A number counts unread mentions. |
 | **Fediverse** | Opens the social timeline ([Social](/use/social)). |
 | **Drive** | Opens your files ([Drive](/use/drive)). |
-| Server icons | Open a server. A pill beside an icon marks unread messages; a number counts mentions. |
+| Server icons | Open a server. A pill beside an icon marks unread messages; a number counts mentions; a speaker in the bottom-left corner shows that someone is in one of its voice channels you can see. Hover the icon to see who is in which channel. |
 
 Right-click a server icon, or press and hold it on a touch screen, for its menu: **Mark as read**, **Invite people**, **Mute server** (for 15 minutes, 1, 3, 8 or 24 hours, or **Until I turn it back on**), **Notification settings**, **Server settings** or **Overview**, **Move up**, **Move down**, folder actions, **Copy server ID** and **Leave server**. Members who manage channels also see **Create channel** and **Create category**.
 
@@ -161,7 +161,7 @@ Right-click a server icon, or press and hold it on a touch screen, for its menu:
 
 - Drag a server onto the middle of another server to put both in a new folder, or choose **Create folder** from a server's menu.
 - Drag a server onto a folder to add it, or use **Move to folder** and **Remove from folder** from the server's menu.
-- Click a folder to expand or collapse it.
+- Click a folder to expand or collapse it. A collapsed folder shows the speaker while someone is in voice in one of its servers.
 - Right-click a folder for **Mark folder as read**, **Folder settings**, **Move up**, **Move down** and **Ungroup folder**. **Folder settings** sets an optional name of up to 32 characters and a colour.
 
 With a mouse, a drag starts once the pointer moves. On a touch screen, press and hold, then move.

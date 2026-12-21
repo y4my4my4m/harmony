@@ -8,6 +8,7 @@ import { computed, inject, provide, ref, type ComputedRef, type InjectionKey, ty
 import { serverUnreadTotals } from '@/composables/useUnreadCounts'
 import { useNotificationStore } from '@/stores/useNotification'
 import type { Server } from '@/types'
+import { useVoiceOccupancyStore } from '@/stores/useVoiceOccupancy'
 
 export interface RailContext {
   activeServerId: Readonly<Ref<string | null>>
@@ -54,11 +55,14 @@ export interface RailServerState {
   mentions: ComputedRef<number>
   hasUnread: ComputedRef<boolean>
   muted: ComputedRef<boolean>
+  /** Someone is in one of the server's voice channels the user can view (useVoiceOccupancyStore). */
+  inVoice: ComputedRef<boolean>
 }
 
 export function useRailServerState(server: () => Server): RailServerState {
   const ctx = inject(RAIL_CONTEXT, fallbackContext)
   const notifications = useNotificationStore()
+  const voiceOccupancy = useVoiceOccupancyStore()
   const selected = computed(() => ctx.activeServerId.value === server().id)
   const mentions = computed(() => notifications.notificationCounts?.unreadServerMentions?.get(server().id) ?? 0)
   const muted = computed(() => isServerMuted(server()))
@@ -67,12 +71,14 @@ export function useRailServerState(server: () => Server): RailServerState {
     if (muted.value) return false
     return (serverUnreadTotals.value.get(server().id)?.messages ?? 0) > 0
   })
-  return { selected, mentions, hasUnread, muted }
+  const inVoice = computed(() => voiceOccupancy.isActive(server().id))
+  return { selected, mentions, hasUnread, muted, inVoice }
 }
 
-/** Folder aggregate: any member mention, and any unmuted member unread. */
+/** Folder aggregate: any member mention, any unmuted member unread, any member in voice. */
 export function useRailFolderState(servers: () => readonly Server[]) {
   const notifications = useNotificationStore()
+  const voiceOccupancy = useVoiceOccupancyStore()
   const mentions = computed(() => {
     const map = notifications.notificationCounts?.unreadServerMentions
     if (!map) return 0
@@ -85,7 +91,8 @@ export function useRailFolderState(servers: () => readonly Server[]) {
     const totals = serverUnreadTotals.value
     return servers().some(s => !isServerMuted(s) && (totals.get(s.id)?.messages ?? 0) > 0)
   })
-  return { mentions, hasUnread }
+  const inVoice = computed(() => servers().some(s => voiceOccupancy.isActive(s.id)))
+  return { mentions, hasUnread, inVoice }
 }
 
 export function useRailContext(): RailContext {

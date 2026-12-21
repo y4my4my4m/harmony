@@ -9,12 +9,24 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- **See who is in voice from the server list.** A speaker in the bottom-left corner of a server's
+  icon, or of a collapsed folder holding it, shows that someone is in one of its voice channels you
+  can see, as on Discord; hovering the icon lists who is in which channel. It appears and goes as
+  people join and leave, for every server you are in. On a server hosted on another instance it
+  shows that instance's members in voice, and you.
 - **Captions, frame previews and chapters on PeerTube videos.** The player's **CC** button lists
   the video's subtitle languages, auto-generated ones marked, with **Off**; the captions sit above
   the controls, follow the video into the media viewer and full screen, and the language you pick is
   turned on for the next video that has it. **C** turns them on and off. Pointing at the seek bar
   shows the frame at that time, and a video with chapters has them cut into the seek bar and named
   above it. Videos already in your feed get them the next time they are shown.
+
+### Changed
+
+- **The phone in place of the status dot** is a solid phone with its own cut-out around it, so it
+  stays clear on a hovered row, a profile card and the light theme instead of sitting on a coloured
+  box.
+- **Create channel** draws Forum's icon on a violet tile, as Text and Voice have theirs.
 
 ### Fixed
 

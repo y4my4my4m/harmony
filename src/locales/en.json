@@ -8863,7 +8863,8 @@
     "rail": {
       "folder": "folder",
       "servers": "{count} server | {count} servers",
-      "unreadMessages": "{count} unread message | {count} unread messages"
+      "unreadMessages": "{count} unread message | {count} unread messages",
+      "inVoice": "in voice"
     },
     "dm": {
       "startNew": "Start a new DM",

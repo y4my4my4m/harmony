@@ -329,7 +329,7 @@ channel_mute_active	invoker	boolean	service_role	trigger	called by broadcast_unr
 channel_name_normalized	invoker	text	authenticated+service_role	client, trigger	called by apply_channel_name_rule, create_channel, create_server_from_template
 channel_permissions_synced	invoker	boolean	authenticated+service_role	client	rpc in src/services/categoryPermissions.ts
 channel_send_permission	definer	text	authenticated+service_role	client, trigger	rpc in federation-backend/src/activitypub/channelWriteAuthz.ts
-channel_viewer_ids	definer	SETOF uuid	service_role	client, trigger	called by handle_new_forum_post_unread, handle_new_message_unread, matrix_bridge_channel_members
+channel_viewer_ids	definer	SETOF uuid	service_role	client, trigger	called by handle_new_forum_post_unread, handle_new_message_unread, matrix_bridge_channel_members, +1
 channel_voice_encrypted	definer	boolean	service_role	client	rpc in federation-backend/src/services/voiceAccess.ts
 channel_webhook_json	invoker	jsonb	service_role	client	called by create_channel_webhook, list_channel_webhooks, list_server_webhooks, +2
 check_and_increment_bot_rate_limit	definer	integer	service_role	client	rpc in bot-gateway/src/auth/BotAuthMiddleware.ts
@@ -751,6 +751,7 @@ get_user_prekey_bundle	definer	jsonb	service_role	service key	nothing references
 get_user_push_subscriptions	definer	TABLE(subscription_id uuid, endpoint text, p256dh text, auth text, push_enabled boolean, push_offline_only boolean, transport text)	service_role	client	rpc in federation-backend/src/routes/push.ts, federation-backend/src/services/PushNotificationService.ts
 get_voice_activity	definer	jsonb	authenticated+service_role	client	rpc in src/services/activities/activityService.ts
 get_voice_channel_participants	definer	TABLE(user_id uuid, username text, display_name text, avatar_url text, is_federated boolean, federated_domain text, joined_at timestamp with time zone, is_muted boolean, is_deafened boolean, is_video_enabled boolean, is_screen_sharing boolean)	service_role	service key	nothing references it
+get_voice_occupancy	definer	TABLE(server_id uuid, channel_id uuid)	authenticated+service_role	client	rpc in src/stores/useVoiceOccupancy.ts
 guard_bot_permission_grants	invoker	trigger	service_role	trigger	trigger public.bot_server_permissions BEFORE INSERT/UPDATE (a_bot_server_permissions_grant_guard)
 guard_bridge_author_optout	definer	trigger	service_role	trigger	trigger public.messages BEFORE INSERT (a_messages_client_write_optout), public.messages BEFORE UPDATE (a_messages_client_write_optout_edit)
 guard_bridge_bot_client_write	invoker	trigger	service_role	trigger	trigger public.bots BEFORE DELETE/UPDATE (a_bots_bridge_bot_guard)
@@ -1425,6 +1426,7 @@ voice_activity_stop	definer	boolean	authenticated+service_role	client	rpc in src
 voice_activity_viewable	definer	boolean	authenticated+service_role	policy	policy public.voice_activities SELECT on voice_activities_select_viewer
 voice_channel_admits	definer	boolean	service_role	client, policy	called by current_user_may_connect_voice, topic_readable_by
 voice_channel_announce	definer	void	authenticated+service_role	client	rpc in src/stores/useServerUsers.ts
+voice_channel_occupancy_track	definer	trigger	service_role	trigger	trigger public.voice_channel_participants AFTER INSERT/DELETE/UPDATE (z_voice_channel_occupancy)
 voice_grants_changed	definer	void	service_role	trigger	called by voice_grants_on_channel_encryption, voice_grants_on_channel_overrides, voice_grants_on_owner_change, +3
 voice_grants_on_channel_encryption	definer	trigger	service_role	trigger	trigger public.channel_encryption_settings AFTER INSERT/UPDATE (z_channel_encryption_voice_grants)
 voice_grants_on_channel_overrides	definer	trigger	service_role	trigger	trigger public.channel_permission_overrides AFTER DELETE STATEMENT (z_channel_overrides_voice_grants_delete), public.channel_permission_overrides AFTER INSERT STATEMENT (z_channel_overrides_voice_grants_insert), public.channel_permission_overrides AFTER UPDATE STATEMENT (z_channel_overrides_voice_grants_update)
@@ -1438,6 +1440,7 @@ voice_leave_on_timeout	definer	trigger	service_role	trigger	trigger public.serve
 voice_member_federates	definer	boolean	service_role	client, trigger	called by voice_moderation_federate, voice_remove_member
 voice_moderation_actor	definer	uuid	service_role	client	called by move_voice_member, set_server_voice_state
 voice_moderation_federate	definer	trigger	service_role	trigger	trigger public.server_voice_moderation AFTER INSERT/DELETE/UPDATE (z_server_voice_moderation_federate)
+voice_occupancy_announce	definer	void	service_role	trigger	called by voice_channel_occupancy_track
 voice_participant_grants	definer	TABLE(channel_id uuid, user_id uuid, reason text, can_speak boolean, can_stream boolean, can_soundboard boolean, can_external_sounds boolean, server_muted boolean, server_deafened boolean)	service_role	client	rpc in federation-backend/src/services/voiceGrantSync.ts
 voice_participant_joined_announce	definer	trigger	service_role	trigger	trigger public.voice_channel_participants AFTER INSERT (z_voice_participants_joined)
 voice_participant_joined_at	invoker	trigger	service_role	trigger	trigger public.voice_channel_participants BEFORE INSERT/UPDATE (a_voice_participants_joined_at)

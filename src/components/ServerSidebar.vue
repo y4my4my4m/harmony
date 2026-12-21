@@ -220,6 +220,10 @@
           <span v-if="sidebarTooltip.serverCount" class="sidebar-tooltip-count">
             {{ t('serverRail.folder.serverCount', { count: sidebarTooltip.serverCount }, sidebarTooltip.serverCount) }}
           </span>
+          <RailVoiceRoster
+            v-if="sidebarTooltip.serverId && voiceOccupancy.isActive(sidebarTooltip.serverId)"
+            :server-id="sidebarTooltip.serverId"
+          />
         </div>
         <div class="sidebar-tooltip-arrow"></div>
       </div>
@@ -245,6 +249,8 @@ import { useDMStore } from '@/stores/useDM';
 import { useProfileStore } from '@/stores/useProfile';
 import { dmButtonTarget, lastDm, rememberLastDm } from '@/utils/lastDm';
 import { useAnchoredTooltip } from '@/composables/useAnchoredTooltip';
+import RailVoiceRoster from '@/components/serverRail/RailVoiceRoster.vue';
+import { useVoiceOccupancyStore } from '@/stores/useVoiceOccupancy';
 import { useDriveEnabled } from '@/composables/useDriveEnabled';
 import { useDesktopUpdater } from '@/composables/useDesktopUpdater';
 import { useI18n } from 'vue-i18n';
@@ -280,7 +286,8 @@ const {
   show: showAnchoredTooltip,
   showFor: showAnchoredTooltipFor,
   hide: hideSidebarTooltip,
-} = useAnchoredTooltip<{ name: string; serverCount?: number }>();
+} = useAnchoredTooltip<{ name: string; serverCount?: number; serverId?: string }>();
+const voiceOccupancy = useVoiceOccupancyStore();
 
 const showInviteModal = ref(false);
 const inviteServer = ref<Server | null>(null);
@@ -475,9 +482,9 @@ const showSidebarTooltip = (event: MouseEvent | FocusEvent, name: string, server
   showAnchoredTooltip(event, { name: name || t('serverRail.unnamedServer'), serverCount });
 };
 
-const showRailTooltip = (anchor: HTMLElement, name: string, serverCount?: number) => {
+const showRailTooltip = (anchor: HTMLElement, name: string, serverCount?: number, serverId?: string) => {
   if (isTouchOnly) return;
-  showAnchoredTooltipFor(anchor, { name: name || t('serverRail.unnamedServer'), serverCount });
+  showAnchoredTooltipFor(anchor, { name: name || t('serverRail.unnamedServer'), serverCount, serverId });
 };
 
 const openEditFolderModal = (folder: ServerFolderType) => {

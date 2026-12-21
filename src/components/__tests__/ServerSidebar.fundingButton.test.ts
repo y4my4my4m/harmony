@@ -53,6 +53,9 @@ vi.mock('@/stores/useProfile', () => ({ useProfileStore: () => ({ profile: { id:
 vi.mock('@/stores/usePublicServers', () => ({
   usePublicServersStore: () => ({ fetchPublicServers: vi.fn() }),
 }))
+vi.mock('@/stores/useVoiceOccupancy', () => ({
+  useVoiceOccupancyStore: () => ({ isActive: () => false, start: async () => {}, stop: () => {}, rosterOf: async () => [] }),
+}))
 vi.mock('@/stores/useNotification', () => ({
   useNotificationStore: () => ({ notifications: [], unreadDMs: 0, unreadServerMentions: () => 0 }),
 }))

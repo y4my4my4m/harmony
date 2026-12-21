@@ -8863,7 +8863,8 @@
     "rail": {
       "folder": "フォルダー",
       "servers": "サーバー {count} 件",
-      "unreadMessages": "未読メッセージ {count} 件"
+      "unreadMessages": "未読メッセージ {count} 件",
+      "inVoice": "ボイス参加中"
     },
     "dm": {
       "startNew": "新しい DM を開始",

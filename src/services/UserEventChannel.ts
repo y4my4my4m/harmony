@@ -62,6 +62,8 @@ type UserEventType =
   | 'thread:joined'
   // This account read a thread (mark_thread_as_read, 20261203100002_forum_bot_posts.sql).
   | 'thread:read'
+  // A voice channel this account can view went occupied or empty (20261221100001_server_voice_occupancy.sql).
+  | 'voice:occupancy'
   | '_reconnected'
 type EventHandler = (payload: Record<string, any>) => void | Promise<void>
 
