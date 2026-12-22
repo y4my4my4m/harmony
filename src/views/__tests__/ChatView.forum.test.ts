@@ -64,7 +64,7 @@ vi.mock('@/stores/useNotification', () => ({ useNotificationStore: () => ({ noti
 vi.mock('@/stores/useServerUsers', () => ({ useServerUsersStore: () => ({ fetchMultipleUserProfiles: vi.fn(async () => {}) }) }))
 vi.mock('@/stores/useProfile', () => ({ useProfileStore: () => ({ profileId: 'me' }) }))
 vi.mock('@/stores/useReactions', () => ({
-  useReactionsStore: () => ({ fetchMultipleMessageReactions: vi.fn(async () => {}), handleRealtimeUpdate: (p: any) => { h.reaction = p }, reactionsByMessage: new Map([['reply', []]]), isLoadingReactions: () => false }),
+  useReactionsStore: () => ({ fetchMultipleMessageReactions: vi.fn(async () => {}), countReactionEvent: () => {}, handleRealtimeUpdate: (p: any) => { h.reaction = p }, reactionsByMessage: new Map([['reply', []]]), isLoadingReactions: () => false }),
   seedNoReactions: vi.fn(),
 }))
 vi.mock('@/stores/useMessagePolls', () => ({ useMessagePollsStore: () => ({ request: vi.fn(), applyRealtime: (p: any) => { h.poll = p } }) }))

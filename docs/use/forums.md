@@ -41,7 +41,7 @@ Starting a post needs the **Send Messages** permission in the forum.
 
 Select a post to open it. Its tags are shown under the title, then the first message and the replies. Reply in the message box at the bottom, as in a thread; replying needs the **Send Messages in Threads** permission. **Open in full view** (the arrows icon) opens the post in the full chat area.
 
-The forum's default reaction, when it has one, is shown at the corner of each post in the list. Selecting it reacts to the post's first message, or removes your reaction.
+The most used reaction of each post's first message is shown at the corner of the post in the list, with its count. A post without reactions shows the forum's default reaction, when it has one. Selecting it adds that reaction to the first message, or removes yours. To react with another emoji, open the post.
 
 Joining, muting and leaving a post, and its notifications, work as for threads ([Messages and threads](/use/messages#join-mute-or-leave-a-thread)).
 

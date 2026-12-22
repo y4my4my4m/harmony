@@ -54,14 +54,15 @@
       v-if="reaction && post.starter && !starterDeleted"
       type="button"
       class="forum-post-reaction"
-      :class="{ reacted: post.reacted }"
-      :aria-pressed="post.reacted"
-      :aria-label="t('forum.post.reactLabel', { count: post.reaction_count })"
+      :class="{ reacted: reaction.current_user_reacted }"
+      :aria-pressed="reaction.current_user_reacted ? 'true' : 'false'"
+      :aria-label="reactionLabel"
+      :data-emoji-key="reactionGroupKey(reaction)"
       data-testid="forum-post-reaction"
-      @click="$emit('react', post)"
+      @click="$emit('react', post, reaction)"
     >
-      <ForumEmoji :emoji="reaction.emoji" :emoji-id="reaction.emojiId" />
-      <span v-if="post.reaction_count > 0" class="forum-post-reaction-count">{{ post.reaction_count }}</span>
+      <ReactionEmoji :emoji="reaction.emoji" :emoji-id="reaction.emoji_id" />
+      <span v-if="reaction.count > 0" class="forum-post-reaction-count">{{ reaction.count }}</span>
     </button>
   </li>
 </template>
@@ -72,9 +73,11 @@ import { useI18n } from 'vue-i18n'
 import Icon from '@/components/common/Icon.vue'
 import PreviewRuns from '@/components/common/PreviewRuns.vue'
 import DisplayName from '@/components/DisplayName.vue'
-import ForumEmoji from '@/components/forum/ForumEmoji.vue'
+import ReactionEmoji from '@/components/common/ReactionEmoji.vue'
 import ForumTagChip from '@/components/forum/ForumTagChip.vue'
 import { useForumStore } from '@/stores/useForum'
+import { useReactionsStore } from '@/stores/useReactions'
+import { useUnifiedEmoji } from '@/services/unifiedEmojiService'
 import { bridgedAuthorName, getBridgedAuthor } from '@/utils/messageAuthor'
 import { extractFileParts } from '@/utils/messageContentUtils'
 import { cutRuns, messagePreviewRuns } from '@/utils/previewRuns'
@@ -82,8 +85,11 @@ import { mediaPartSource } from '@/services/privateMedia'
 import { formatFullDateTime, formatShortRelativeTime } from '@/utils/shortRelativeTime'
 import { uid as makeUid } from '@/utils/a11y/focus'
 import { isPostClosed } from '@/utils/forumPosts'
+import { reactionPillLabel } from '@/utils/a11y/reactionLabels'
+import { cardReaction } from '@/utils/reactionGroups'
+import { reactionGroupKey } from '@/utils/reactionUsers'
 import type { ForumPost } from '@/services/ForumService'
-import type { MessagePart } from '@/types'
+import type { MessagePart, ReactionGroup } from '@/types'
 
 const props = defineProps<{
   post: ForumPost
@@ -93,13 +99,16 @@ const props = defineProps<{
   /** Messages later than the reader's marker. */
   unread?: boolean
   mediaHidden?: boolean
-  reaction: { emoji: string | null; emojiId: string | null } | null
+  /** The forum's default reaction, at a count of 0; null when it has none. */
+  defaultReaction: ReactionGroup | null
 }>()
 
-defineEmits<{ open: [post: ForumPost]; react: [post: ForumPost] }>()
+defineEmits<{ open: [post: ForumPost]; react: [post: ForumPost, reaction: ReactionGroup] }>()
 
 const { t, locale } = useI18n()
 const forumStore = useForumStore()
+const reactionsStore = useReactionsStore()
+const { resolveEmoji } = useUnifiedEmoji()
 const uid = makeUid('forum-post')
 
 // Archived by a person; a post the idle sweep archived is drawn as an open one.
@@ -135,6 +144,16 @@ const thumbnail = computed(() => {
     p.fileType === 'image' || (p.mimeType ?? '').startsWith('image/'))
   return image ? mediaPartSource(image, 'thumbnail') : undefined
 })
+
+// A copy: syncOptimisticToReal writes a group in place, and a computed that returns the object it
+// returned before re-renders nothing.
+const reaction = computed(() => {
+  const shown = cardReaction(reactionsStore.countedReactions(props.post.starter?.id), props.defaultReaction)
+  return shown && { ...shown }
+})
+const reactionLabel = computed(() => !reaction.value ? '' : reaction.value.count > 0
+  ? reactionPillLabel(reaction.value, t, resolveEmoji)
+  : t('forum.post.reactLabel', { count: 0 }))
 
 // The starter is the post's first message; replies are the rest.
 const replies = computed(() => Math.max(0, props.post.message_count - 1))
@@ -306,6 +325,7 @@ const activityFull = computed(() => formatFullDateTime(activityAt.value, locale.
   color: var(--text-secondary);
   font-size: 12px;
   cursor: pointer;
+  --reaction-emoji-size: 14px;
 }
 
 .forum-post-reaction.reacted {

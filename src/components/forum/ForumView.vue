@@ -118,7 +118,7 @@
           :active="post.id === openPostId"
           :unread="isUnread(post)"
           :media-hidden="mediaHidden"
-          :reaction="defaultReaction"
+          :default-reaction="defaultReaction"
           @open="openPost"
           @react="react"
         />
@@ -162,7 +162,7 @@
             :active="post.id === openPostId"
             :unread="isUnread(post)"
             :media-hidden="mediaHidden"
-            :reaction="defaultReaction"
+            :default-reaction="defaultReaction"
             @open="openPost"
             @react="react"
           />
@@ -197,6 +197,7 @@ import { forumService, type ForumLayout, type ForumPost, type ForumSort } from '
 import { useForumStore } from '@/stores/useForum'
 import { useProfileStore } from '@/stores/useProfile'
 import { isOptimisticThreadId, useThreadsStore, type StoredThread } from '@/stores/useThreads'
+import { useEmojiCacheStore } from '@/stores/useEmojiCache'
 import { useReactionsStore } from '@/stores/useReactions'
 import { useServerChannelStore } from '@/stores/useServerChannel'
 import { useNotificationStore } from '@/stores/useNotification'
@@ -222,7 +223,9 @@ import {
 import { userStorage } from '@/utils/userScopedStorage'
 import { createImeKeyFilter } from '@/utils/editorShortcuts'
 import { debug } from '@/utils/debug'
-import type { Emoji, Message } from '@/types'
+import { reactionGroupOf } from '@/utils/reactionGroups'
+import { reactionGroupKey } from '@/utils/reactionUsers'
+import type { Message, ReactionGroup } from '@/types'
 
 const props = defineProps<{ channelId: string; serverId?: string | null }>()
 
@@ -231,6 +234,7 @@ const forumStore = useForumStore()
 const profileStore = useProfileStore()
 const threadsStore = useThreadsStore()
 const reactionsStore = useReactionsStore()
+const emojiCache = useEmojiCacheStore()
 const serverChannelStore = useServerChannelStore()
 
 const channel = computed(() => serverChannelStore.channels.find((c) => c.id === props.channelId) ?? null)
@@ -244,11 +248,18 @@ const canPost = computed(() => canSendMessages.value)
 // A new post needs the forum's tags and whether one is required.
 const forumReady = computed(() => forumStore.isLoaded(props.channelId))
 
-const defaultReaction = computed(() => {
+// At a count of 0, for the posts without reactions. A server emoji removed since has no entry in
+// the cache, and takes no new reaction (check_reaction_emoji).
+const defaultReaction = computed<ReactionGroup | null>(() => {
   const s = settings.value
-  if (s.default_reaction_emoji_id) return { emoji: null, emojiId: s.default_reaction_emoji_id }
-  if (s.default_reaction_emoji) return { emoji: s.default_reaction_emoji, emojiId: null }
-  return null
+  const custom = s.default_reaction_emoji_id ? emojiCache.getEmojiById(s.default_reaction_emoji_id) : null
+  if (s.default_reaction_emoji_id ? !custom : !s.default_reaction_emoji) return null
+  return reactionGroupOf({
+    emoji_id: custom?.id ?? null,
+    emoji_name: custom?.name ?? null,
+    emoji_url: custom?.url ?? null,
+    custom_emoji_content: custom ? null : s.default_reaction_emoji,
+  })
 })
 
 // The viewer's sort and layout, per forum on this device; the forum's defaults otherwise.
@@ -466,10 +477,13 @@ const toggleClosed = () => {
   if (showClosed.value) void loadClosed(false)
 }
 
-// Posts enter the thread index, so thread:* broadcasts reach them; their read markers enter the store.
+// Posts enter the thread index, so thread:* broadcasts reach them; their read markers and the
+// reaction counts of their first messages enter the stores.
 // A held entry takes the row's fields that nothing wrote while the read ran (`since`).
 const prime = (list: ForumPost[], since: Map<string, LivePostState>) => {
   forumStore.primeReads(list)
+  reactionsStore.setReactionCounts(Object.fromEntries(list.flatMap((post) =>
+    post.starter ? [[post.starter.id, post.starter_reactions]] : [])))
   for (const post of list) {
     const held = threadsStore.byId[post.id]
     if (held) {
@@ -611,24 +625,8 @@ const openPost = (post: ForumPost) => {
   openPostId.value = post.id
 }
 
-const react = async (post: ForumPost) => {
-  const r = defaultReaction.value
-  if (!r || !post.starter) return
-  const emojiId = r.emojiId ?? r.emoji!
-  const emoji: Emoji | undefined = r.emojiId ? undefined : ({ id: r.emoji!, name: r.emoji!, url: '' } as Emoji)
-  const before = { reacted: post.reacted, count: post.reaction_count }
-  const target = [...posts.value, ...closedPosts.value].filter((p) => p.id === post.id)
-  for (const p of target) {
-    p.reacted = !before.reacted
-    p.reaction_count = Math.max(0, before.count + (before.reacted ? -1 : 1))
-  }
-  const result = await reactionsStore.toggleReaction(post.starter.id, emojiId, undefined, emoji)
-  if (!result.success) {
-    for (const p of target) {
-      p.reacted = before.reacted
-      p.reaction_count = before.count
-    }
-  }
+const react = (post: ForumPost, reaction: ReactionGroup) => {
+  if (post.starter) void reactionsStore.toggleCountedReaction(post.starter.id, reactionGroupKey(reaction), reaction.emoji)
 }
 
 const onGuidelinesToggle = (event: Event) => {
@@ -636,7 +634,7 @@ const onGuidelinesToggle = (event: Event) => {
 }
 
 // New posts of this forum arrive as thread:insert broadcasts, before their first message: such a
-// row is drawn as it is (no reaction, nothing read), and its first message, the card's preview, is
+// row is drawn as it is (nothing read), and its first message, the card's preview, is
 // read once a thread:update counts it. A list read places the rest: a post with messages this
 // client never listed (a missed broadcast, a reopened or bumped post) for its reactions and read
 // marker, and any post under a search or tag filter, which the server matches. A post sorting
@@ -682,8 +680,7 @@ const arrivalPost = (row: StoredThread): ForumPost => {
     sort_at: arrivalSortAt(row),
     is_member: mine,
     starter: null,
-    reaction_count: 0,
-    reacted: false,
+    starter_reactions: [],
     last_read_at: mine ? row.created_at : new Date(new Date(row.created_at).getTime() - 1).toISOString(),
   }
 }
@@ -809,6 +806,7 @@ watch(() => props.channelId, () => {
   showClosed.value = false
   heldArrivals.clear()
   starterWanted.clear()
+  reactionsStore.startReactionCounts()
   // A refresh due for the forum left behind would read this one's list a second time.
   if (reloadTimer) clearTimeout(reloadTimer)
   reloadTimer = null
@@ -872,6 +870,7 @@ onBeforeUnmount(() => {
   document.removeEventListener('visibilitychange', onVisibility)
   window.removeEventListener('server-structure:resumed', onStructureResumed)
   stopThreadRead?.()
+  reactionsStore.stopReactionCounts()
   observer?.disconnect()
   if (reloadTimer) clearTimeout(reloadTimer)
   if (queryTimer) clearTimeout(queryTimer)

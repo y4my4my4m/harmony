@@ -7,6 +7,7 @@ import { authContextService } from '@/services/AuthContextService'
 import { debug } from '@/utils/debug'
 import { i18n } from '@/i18n'
 import { discordCustomEmojiUrlFromIdentifier, isPurgedEmojiReaction, remoteReactionEmojiUrl } from '@/utils/emojiUtils'
+import { reactionGroupOf } from '@/utils/reactionGroups'
 import { messageTextLength } from '@/utils/messageContentUtils'
 import { messageLimits, type MessageLimits } from '@/services/core/messageLimits'
 import {
@@ -691,27 +692,7 @@ export class CoreMessageService {
         groupedReactions[messageId] = []
       }
 
-      // Without an emoji_id the batch RPC's emoji_url is metadata.remote_emoji_url,
-      // kept on Discord's CDN. Nativeness follows the url, not the presence of emoji_id.
-      const url = reaction.emoji_id
-        ? reaction.emoji_url || discordCustomEmojiUrlFromIdentifier(reaction.custom_emoji_content) || ''
-        : remoteReactionEmojiUrl(reaction.custom_emoji_content, reaction.emoji_url) || ''
-      const isNative = !url
-      const removed = !reaction.emoji_id && isPurgedEmojiReaction(reaction.custom_emoji_content, reaction.users)
-      groupedReactions[messageId].push({
-        emoji_id: reaction.emoji_id || null,
-        emoji: {
-          id: reaction.emoji_id || reaction.custom_emoji_content,
-          name: reaction.emoji_name || reaction.custom_emoji_content || 'unknown',
-          url,
-          content: reaction.custom_emoji_content,
-          is_native: isNative,
-          ...(removed ? { removed } : {})
-        },
-        count: reaction.reaction_count || 0,
-        current_user_reacted: reaction.current_user_reacted === true,
-        reactions: Array.isArray(reaction.users) ? reaction.users : []
-      })
+      groupedReactions[messageId].push(reactionGroupOf(reaction))
     })
 
     return groupedReactions

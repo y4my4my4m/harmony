@@ -27,6 +27,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   stays clear on a hovered row, a profile card and the light theme instead of sitting on a coloured
   box.
 - **Create channel** draws Forum's icon on a violet tile, as Text and Voice have theirs.
+- **Reactions in a forum's list.** Each post shows the most used reaction of its first message, with
+  its count, whichever emoji it is, and follows it as people react. A post without reactions shows
+  the forum's default. Before, only the default reaction was shown and counted.
 
 ### Fixed
 

@@ -40,7 +40,11 @@ vi.mock('@/services/UserEventChannel', () => ({
   },
 }))
 vi.mock('@/stores/useProfile', () => ({ useProfileStore: () => ({ profileId: 'me' }) }))
-vi.mock('@/stores/useReactions', () => ({ useReactionsStore: () => ({ toggleReaction: vi.fn() }) }))
+vi.mock('@/stores/useReactions', () => ({
+  useReactionsStore: () => ({
+    startReactionCounts: () => {}, stopReactionCounts: () => {}, setReactionCounts: () => {}, toggleCountedReaction: vi.fn(),
+  }),
+}))
 vi.mock('@/stores/useServerChannel', () => ({
   useServerChannelStore: () => ({ channels: [], currentServerId: 'server' }),
 }))
@@ -109,8 +113,7 @@ const post = (id: string, channel: string, extra: Record<string, unknown> = {}) 
   sort_at: '2026-12-01T00:00:00Z',
   is_member: false,
   starter: null,
-  reaction_count: 0,
-  reacted: false,
+  starter_reactions: [],
   last_read_at: '2026-12-09T00:00:00Z',
   ...extra,
 })

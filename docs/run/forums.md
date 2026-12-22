@@ -27,7 +27,7 @@ Right-click the forum and choose **Edit channel**.
 | **General** | **Slowmode** | Applies to every message of the forum, first messages and replies. Members with **Manage Messages** are exempt. |
 | **Forum** | **Tags** | The forum's tags, in the order members see them. **Add tag** adds a row; each has an emoji (unicode or one of this server's custom emoji), a name of 1 to 20 characters and **Moderated**. Up to 20 tags. Deleting a tag removes it from every post. A saved tag has a copy button for its ID, which webhooks and bots name tags by. |
 | **Forum** | **Require a tag on new posts** | New posts need at least one tag. |
-| **Forum** | **Default reaction** | An emoji shown on every post in the list; selecting it reacts to the post's first message. |
+| **Forum** | **Default reaction** | An emoji shown in the list on each post without reactions; selecting it reacts to the post's first message. A post with reactions shows its most used one. |
 | **Forum** | **Default sort order** | **Recently active** or **Date posted**, for members who have not picked one. |
 | **Forum** | **Default layout** | **List** or **Gallery**, for members who have not picked one. |
 | **Permissions** | | Channel overrides, as for any channel ([Roles and permissions](/run/roles-permissions#channel-overrides)). |

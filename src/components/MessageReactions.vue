@@ -27,44 +27,7 @@
         @touchend="handlePillTouchEnd"
         @touchcancel.passive="cancelPillPress"
       >
-        <!-- Purged emoji: the image is gone, its :name: stays -->
-        <Icon
-          v-if="reactionGroup.emoji?.removed"
-          name="image-off"
-          class="reaction-emoji-broken"
-          data-testid="reaction-emoji-removed"
-          role="img"
-          :aria-label="reactionGroup.emoji.content || reactionGroup.emoji.name"
-          :title="reactionGroup.emoji.content || reactionGroup.emoji.name"
-        />
-        <!-- Custom server emoji with URL (priority) -->
-        <template v-else-if="reactionGroup.emoji?.url && !(reactionGroup.emoji as any)?.is_native">
-          <Icon 
-            v-if="brokenEmojiUrls.has(reactionGroup.emoji.url)" 
-            name="image-off" 
-            class="reaction-emoji-broken"
-            :title="reactionGroup.emoji.name || 'Broken emoji'"
-          />
-          <img 
-            v-else
-            :src="getEmojiUrl(reactionGroup.emoji.url, 32)" 
-            :alt="customEmojiLabel(reactionGroup.emoji.name) || 'emoji'"
-            class="reaction-emoji"
-            @error="handleEmojiError(reactionGroup.emoji)"
-          />
-        </template>
-        <!-- Resolved emoji (native unicode or pack SVG) -->
-        <template v-else-if="getResolvedEmoji(reactionGroup)">
-          <img 
-            v-if="getResolvedEmoji(reactionGroup)!.display.type === 'svg'"
-            :src="getResolvedEmoji(reactionGroup)!.display.content"
-            :alt="humanizeEmojiName(getResolvedEmoji(reactionGroup)!.shortcode) || 'emoji'"
-            class="reaction-emoji"
-          />
-          <span v-else class="native-emoji" aria-hidden="true">{{ getResolvedEmoji(reactionGroup)!.display.content }}</span>
-        </template>
-        <!-- Fallback for missing emoji -->
-        <span v-else class="missing-emoji" aria-hidden="true" :title="`Emoji: ${reactionGroup.emoji?.name || reactionGroup.emoji_id}`">?</span>
+        <ReactionEmoji :emoji="reactionGroup.emoji" :emoji-id="reactionGroup.emoji_id" />
         <span class="reaction-count" data-testid="reaction-count">{{ reactionGroup.count }}</span>
       </button>
       
@@ -101,16 +64,14 @@ import { useThemeStore } from '@/stores/useTheme';
 import { useHapticSettings } from '@/composables/useHapticSettings';
 import { useFrequentEmojis } from '@/composables/useFrequentEmojis';
 import { useUnifiedEmoji } from '@/services/unifiedEmojiService';
-import { getEmojiUrl } from '@/utils/emojiUtils';
 import { reactionGroupKey } from '@/utils/reactionUsers';
-import Icon from '@/components/common/Icon.vue';
+import ReactionEmoji from '@/components/common/ReactionEmoji.vue';
 import AppToolbar from '@/components/a11y/AppToolbar.vue';
 import type { Message, Emoji, ReactionGroup } from '@/types';
 import { useT } from '@/composables/useT';
 import { useAnnouncer } from '@/composables/useAnnouncer';
 import { isContextMenuKey } from '@/composables/useMenu';
-import { customEmojiLabel, humanizeEmojiName } from '@/utils/a11y/emojiNames';
-import { reactionEmojiIdentifier, reactionEmojiSpoken, reactionPillLabel } from '@/utils/a11y/reactionLabels';
+import { reactionEmojiSpoken, reactionPillLabel } from '@/utils/a11y/reactionLabels';
 import { focusElement, uid } from '@/utils/a11y/focus';
 import { dismissHoverEmojiInfo, type ReactionInfoVia } from '@/composables/useEmojiInfo';
 
@@ -293,28 +254,6 @@ const handlePillContextMenu = (reactionGroup: ReactionGroup, event: MouseEvent) 
 
 onBeforeUnmount(cancelPillPress);
 
-const brokenEmojiUrls = ref(new Set<string>());
-
-const handleEmojiError = (emoji: Emoji) => {
-  debug.warn('Failed to load emoji:', emoji);
-  if (emoji?.url) brokenEmojiUrls.value.add(emoji.url);
-};
-
-/**
- * Resolve emoji for display using the unified emoji service
- * Handles: unicode, shortcodes
- */
-const getResolvedEmoji = (reactionGroup: ReactionGroup) => {
-  const identifier = reactionEmojiIdentifier(reactionGroup);
-  if (!identifier) return null;
-  
-  try {
-    return resolveEmoji(identifier);
-  } catch (e) {
-    return null;
-  }
-};
-
 // Handle add reaction button click (haptic fires on emoji selection, not popup open)
 const handleAddReactionClick = (event: MouseEvent) => {
   emit('open-emoji-picker', props.message.id, event);
@@ -441,25 +380,6 @@ watch(() => props.message.id, (newMessageId, oldMessageId) => {
   pointer-events: none;
 }
 
-.reaction-emoji {
-  max-width: 80px;
-  height: 20px;
-  margin: 2px 0;
-  object-fit: contain;
-  flex-shrink: 0;
-}
-
-.native-emoji {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  height: 20px;
-  margin: 2px 0;
-  font-size: 20px;
-  line-height: 20px;
-  flex-shrink: 0;
-}
-
 .reaction-count {
   font-size: 14px;
   font-weight: 600;
@@ -470,29 +390,6 @@ watch(() => props.message.id, (newMessageId, oldMessageId) => {
 
 .reaction.reacted .reaction-count {
   color: var(--text-primary);
-}
-
-.reaction-emoji-broken {
-  width: 20px;
-  height: 20px;
-  margin: 2px 0;
-  color: var(--text-muted);
-  opacity: 0.5;
-  flex-shrink: 0;
-}
-
-.missing-emoji {
-  width: 20px;
-  height: 20px;
-  margin: 2px 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background-color: var(--background-quinary);
-  border-radius: 3px;
-  font-size: 10px;
-  color: var(--text-muted);
-  flex-shrink: 0;
 }
 
 .reaction-loading {

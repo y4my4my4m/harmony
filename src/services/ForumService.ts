@@ -1,5 +1,5 @@
 import { supabase } from '@/supabase'
-import type { Message } from '@/types'
+import type { Message, ReactionGroup } from '@/types'
 import { authContextService } from '@/services/AuthContextService'
 import {
   channelEncryptionError,
@@ -13,6 +13,7 @@ import { messageTextLength } from '@/utils/messageContentUtils'
 import { messageLimits } from '@/services/core/messageLimits'
 import { describeBlockNotice, moderationRejectionFromError, type AutoModBlockNotice } from '@/services/AutoModService'
 import { threadService } from '@/services/ThreadService'
+import { reactionGroupOf, type ReactionRow } from '@/utils/reactionGroups'
 
 export { FORUM_CHANNEL_TYPE, isForumChannel } from '@/utils/forumChannel'
 
@@ -66,8 +67,8 @@ export interface ForumPost {
   is_member: boolean
   /** First message of the post, readable; null when deleted or outside the reader's history. */
   starter: Message | null
-  reaction_count: number
-  reacted: boolean
+  /** Counts of the starter's reactions, without reactors, when the list was read. */
+  starter_reactions: ReactionGroup[]
   /** The reader's marker (thread_read_state), else when the reader joined the server. */
   last_read_at: string | null
 }
@@ -167,10 +168,15 @@ class ForumService {
       p_before_id: options.after?.id ?? null,
     })
     if (error) throw error
-    const rows = (data ?? []) as Array<Omit<ForumPost, 'starter'> & { starter: Record<string, unknown> | null }>
+    const rows = (data ?? []) as Array<Omit<ForumPost, 'starter' | 'starter_reactions'> & {
+      starter: (Record<string, unknown> & { reactions?: ReactionRow[] }) | null
+    }>
     const page = rows.slice(0, limit)
-    const starters = page
-      .map((row) => row.starter ? ({ ...row.starter, channel_id: row.channel_id, thread_id: row.id } as unknown as Message) : null)
+    const starters = page.map((row) => {
+      if (!row.starter) return null
+      const { reactions: _counts, ...starter } = row.starter
+      return { ...starter, channel_id: row.channel_id, thread_id: row.id } as unknown as Message
+    })
     const sealed = starters.filter((m): m is Message => !!m)
     const readable = sealed.length ? await threadService.readableMessages(sealed) : []
     const byId = new Map(readable.map((m) => [m.id, m]))
@@ -181,6 +187,7 @@ class ForumService {
         auto_archived: row.auto_archived === true,
         last_read_at: row.last_read_at ?? null,
         starter: starters[i] ? (byId.get(starters[i]!.id) ?? starters[i]) : null,
+        starter_reactions: (row.starter?.reactions ?? []).map(reactionGroupOf),
       })),
       hasMore: rows.length > limit,
       sort: options.sort ?? sortOfRows(rows),

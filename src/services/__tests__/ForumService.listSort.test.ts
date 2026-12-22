@@ -1,6 +1,6 @@
 /**
  * list_forum_posts takes the forum's default sort when the call names none; the page says which
- * sort its rows show.
+ * sort its rows show. The starter's reaction counts are the post's, not the message's.
  */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -44,5 +44,20 @@ describe('list_forum_posts sort', () => {
   it('sortOfRows reads nothing from rows whose last message is their creation', () => {
     expect(sortOfRows([])).toBeNull()
     expect(sortOfRows([row('2026-12-01T00:00:00Z', null, '2026-12-01T00:00:00Z')])).toBeNull()
+  })
+
+  it('gives a post the counts of its starter\'s reactions', async () => {
+    const at = '2026-12-01T00:00:00Z'
+    const reactions = [
+      { emoji_id: null, custom_emoji_content: '👍', emoji_name: '👍', emoji_url: null, emoji_removed: false, reaction_count: 2, current_user_reacted: true },
+      { emoji_id: 'e1', custom_emoji_content: null, emoji_name: 'party', emoji_url: 'party.webp', emoji_removed: false, reaction_count: 7, current_user_reacted: false },
+    ]
+    vi.mocked(supabase.rpc).mockResolvedValue({
+      data: [{ ...row(at, null, at), starter: { id: 'm1', content: [], reactions } }, row(at, null, at)], error: null,
+    } as any)
+    const { posts } = await forumService.listPosts('f1')
+    expect(posts[0].starter).toEqual({ id: 'm1', content: [], channel_id: 'f1', thread_id: at })
+    expect(posts[0].starter_reactions.map((g) => [g.emoji.name, g.count, g.current_user_reacted])).toEqual([['👍', 2, true], ['party', 7, false]])
+    expect(posts[1].starter_reactions).toEqual([])
   })
 })
