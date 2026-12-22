@@ -380,6 +380,8 @@ const props = withDefaults(
     teleportTo?: string | HTMLElement;
     /** Server channel the picked emoji goes to; its USE_EXTERNAL_EMOJIS decides which custom emoji show. */
     channelId?: string | null;
+    /** Only unicode and the emoji of channelId's server, whatever the viewer's permissions. */
+    serverEmojiOnly?: boolean;
   }>(),
   {
     emojiIconClicked: false,
@@ -391,6 +393,7 @@ const props = withDefaults(
     limitNotice: null,
     teleportTo: 'body',
     channelId: null,
+    serverEmojiOnly: false,
   },
 );
 
@@ -408,7 +411,7 @@ const emojiCacheStore = useEmojiCacheStore();
 const serverChannelStore = useServerChannelStore();
 const { topEmojisForPicker, hasFrequentEmojis, recordEmojiUsage, removeFrequentEmoji, isFrequentEmoji } = useFrequentEmojis();
 const { restricted: externalRestricted, serverId: policyServerId, refuses: refusesEmoji } =
-  useExternalEmojiPolicy(() => props.channelId);
+  useExternalEmojiPolicy(() => props.channelId, () => props.serverEmojiOnly);
 const { triggerReaction } = useHapticSettings();
 const { 
   isNativePack, 

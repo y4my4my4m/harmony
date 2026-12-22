@@ -5,7 +5,7 @@
 
 BEGIN;
 SET LOCAL search_path = tests, public;
-SELECT plan(64);
+SELECT plan(67);
 
 INSERT INTO public.channels (id, server_id, name, type)
 VALUES ('f0f00000-0000-0000-0000-000000000001', '55555555-0000-0000-0000-000000000005', 'help', 15);
@@ -17,6 +17,14 @@ INSERT INTO public.forum_tags (id, channel_id, name, moderated, position) VALUES
     ('f0f0a000-0000-0000-0000-000000000004', 'f0f00000-0000-0000-0000-000000000001', 'idea', false, 3),
     ('f0f0a000-0000-0000-0000-000000000005', 'f0f00000-0000-0000-0000-000000000001', 'meta', false, 4),
     ('f0f0a000-0000-0000-0000-000000000006', 'f0f00000-0000-0000-0000-000000000001', 'art', false, 5);
+
+INSERT INTO public.servers (id, name, owner)
+VALUES ('f0f05000-0000-0000-0000-000000000002', 'Elsewhere', '11111111-0000-0000-0000-000000000001');
+INSERT INTO public.emojis (id, name, url, server_id, scope, uploader) VALUES
+    ('f0f0e000-0000-0000-0000-000000000001', 'own_emoji', 'https://emoji.test/own.png',
+     '55555555-0000-0000-0000-000000000005', 'server', '11111111-0000-0000-0000-000000000001'),
+    ('f0f0e000-0000-0000-0000-000000000002', 'away_emoji', 'https://emoji.test/away.png',
+     'f0f05000-0000-0000-0000-000000000002', 'server', '11111111-0000-0000-0000-000000000001');
 
 -- ---------------------------------------------------------------------------
 -- Permission bit and channel
@@ -339,6 +347,21 @@ SELECT throws_ok(
     $q$SELECT public.save_forum_tags('f0f00000-0000-0000-0000-000000000001',
          (SELECT jsonb_agg(jsonb_build_object('name', 't' || g)) FROM generate_series(1, 21) g))$q$,
     '22023', 'FORUM_TAGS_LIMIT', 'a 21st tag is refused');
+-- Custom emoji: the forum's own server's only.
+SELECT is(
+    (SELECT emoji_id FROM public.save_forum_tags('f0f00000-0000-0000-0000-000000000001',
+        '[{"id": "f0f0a000-0000-0000-0000-000000000001", "name": "question",
+           "emoji_id": "f0f0e000-0000-0000-0000-000000000001"}]') WHERE name = 'question'),
+    'f0f0e000-0000-0000-0000-000000000001'::uuid, 'a tag takes an emoji of the server');
+SELECT throws_ok(
+    $q$SELECT public.save_forum_tags('f0f00000-0000-0000-0000-000000000001',
+         '[{"id": "f0f0a000-0000-0000-0000-000000000001", "name": "question",
+            "emoji_id": "f0f0e000-0000-0000-0000-000000000002"}]')$q$,
+    '22023', 'FORUM_EMOJI_UNKNOWN', 'and refuses another server''s');
+SELECT throws_ok(
+    $q$SELECT public.update_forum_settings('f0f00000-0000-0000-0000-000000000001', 'creation', 'gallery', true,
+         NULL, 'f0f0e000-0000-0000-0000-000000000002')$q$,
+    '22023', 'FORUM_EMOJI_UNKNOWN', 'as the default reaction does');
 SELECT is(
     (SELECT default_sort || '/' || default_layout || '/' || COALESCE(default_reaction_emoji, '-')
        FROM public.update_forum_settings('f0f00000-0000-0000-0000-000000000001', 'creation', 'gallery', true, '🔥')),

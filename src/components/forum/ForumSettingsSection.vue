@@ -124,6 +124,7 @@
       position="below"
       :is-reaction="true"
       :channel-id="channelId"
+      server-emoji-only
       :close-emoji-list="() => (pickerFor = null)"
       @send-emoji="onPicked"
     />
@@ -234,6 +235,8 @@ const openPicker = (target: string) => {
 }
 
 // A unicode pick carries the character as its id and no URL; a server emoji its uuid and URL.
+// save_forum_tags and update_forum_settings refuse the emoji of any other server
+// (FORUM_EMOJI_UNKNOWN), so the picker lists none.
 const onPicked = (emoji: Emoji) => {
   const custom = !!emoji.url
   const value = { emoji: custom ? null : (emoji.content || emoji.id), emoji_id: custom ? emoji.id : null }

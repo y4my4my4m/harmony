@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia';
-import { effectScope, markRaw, watch } from 'vue';
+import { effectScope, markRaw, toRaw, watch } from 'vue';
 import { supabase } from '@/supabase';
 import type { Emoji, ResolvedEmoji } from '@/types';
 import { debug } from '@/utils/debug'
@@ -94,6 +94,9 @@ let cleanupInterval: ReturnType<typeof setInterval> | null = null;
 // Advances at reset (sign-out). A load begun under an earlier value writes nothing: its rows are
 // the signed-out account's.
 let cacheGeneration = 0;
+// getEmojiById runs inside renders and computeds. A reactive counter it writes re-runs every
+// component that looked an emoji up, without end once two are on screen.
+const lookups = { hits: 0, misses: 0 };
 
 export const useEmojiCacheStore = defineStore('emojiCache', {
   state: () => ({
@@ -124,8 +127,6 @@ export const useEmojiCacheStore = defineStore('emojiCache', {
 
     _emojiChannel: null as any,
     
-    cacheHits: 0,
-    cacheMisses: 0,
     lastCleanup: new Date(),
   }),
 
@@ -134,7 +135,6 @@ export const useEmojiCacheStore = defineStore('emojiCache', {
       serverCount: state.serverCaches.size,
       totalEmojis: Array.from(state.serverCaches.values())
         .reduce((sum, cache) => sum + cache.emojis.size, 0),
-      hitRate: state.cacheHits / (state.cacheHits + state.cacheMisses) || 0,
       lastCleanup: state.lastCleanup,
     }),
 
@@ -153,12 +153,13 @@ export const useEmojiCacheStore = defineStore('emojiCache', {
     getEmojiById: (state) => (emojiId: string): Emoji | null => {
       const entry = state.globalEmojiIndex.get(emojiId);
       if (entry) {
-        entry.accessCount++;
-        entry.lastAccessed = new Date();
-        state.cacheHits++;
+        const usage = toRaw(entry);
+        usage.accessCount++;
+        usage.lastAccessed = new Date();
+        lookups.hits++;
         return entry.emoji;
       }
-      state.cacheMisses++;
+      lookups.misses++;
       return null;
     },
 
@@ -902,8 +903,8 @@ export const useEmojiCacheStore = defineStore('emojiCache', {
             lastUsed: entry.lastAccessed,
           })),
         cachePerformance: {
-          hitRate: this.cacheHits / (this.cacheHits + this.cacheMisses) || 0,
-          totalRequests: this.cacheHits + this.cacheMisses,
+          hitRate: lookups.hits / (lookups.hits + lookups.misses) || 0,
+          totalRequests: lookups.hits + lookups.misses,
         },
       };
 
@@ -938,8 +939,8 @@ export const useEmojiCacheStore = defineStore('emojiCache', {
       this.pendingInvalidations.clear();
       this._pendingEmojiLoads = null;
       this._loadingServerIds.clear();
-      this.cacheHits = 0;
-      this.cacheMisses = 0;
+      lookups.hits = 0;
+      lookups.misses = 0;
       this._personalEmojiLoadedAt = 0;
       this._personalEmojiProfileId = null;
 

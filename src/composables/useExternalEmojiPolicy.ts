@@ -39,9 +39,13 @@ export function isExternalEmoji(
 /**
  * USE_EXTERNAL_EMOJIS in one server channel, as enforce_message_content_permissions and
  * enforce_reaction_external_emoji decide it. `restricted` holds while the viewer lacks it;
- * false until resolved and outside a server channel.
+ * false until resolved and outside a server channel. With `serverOnly` it holds in every server
+ * channel, whatever the viewer's permissions.
  */
-export function useExternalEmojiPolicy(channelId: MaybeRefOrGetter<string | null | undefined>) {
+export function useExternalEmojiPolicy(
+  channelId: MaybeRefOrGetter<string | null | undefined>,
+  serverOnly: MaybeRefOrGetter<boolean> = false,
+) {
   // Imported on first use in a server channel: useProfile pulls in the whole service layer,
   // which the post composer and the pickers outside a channel never need.
   const profileStore = shallowRef<ProfileStore | null>(null)
@@ -82,7 +86,7 @@ export function useExternalEmojiPolicy(channelId: MaybeRefOrGetter<string | null
     { immediate: true },
   )
 
-  const restricted = computed(() => !!serverId.value && allowed.value === false)
+  const restricted = computed(() => !!serverId.value && (toValue(serverOnly) || allowed.value === false))
 
   const lookup = (id: string): EmojiLike | undefined =>
     emojiCacheStore.globalEmojiIndex.get(id)?.emoji as EmojiLike | undefined

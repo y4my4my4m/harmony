@@ -60,9 +60,9 @@ describe('isExternalEmoji', () => {
 })
 
 describe('useExternalEmojiPolicy', () => {
-  function run(channel: ReturnType<typeof ref<string | null>>) {
+  function run(channel: ReturnType<typeof ref<string | null>>, serverOnly = false) {
     const scope = effectScope()
-    const policy = scope.run(() => useExternalEmojiPolicy(channel))!
+    const policy = scope.run(() => useExternalEmojiPolicy(channel, serverOnly))!
     return { ...policy, stop: () => scope.stop() }
   }
 
@@ -72,6 +72,19 @@ describe('useExternalEmojiPolicy', () => {
     const policy = run(ref<string | null>('c1'))
     await flush()
     expect(getUserPermissions).toHaveBeenCalledWith('me', 's1', 'c1')
+    expect(policy.restricted.value).toBe(true)
+    expect(policy.refuses({ id: LOCAL, url: 'https://cdn/l.png' })).toBe(false)
+    expect(policy.refuses({ id: OTHER, url: 'https://cdn/o.png', server_id: 's2' })).toBe(true)
+    expect(policy.refuses({ id: '🎉', url: '' })).toBe(false)
+    policy.stop()
+  })
+
+  it('serverOnly restricts a holder of the permission and an administrator', async () => {
+    getUserPermissions.mockResolvedValue({ ADMINISTRATOR: true, USE_EXTERNAL_EMOJIS: true })
+    index.set(LOCAL, { emoji: { id: LOCAL, server_id: 's1', scope: 'server' } })
+    const policy = run(ref<string | null>('c1'), true)
+    expect(policy.restricted.value).toBe(true)
+    await flush()
     expect(policy.restricted.value).toBe(true)
     expect(policy.refuses({ id: LOCAL, url: 'https://cdn/l.png' })).toBe(false)
     expect(policy.refuses({ id: OTHER, url: 'https://cdn/o.png', server_id: 's2' })).toBe(true)

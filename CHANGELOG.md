@@ -30,6 +30,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- **Custom emoji on forum tags.** The emoji picker for a forum's tags and default reaction offers
+  only the emoji its settings accept: the standard ones and this server's own. Picking another
+  server's emoji failed on save.
+- **Edit channel** → **Forum** no longer hangs on "Loading…" when tags or the default reaction use
+  custom emoji.
+- Removing an emoji from the server no longer stops the settings of a forum that uses it from being
+  saved.
 - **An instance that is down for a week keeps its follows.** After 7 days of failed deliveries,
   Harmony deleted every follow between your users and that instance's users, and stopped sending to
   it for good. Follows now stay, as on Mastodon. Deliveries pause while the instance is down and
