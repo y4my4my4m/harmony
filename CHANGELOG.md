@@ -42,6 +42,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   saved.
 - **Forums after `#`.** Typing `#` in a server's message box lists its forums with its text channels,
   and a sent `#forum-name` links to the forum; `in:` in message search offers forums too.
+- **Search in encrypted servers** finds posts of encrypted forums and the encrypted chat of voice
+  channels, on your device, as it does messages of encrypted text channels. A search made before
+  encryption is unlocked, such as right after the app opens, runs by itself once it is.
 - **An instance that is down for a week keeps its follows.** After 7 days of failed deliveries,
   Harmony deleted every follow between your users and that instance's users, and stopped sending to
   it for good. Follows now stay, as on Mastodon. Deliveries pause while the instance is down and

@@ -7,14 +7,15 @@
  * land. The crawl belongs to the scope, not the query: a later search in the same chats reads
  * the index with its own query while the crawl goes on. A chat is encrypted when encryption is
  * on for it: the conversation's setting, the channel's resolved mode. Queries without text are
- * the server's alone: its filters reach encrypted rows, which load decrypted.
+ * the server's alone: its filters reach encrypted rows, which load decrypted. A search made while
+ * the keys are locked runs once they arrive (megolm-key-received).
  *
  * Two reads per refresh: the first LOCAL_RESULT_LIMIT results (`results`, for the count and for
  * paging by count), and the results inside the page's time window (`windowed`, utils/searchMerge
  * localWindow), taken from the first read when it covers the window.
  */
 
-import { computed, ref, shallowRef, toValue, type MaybeRefOrGetter } from 'vue'
+import { computed, onScopeDispose, ref, shallowRef, toValue, type MaybeRefOrGetter } from 'vue'
 import { supabase } from '@/supabase'
 import { debug } from '@/utils/debug'
 import { messageMatchesParams, type SearchRpcParams, type SearchSort } from '@/utils/searchQuery'
@@ -83,6 +84,9 @@ export function useEncryptedSearch(scope: MaybeRefOrGetter<EncryptedSearchScope>
   let lastRead = 0
   let pendingRead: ReturnType<typeof setTimeout> | null = null
   const validated = new Set<string>()
+  /** The search locked keys stopped. */
+  let waiting: { params: SearchRpcParams; sort: SearchSort } | null = null
+  let keyArrivals = 0
 
   const active = computed(() => state.value === 'running')
 
@@ -112,11 +116,11 @@ export function useEncryptedSearch(scope: MaybeRefOrGetter<EncryptedSearchScope>
     ])
     const channelStore = useServerChannelStore()
     const encryption = useChannelEncryptionStore()
-    let channels = channelStore.channels.filter(c => c.type === 0 && (!c.server_id || c.server_id === serverId))
-    if (params.p_channel_ids) channels = channels.filter(c => params.p_channel_ids!.includes(c.id))
-    const ids = channels.map(c => c.id)
+    // Forum posts and voice channel chat are messages of their channel: no type is left out.
+    const serverChannelIds = channelStore.channels.filter(c => !c.server_id || c.server_id === serverId).map(c => c.id)
+    const ids = params.p_channel_ids ? serverChannelIds.filter(id => params.p_channel_ids!.includes(id)) : serverChannelIds
     if (ids.some(id => encryption.stateFor(id) === null)) {
-      await encryption.loadServer(serverId, channelStore.channels.filter(c => !c.server_id || c.server_id === serverId).map(c => c.id))
+      await encryption.loadServer(serverId, serverChannelIds)
     }
     const encrypted = ids.filter(id => encryption.isMessagesEncrypted(id))
     const crawl = await Promise.all(encrypted.map(async (id): Promise<ScanRoom> => {
@@ -331,7 +335,9 @@ export function useEncryptedSearch(scope: MaybeRefOrGetter<EncryptedSearchScope>
   const search = async (params: SearchRpcParams | null, sort: SearchSort): Promise<void> => {
     generation++
     const gen = generation
+    const arrivals = keyArrivals
     run = null
+    waiting = null
     first = null
     firstStale = true
     window = undefined
@@ -368,8 +374,11 @@ export function useEncryptedSearch(scope: MaybeRefOrGetter<EncryptedSearchScope>
         if (!index) {
           // Locked keys matter only where a chat in scope is encrypted.
           if (found.crawl.length > 0) {
+            // Keys arrived between the index read and here.
+            if (keyArrivals !== arrivals) return await restart({ params, sort })
             crawlRooms.value = found.crawl.length
             state.value = 'locked'
+            waiting = { params, sort }
           }
           return
         }
@@ -391,6 +400,22 @@ export function useEncryptedSearch(scope: MaybeRefOrGetter<EncryptedSearchScope>
     }
     if (run && gen === generation && crawlScope && state.value === 'idle') void crawl(crawlScope)
   }
+
+  /** The same search again. The page shown is the same, so its window stays. */
+  const restart = (again: { params: SearchRpcParams; sort: SearchSort }): Promise<void> => {
+    const kept = window
+    const done = search(again.params, again.sort)
+    window = kept
+    return done
+  }
+
+  const onKeyReceived = () => {
+    keyArrivals++
+    if (waiting) void restart(waiting)
+  }
+  // `window` is the page's time window in this function.
+  globalThis.addEventListener('megolm-key-received', onKeyReceived)
+  onScopeDispose(() => globalThis.removeEventListener('megolm-key-received', onKeyReceived))
 
   /**
    * The page's time window (utils/searchMerge localWindow): undefined reads the first results
@@ -423,6 +448,7 @@ export function useEncryptedSearch(scope: MaybeRefOrGetter<EncryptedSearchScope>
     endCrawl()
     cancelPendingRead()
     run = null
+    waiting = null
     first = null
     window = undefined
     validated.clear()

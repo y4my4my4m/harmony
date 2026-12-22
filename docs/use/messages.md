@@ -284,7 +284,9 @@ In a server channel, right-click a message and choose **Pin message**, or **Unpi
 | `before:DATE`, `after:DATE`, `during:DATE` | Before or after a day, or during a day, month or year. |
 | `pinned:true`, `pinned:false` | That are pinned, or not. |
 
-`DATE` is `YYYY-MM-DD`, `YYYY-MM`, `YYYY`, `today` or `yesterday`, in your local time. Put a value with spaces in double quotes: `from:"Display name"`. Results sort by **Newest**, **Oldest** or **Most relevant**. Words also match the names of files attached to unencrypted messages. Encrypted messages are searched on your device only, among the messages already loaded.
+`DATE` is `YYYY-MM-DD`, `YYYY-MM`, `YYYY`, `today` or `yesterday`, in your local time. Put a value with spaces in double quotes: `from:"Display name"`. Results sort by **Newest**, **Oldest** or **Most relevant**. Words also match the names of files attached to unencrypted messages.
+
+Encrypted messages are searched on your device only, since the server cannot read them: in text channels, threads, forum posts and the chat of voice channels. The first search for words reads their history back with your keys, showing results as it goes, and can be stopped; later searches read only what is new. Messages your device has no key for are counted, not searched.
 
 ## Message actions
 

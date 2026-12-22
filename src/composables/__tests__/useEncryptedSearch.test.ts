@@ -19,8 +19,9 @@ const scanHistory = vi.fn((_rooms: unknown, _deps: unknown, options: ScanOptions
   return finish.promise
 })
 const recordPage = vi.fn(async () => {})
+const readableFloor = vi.fn(async () => ({}))
 vi.mock('@/services/search/encryptedHistoryScan', () => ({
-  readableFloor: vi.fn(async () => ({})),
+  readableFloor: () => readableFloor(),
   scanHistory: (...a: Parameters<typeof scanHistory>) => scanHistory(...a),
   databaseScanDeps: () => ({}),
   recordPage: (...a: unknown[]) => recordPage(...(a as [])),
@@ -31,13 +32,31 @@ const index = {
   unreadable: vi.fn(async () => []),
   remove: vi.fn(async () => {}),
 }
-vi.mock('@/services/search/encryptedSearchIndex', () => ({ accountSearchIndex: async () => index }))
+let unlocked = true
+vi.mock('@/services/search/encryptedSearchIndex', () => ({ accountSearchIndex: async () => (unlocked ? index : null) }))
 vi.mock('@/services/encryption/MegolmMessageEncryptionService', () => ({
   megolmMessageEncryptionService: { getCurrentUserId: () => 'p1' },
 }))
 vi.mock('@/stores/useProfile', () => ({ useProfileStore: () => ({ profile: { id: 'p1' } }) }))
 vi.mock('@/services/conversationEncryption', () => ({ conversationEncryptionEnabled: async () => true }))
 vi.mock('@/stores/useDM', () => ({ useDMStore: () => ({ conversations: [] }) }))
+vi.mock('@/stores/useServerChannel', () => ({
+  useServerChannelStore: () => ({
+    channels: [
+      { id: 'text', type: 0, server_id: 's1' },
+      { id: 'voice', type: 1, server_id: 's1' },
+      { id: 'forum', type: 15, server_id: 's1' },
+      { id: 'open', type: 0, server_id: 's1' },
+      { id: 'elsewhere', type: 0, server_id: 's2' },
+    ],
+  }),
+}))
+vi.mock('@/stores/useChannelEncryption', () => ({
+  useChannelEncryptionStore: () => ({
+    rows: {}, stateFor: () => ({}), loadServer: async () => {}, isMessagesEncrypted: (id: string) => id !== 'open',
+  }),
+}))
+vi.mock('@/services/channelHistoryCutoff', () => ({ historyCutoff: () => null }))
 const processMessageDecryption = vi.fn(async (rows: Message[]) => rows)
 vi.mock('@/utils/messageDecryption', () => ({
   processMessageDecryption: (...a: Parameters<typeof processMessageDecryption>) => processMessageDecryption(...a),
@@ -83,6 +102,7 @@ function mount(conversationId = ref('c1')) {
 }
 
 beforeEach(() => {
+  unlocked = true
   scans.length = 0
   scanHistory.mockClear()
   recordPage.mockClear()
@@ -186,5 +206,75 @@ describe('useEncryptedSearch', () => {
     await vi.waitFor(() => expect(processMessageDecryption).toHaveBeenCalled())
     expect(processMessageDecryption.mock.calls[0][1]).toEqual({ index: false, heldKeysOnly: true })
     await vi.waitFor(() => expect(recordPage).toHaveBeenCalled())
+  })
+
+  it('crawls every encrypted channel of a server, whatever its type, and in: narrows it', async () => {
+    const scope = effectScope()
+    const search = scope.run(() => useEncryptedSearch(() => ({ serverId: 's1' })))!
+    const crawled = () => (scanHistory.mock.calls.at(-1)![0] as Array<{ room: string }>).map(r => r.room)
+
+    await search.search(params('zebra'), 'newest')
+    await vi.waitFor(() => expect(scanHistory).toHaveBeenCalledTimes(1))
+    expect(crawled()).toEqual(['text', 'voice', 'forum'])
+    expect(index.search.mock.calls.at(-1)![1]).toMatchObject({ rooms: ['text', 'voice', 'forum', 'open'] })
+
+    await search.search({ ...params('zebra'), p_channel_ids: ['forum'] }, 'newest')
+    await vi.waitFor(() => expect(scanHistory).toHaveBeenCalledTimes(2))
+    expect(crawled()).toEqual(['forum'])
+    scope.stop()
+  })
+
+  describe('while the keys are locked', () => {
+    const keysArrive = () => {
+      unlocked = true
+      window.dispatchEvent(new CustomEvent('megolm-key-received', { detail: { roomId: '*', sessionId: '*' } }))
+    }
+
+    it('runs the search once the keys arrive', async () => {
+      unlocked = false
+      index.search.mockResolvedValue({ hits: [hit(1)], capped: false })
+      const { search, scope } = mount()
+      await search.search(params('zebra'), 'oldest')
+      expect(search.state.value).toBe('locked')
+      expect(scanHistory).not.toHaveBeenCalled()
+
+      keysArrive()
+      await vi.waitFor(() => expect(search.state.value).toBe('running'))
+      expect(search.results.value.map(m => m.id)).toEqual(['m1'])
+      expect(index.search.mock.calls[0][1]).toMatchObject({ ascending: true })
+
+      // Later keys leave the running crawl alone.
+      keysArrive()
+      await new Promise(resolve => setTimeout(resolve, 20))
+      expect(scanHistory).toHaveBeenCalledTimes(1)
+      expect(scans[0].options.signal.aborted).toBe(false)
+      scope.stop()
+    })
+
+    it('runs it when they arrive as the search reads its scope', async () => {
+      unlocked = false
+      readableFloor.mockImplementationOnce(async () => { keysArrive(); return {} })
+      const { search, scope } = mount()
+      await search.search(params('zebra'), 'newest')
+      await vi.waitFor(() => expect(scanHistory).toHaveBeenCalledTimes(1))
+      expect(search.state.value).toBe('running')
+      scope.stop()
+    })
+
+    it('a cleared search and a disposed one stay ended', async () => {
+      unlocked = false
+      const cleared = mount()
+      await cleared.search.search(params('zebra'), 'newest')
+      cleared.search.clear()
+      const disposed = mount()
+      await disposed.search.search(params('zebra'), 'newest')
+      disposed.scope.stop()
+
+      keysArrive()
+      await new Promise(resolve => setTimeout(resolve, 20))
+      expect(index.search).not.toHaveBeenCalled()
+      expect(scanHistory).not.toHaveBeenCalled()
+      cleared.scope.stop()
+    })
   })
 })
