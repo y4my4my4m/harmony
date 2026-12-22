@@ -8,7 +8,8 @@ vi.mock('@/services/RoleService', () => ({
   Permission: { MENTION_EVERYONE: 'MENTION_EVERYONE' },
 }))
 vi.mock('@/stores/useProfile', () => ({ useProfileStore: () => ({ profile: { id: 'me' } }) }))
-vi.mock('@/stores/useServerChannel', () => ({ useServerChannelStore: () => ({ currentServerId: null, channels: [] }) }))
+const serverChannels = vi.hoisted(() => ({ currentServerId: null as string | null, channels: [] as Array<Record<string, unknown>> }))
+vi.mock('@/stores/useServerChannel', () => ({ useServerChannelStore: () => serverChannels }))
 vi.mock('@/composables/useVisualTheme', () => ({ emoticonPreferences: () => ({ convertSent: false }) }))
 vi.mock('@/supabase', () => ({
   supabase: {
@@ -20,7 +21,7 @@ vi.mock('@/supabase', () => ({
   },
 }))
 
-import { resolveChatMassMentions } from '@/utils/chatParseOptions'
+import { buildChatParseOptions, resolveChatMassMentions } from '@/utils/chatParseOptions'
 import { parseContentToMessageParts } from '@/utils/unifiedContentProcessing'
 
 const SERVER = 's1'
@@ -60,5 +61,36 @@ describe('resolveChatMassMentions', () => {
       { type: 'role_mention', roleId: CREW.id, roleName: 'crew', roleColor: null },
     ])
     expect(parts.map((p) => (p.type === 'text' ? p.text : `<${p.type}>`)).join('')).toBe('@everyone @here <role_mention>')
+  })
+})
+
+describe('buildChatParseOptions', () => {
+  const HOME = '00000000-0000-4000-8000-0000000000a1'
+  const FORUM = '00000000-0000-4000-8000-0000000000f1'
+  const channel = (id: string, name: string, type: number) => ({ id, name, type, server_id: HOME })
+  const mentions = async (text: string) =>
+    (await parseContentToMessageParts(text, {}, {}, {}, {}, buildChatParseOptions(false)))
+      .filter((p) => p.type === 'channel_mention')
+      .map((p) => (p as { channelId: string }).channelId)
+
+  beforeEach(() => {
+    serverChannels.currentServerId = HOME
+    serverChannels.channels = [channel('text', 'general', 0), channel('voice', 'lounge', 1), channel(FORUM, 'help', 15)]
+  })
+
+  it('links the name of a text channel and of a forum, not of a voice channel', async () => {
+    expect(await mentions('#general #help #lounge #nowhere')).toEqual(['text', FORUM])
+  })
+
+  it('links the address of a forum', async () => {
+    expect(await mentions(`${window.location.origin}/chat/${HOME}/${FORUM}`)).toEqual([FORUM])
+  })
+
+  it('gives a name a text channel and a forum share to the text channel, in either order', async () => {
+    const both = [channel('text', 'help', 0), channel(FORUM, 'help', 15)]
+    for (const channels of [both, [...both].reverse()]) {
+      serverChannels.channels = channels
+      expect(await mentions('#help')).toEqual(['text'])
+    }
   })
 })

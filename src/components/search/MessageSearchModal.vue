@@ -191,6 +191,7 @@ import { userDataService } from '@/services/userDataService'
 import { useServerChannelStore } from '@/stores/useServerChannel'
 import { useDMStore } from '@/stores/useDM'
 import { useProfileStore } from '@/stores/useProfile'
+import { isForumChannel } from '@/utils/forumChannel'
 import {
   buildSearchParams,
   highlightTerms,
@@ -251,7 +252,7 @@ const sortOptions = computed<Array<{ value: SearchSort; label: string }>>(() => 
 const channels = computed<SearchChannel[]>(() => {
   if (props.conversationId) return []
   const list = serverChannelStore.channels
-    .filter(c => c.type === 0 && (!props.serverId || !c.server_id || c.server_id === props.serverId))
+    .filter(c => (c.type === 0 || isForumChannel(c)) && (!props.serverId || !c.server_id || c.server_id === props.serverId))
     .map(c => ({ id: c.id, name: c.name }))
   const current = list.findIndex(c => c.id === props.currentChannelId)
   return current > 0 ? [list[current], ...list.slice(0, current), ...list.slice(current + 1)] : list

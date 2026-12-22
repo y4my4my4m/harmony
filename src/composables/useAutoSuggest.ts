@@ -34,6 +34,7 @@ import { isImeKeyEvent } from '@/utils/editorShortcuts';
 import { normalizeSearchText } from '@/utils/searchTokens';
 import { useT } from '@/composables/useT';
 import { emoticonEmoji } from '@/utils/emoticons';
+import { isForumChannel } from '@/utils/forumChannel';
 import { emoticonPreferences } from '@/composables/useVisualTheme';
 import {
   flattenBotCommands,
@@ -787,7 +788,7 @@ export function useAutoSuggest(
 
     const query = state.value.query.toLowerCase();
     return serverChannelStore.channels
-      .filter(c => c.type === 0 && c.name.toLowerCase().includes(query))
+      .filter(c => (c.type === 0 || isForumChannel(c)) && c.name.toLowerCase().includes(query))
       .slice(0, finalConfig.maxSuggestions)
       .map(c => ({
         id: c.id,

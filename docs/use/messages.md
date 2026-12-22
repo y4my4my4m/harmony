@@ -252,7 +252,7 @@ Suggestions match display names as well as usernames, in any script and across s
 | A role | Pick it from the list | Members holding the role. |
 | `@everyone` | `@everyone`, or pick it from the list | Every member who can see the channel. |
 | `@here` | `@here`, or pick it from the list | Members who can see the channel and are online, **Idle** or **Do not disturb**. Members shown as **Invisible** or offline are left out. |
-| A channel | `#channel-name`, or pick after typing `#` | Nobody. It becomes a link to the channel. Server channels only. |
+| A channel | `#channel-name`, or pick after typing `#` | Nobody. It becomes a link to the channel. Text channels and forums of the server only. |
 
 `@everyone`, `@here`, and roles not marked as mentionable require the **Mention @everyone** permission in the channel. Without it they are left out of the suggestions, and a typed `@everyone` or `@here` is sent as plain text. Any member can mention a role marked as mentionable.
 
@@ -280,7 +280,7 @@ In a server channel, right-click a message and choose **Pin message**, or **Unpi
 | `from:@user` | Sent by a person. |
 | `mentions:@user` | That mention a person. |
 | `has:link`, `has:embed`, `has:file`, `has:image`, `has:video`, `has:sound` | With that kind of content. |
-| `in:#channel` | In a channel. |
+| `in:#channel` | In a channel, or in the posts of a forum. |
 | `before:DATE`, `after:DATE`, `during:DATE` | Before or after a day, or during a day, month or year. |
 | `pinned:true`, `pinned:false` | That are pinned, or not. |
 

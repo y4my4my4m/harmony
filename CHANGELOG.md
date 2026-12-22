@@ -40,6 +40,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   custom emoji.
 - Removing an emoji from the server no longer stops the settings of a forum that uses it from being
   saved.
+- **Forums after `#`.** Typing `#` in a server's message box lists its forums with its text channels,
+  and a sent `#forum-name` links to the forum; `in:` in message search offers forums too.
 - **An instance that is down for a week keeps its follows.** After 7 days of failed deliveries,
   Harmony deleted every follow between your users and that instance's users, and stopped sending to
   it for good. Follows now stay, as on Mastodon. Deliveries pause while the instance is down and

@@ -23,6 +23,7 @@ vi.mock('@/stores/useServerChannel', () => ({
       { id: 'c-zeta', name: 'zeta', type: 0, server_id: 'server-1' },
       { id: 'c-ops', name: 'dev-ops', type: 0, server_id: 'server-1' },
       { id: 'c-voice', name: 'zeta voice', type: 1, server_id: 'server-1' },
+      { id: 'c-forum', name: 'zeta-help', type: 15, server_id: 'server-1' },
     ],
   }),
 }))
@@ -128,9 +129,13 @@ describe('useAutoSuggest channels', () => {
     expect(pick('ask #dev-o\u00a0then', 'ask #dev-o'.length)).toBe('ask #dev-ops\u00a0then')
   })
 
-  it('offers text channels only', () => {
+  it('offers text channels and forums, not voice channels', () => {
     const auto = useAutoSuggest(ref(null) as Ref<any>, () => '#zeta', () => {}, { mode: 'chat', enableChannels: true })
     auto.handleInput('#zeta', 5)
-    expect(auto.suggestions.value.map((s: any) => s.name)).toEqual(['zeta'])
+    expect(auto.suggestions.value.map((s: any) => s.name)).toEqual(['zeta', 'zeta-help'])
+  })
+
+  it('replaces a #query with a forum', () => {
+    expect(pick('ask in #zeta-h')).toBe('ask in #zeta-help ')
   })
 })

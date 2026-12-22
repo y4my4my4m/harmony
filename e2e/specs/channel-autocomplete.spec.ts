@@ -2,7 +2,9 @@
 // else, wherever the '#' sits: at the start, after a word, after a mention, on a new line, in
 // the middle of a line, and a second time in one message; by Tab, Enter and a click. A '#'
 // after a space or line break was replaced from that space with an empty range: "see #zet"
-// became "see#zeta  #zet". The sent message links each channel.
+// became "see#zeta  #zet". The sent message links each channel. A forum is offered and linked as
+// a text channel is, and its link opens the forum. in: of the message search offers it, and finds
+// the word in the forum's post and not in another channel. A voice channel is offered in neither.
 
 import { test, expect, type Page } from '@playwright/test'
 import {
@@ -11,9 +13,11 @@ import {
   composer,
   createUser,
   deleteUser,
+  messageList,
   openChannel,
   seedServer,
   signIn,
+  userClient,
   type SeededServer,
   type SpecUser,
 } from './harness'
@@ -27,6 +31,24 @@ test.beforeAll(async () => {
   owner = await createUser(admin, 'chac')
   server = await seedServer(admin, owner, `Hash ${owner.username.slice(-6)}`)
   for (const name of ['zeta', 'dev-ops', 'dev_tools', 'café']) channelIds[name] = await addChannel(admin, server, name)
+  const { data: general } = await admin.from('channels').select('category').eq('id', server.generalChannelId).single()
+  for (const [name, type] of [['workshop', 15], ['workshop call', 1]] as const) {
+    const { data, error } = await admin.from('channels')
+      .insert({ server_id: server.id, name, type, category: general?.category ?? null })
+      .select('id').single()
+    if (error || !data) throw new Error(`channel ${name}: ${error?.message}`)
+    channelIds[name] = data.id
+  }
+  const asOwner = await userClient(owner)
+  const post = await asOwner.rpc('create_forum_post', {
+    p_channel_id: channelIds.workshop, p_title: 'Kiln times', p_tag_ids: [],
+    p_message: { content: [{ type: 'text', text: 'The celadon needs a slower cooldown' }] },
+  })
+  if (post.error) throw new Error(`create_forum_post: ${post.error.message}`)
+  const elsewhere = await admin.from('messages').insert({
+    channel_id: server.generalChannelId, user_id: owner.id, content: [{ type: 'text', text: 'Bought more celadon' }],
+  })
+  if (elsewhere.error) throw new Error(`message: ${elsewhere.error.message}`)
 })
 
 test.afterAll(async () => {
@@ -112,5 +134,60 @@ test('a picked channel replaces only its #query', async ({ page }) => {
           .map((p) => p.channelId)
       }, { timeout: 15000 })
       .toEqual([channelIds.zeta, channelIds['dev-ops']])
+  })
+})
+
+test('a forum is offered, linked and opened as a channel', async ({ page }) => {
+  test.setTimeout(150_000)
+  await signIn(page, owner)
+  await openChannel(page, server.id, server.generalChannelId)
+
+  await test.step('the suggestions hold the forum and no voice channel', async () => {
+    await clear(page)
+    await page.keyboard.type('post in #worksh', { delay: 30 })
+    await expect(list(page).getByRole('option')).toHaveCount(1)
+    await expect(list(page).getByRole('option')).toHaveAccessibleName(/#workshop$/)
+    await page.keyboard.press('Tab')
+    await expect.poll(() => editorText(page)).toBe('post in #workshop ')
+  })
+
+  await test.step('the sent message links the forum, and the link opens it', async () => {
+    await page.keyboard.press('Enter')
+    const link = messageList(page).locator('a.channel-mention').filter({ hasText: '#workshop' })
+    await expect(link).toHaveAttribute('href', `/chat/${server.id}/${channelIds.workshop}`, { timeout: 15_000 })
+    await link.click()
+    await expect(page).toHaveURL(new RegExp(`/chat/${server.id}/${channelIds.workshop}`))
+    await expect(page.getByTestId('forum-view')).toBeVisible({ timeout: 15_000 })
+  })
+})
+
+test('in: of the message search offers a forum and searches its posts', async ({ page }) => {
+  test.setTimeout(150_000)
+  await signIn(page, owner)
+  await openChannel(page, server.id, server.generalChannelId)
+  await page.locator('.search-btn').click()
+  const input = page.locator('.search-query-input')
+  const results = page.locator('.search-results .search-result')
+  await expect(input).toBeVisible({ timeout: 10_000 })
+
+  await test.step('without a filter the word is found in both channels', async () => {
+    await input.fill('celadon')
+    await page.keyboard.press('Enter')
+    await expect(results).toHaveCount(2, { timeout: 15_000 })
+  })
+
+  await test.step('the forum is the one channel offered', async () => {
+    await input.fill('in:worksh')
+    const options = page.locator('.search-popover').getByRole('option')
+    await expect(options).toHaveCount(1)
+    await expect(options).toHaveText('workshop')
+    await options.click()
+  })
+
+  await test.step('the search holds its post alone', async () => {
+    await input.pressSequentially('celadon')
+    await page.keyboard.press('Enter')
+    await expect(results).toHaveCount(1, { timeout: 15_000 })
+    await expect(results).toContainText('slower cooldown')
   })
 })
