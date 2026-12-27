@@ -7,6 +7,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Fixed
+
+- **Malformed message content from bots is refused.** Sending or editing a message with `content` that
+  is neither text nor a list of message parts, such as a single card object, now answers `400`.
+  Before, it was stored and the channel's history stayed blank.
+
 ## [1.9.10] - 2026-12-20
 
 ### Added

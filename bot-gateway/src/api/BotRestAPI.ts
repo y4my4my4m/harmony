@@ -34,6 +34,7 @@ import {
   checkServerPermission,
   claimsBridgeAuthor,
   formatContent,
+  malformedContent,
   prepareBotMessageContent,
   resolveMentionParts,
   visibleChannels,
@@ -671,6 +672,8 @@ export class BotRestAPI {
       if (!Array.isArray(content)) {
         return res.status(400).json({ error: 'content must be a MessagePart array' })
       }
+      const malformed = malformedContent(content)
+      if (malformed) return res.status(400).json({ error: malformed })
 
       const { data: message } = await supabase
         .from('messages')
@@ -1411,6 +1414,9 @@ export class BotRestAPI {
 
     const named = await this.namedMatrixAuthor(botId, channelId, metadata)
     if ('error' in named) return { ok: false, status: named.status, body: { error: named.error }, failure: 'failed' }
+
+    const malformed = malformedContent(content)
+    if (malformed) return { ok: false, status: 400, body: { error: malformed }, failure: 'failed' }
 
     // Instance attachment policy (e.g. mirroring Discord CDN URLs into
     // user_media) is applied here, keeping bots policy-agnostic.
@@ -2185,6 +2191,9 @@ export class BotRestAPI {
       return { ok: false, status: access.status, body: { error: access.error }, failure: access.status === 403 ? 'bot_cannot_post' : 'failed' }
     }
 
+    const malformed = malformedContent(content)
+    if (malformed) return { ok: false, status: 400, body: { error: malformed }, failure: 'failed' }
+
     const { parts: messageContent, mirrorDeferred } = await prepareBotMessageContent({
       content,
       embeds,
@@ -2455,6 +2464,8 @@ export class BotRestAPI {
       const ephemeral = flags === EPHEMERAL
       let reply: any[] | null = null
       if (!defer) {
+        const malformed = malformedContent(body.content)
+        if (malformed) return res.status(400).json({ error: malformed })
         if (formatContent(body.content, body.embeds).length === 0) {
           return res.status(400).json({ error: 'Cannot send an empty message' })
         }
@@ -2497,6 +2508,8 @@ export class BotRestAPI {
       const botId = req.bot!.id
       const { interactionId } = req.params
       const body: Record<string, any> = isPlainObject(req.body) ? req.body : {}
+      const malformed = malformedContent(body.content)
+      if (malformed) return res.status(400).json({ error: malformed })
       if (formatContent(body.content, body.embeds).length === 0) {
         return res.status(400).json({ error: 'Cannot send an empty message' })
       }
@@ -2531,6 +2544,8 @@ export class BotRestAPI {
       const body: Record<string, any> = isPlainObject(req.body) ? req.body : {}
       const flags = replyFlags(body.flags)
       if (flags === null) return res.status(400).json({ error: 'flags must be 0 or 64' })
+      const malformed = malformedContent(body.content)
+      if (malformed) return res.status(400).json({ error: malformed })
       if (formatContent(body.content, body.embeds).length === 0) {
         return res.status(400).json({ error: 'Cannot send an empty message' })
       }

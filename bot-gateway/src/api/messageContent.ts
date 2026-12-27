@@ -290,6 +290,19 @@ export async function resolveMentionParts(parts: any[], channelId: string | null
   })
 }
 
+/** What is wrong with the shape of bot-supplied content, or null. Absent content is not an error here. */
+export function malformedContent(content: unknown): string | null {
+  if (content === undefined || content === null || typeof content === 'string') return null
+  if (!Array.isArray(content)) return 'content must be a string or an array of message parts'
+  for (const part of content) {
+    if (!part || typeof part !== 'object' || typeof part.type !== 'string') {
+      return 'Each message part must be an object with a type'
+    }
+    if (part.type === 'text' && typeof part.text !== 'string') return 'The text of a text part must be a string'
+  }
+  return null
+}
+
 /** `own`: the channel and bot whose stored files (stripBotSuppliedPaths) a file part may name. */
 export function formatContent(content: string | any[], embeds?: any[], own?: { channelId: string; botId: string }): any[] {
   const parts: any[] = []

@@ -977,6 +977,34 @@ describe('relayed thread writes where @everyone is denied a thread bit (1.9.9: S
   })
 })
 
+describe('malformed content', () => {
+  const MESSAGE = '00000000-0000-0000-0000-0000000000f8'
+  const card = { type: 'card', title: 'Status', fields: [] }
+  const cases: Array<[unknown, string]> = [
+    [card, 'content must be a string or an array of message parts'],
+    [42, 'content must be a string or an array of message parts'],
+    [[null], 'Each message part must be an object with a type'],
+    [['text'], 'Each message part must be an object with a type'],
+    [[{ type: 'text', text: card }], 'The text of a text part must be a string'],
+  ]
+
+  it('is refused by create, edit and the silent update, and nothing is written', async () => {
+    seed()
+    const stored = [{ type: 'text', text: 'first' }]
+    db.rows('messages').push({ id: MESSAGE, channel_id: PAIRED, thread_id: null, user_id: null, bot_id: BOT_ID, content: stored, metadata: {} })
+    const count = db.rows('messages').length
+    for (const [content, error] of cases) {
+      const posted = await supertest(app()).post(`/api/v1/channels/${PAIRED}/messages`).send({ content })
+      expect([posted.status, posted.body]).toEqual([400, { error }])
+      const edited = await supertest(app()).patch(`/api/v1/messages/${MESSAGE}`).send({ content })
+      expect([edited.status, edited.body]).toEqual([400, { error }])
+      expect((await supertest(app()).patch(`/api/v1/messages/${MESSAGE}/content-silent`).send({ content })).status).toBe(400)
+    }
+    expect(db.rows('messages')).toHaveLength(count)
+    expect(db.rows('messages').find((m) => m.id === MESSAGE)?.content).toEqual(stored)
+  })
+})
+
 describe('changes of the bot\'s message in a thread (messageThread\'s bits)', () => {
   const SEND_MESSAGES = 4096
   const SEND_MESSAGES_IN_THREADS = 8192
