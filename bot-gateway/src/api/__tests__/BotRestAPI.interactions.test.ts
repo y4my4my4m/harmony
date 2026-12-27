@@ -300,6 +300,7 @@ describe('POST /interactions/:id/callback', () => {
       [{ type: 4, data: 'x' }, 400, 'data must be an object'],
       [{ type: 4, data: { content: '' } }, 400, 'Cannot send an empty message'],
       [{ type: 4 }, 400, 'Cannot send an empty message'],
+      [{ type: 4, data: { content: { type: 'card', title: 'x' } } }, 400, 'content must be a string or an array of message parts'],
     ]
     for (const [body, status, error] of cases) {
       const res = await callback(body)
