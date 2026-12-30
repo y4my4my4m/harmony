@@ -17,6 +17,8 @@ export function systemEventPreviewKey(metadata: unknown): string | null {
     case 'activity_started':
     case 'activity_ended':
       return 'systemEvents.preview.activity'
+    case 'message_pinned':
+      return 'systemEvents.preview.messagePinned'
     case 'group_created':
       return meta.event === 'members_added' ? 'systemEvents.preview.membersAdded' : 'systemEvents.preview.groupCreated'
     default:

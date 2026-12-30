@@ -5,7 +5,7 @@
 // toggle; it follows the main window to other channels and to direct messages, and gives way
 // when the main window shows the voice channel itself. Popped out, the call window's chat keeps
 // the voice channel while the main window moves. A direct message call's chat works the same
-// beside another conversation.
+// beside another conversation. A pin's notice in the call view opens the pinned list over it.
 //
 // The stack has no LiveKit and no realtime: the voice store is set as a joined call leaves it,
 // and the chat stores are handed the realtime insert a member's message would deliver.
@@ -20,6 +20,7 @@ import {
   openChannel,
   seedServer,
   signIn,
+  userClient,
   type SeededServer,
   type SpecUser,
 } from './harness'
@@ -295,4 +296,32 @@ test("a direct message call's chat beside another conversation", async ({ page }
   const { data } = await admin.from('messages').select('id').eq('conversation_id', callConversation).eq('user_id', owner.id)
   expect(data).toHaveLength(1)
   await expect(rows(mainList).filter({ hasText: 'Beside the other conversation' })).toHaveCount(0)
+})
+
+test("a pin's notice in the call view opens the pinned list over the call", async ({ page }) => {
+  test.setTimeout(150_000)
+  const { data: pinned, error } = await admin.from('messages')
+    .insert({ channel_id: loungeId, user_id: member.id, content: [{ type: 'text', text: 'Lounge rules' }] }).select('id').single()
+  if (error || !pinned) throw new Error(`message to pin: ${error?.message}`)
+  const pin = await (await userClient(owner)).rpc('pin_message', { p_message_id: pinned.id })
+  if (pin.data !== true) throw new Error(`pin: ${pin.error?.message}`)
+
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await signIn(page, owner)
+  await openChannel(page, server.id, server.generalChannelId)
+  await enterVoice(page, { selfId: owner.id, others: [member.id] })
+  const view = await openCallView(page, 'lounge')
+  await view.getByTestId('call-chat-toggle').click()
+  const panel = view.getByTestId('call-side-chat')
+  const notice = panel.locator('[data-system-type="message_pinned"]')
+  await expect(notice).toContainText('pinned a message', { timeout: 30000 })
+
+  await notice.getByRole('button', { name: 'pinned messages', exact: true }).click()
+  const pins = page.getByRole('dialog', { name: 'Pinned messages' })
+  await expect(pins.locator('.pinned-message-item')).toContainText('Lounge rules', { timeout: 15000 })
+  // The click lands only when the list is above the call view.
+  await pins.locator('.jump-btn').click()
+  await expect(pins).toHaveCount(0)
+  await expect(rows(panel).filter({ hasText: 'Lounge rules' })).toBeInViewport()
+  await expect(page).toHaveURL(new RegExp(`/chat/${server.id}/${server.generalChannelId}$`))
 })

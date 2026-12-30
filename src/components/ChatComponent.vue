@@ -18,11 +18,24 @@
       @replyingTo="replyingTo"
       @createThread="handleCreateThread"
       @showAllThreads="handleShowAllThreads"
+      @showPins="showPins = true"
+      @routeToMessage="routeToMessage"
       @mentionUser="(username: string) => { messageContent += `@${username} `; }"
       @retry-message="handleRetryMessage"
       @discard-message="handleDiscardMessage"
     />
     
+    <!-- Opened by a pin's notice, in this chat's window -->
+    <PinnedMessagesPopup
+      v-if="showPins"
+      is-visible
+      :channel-id="props.isDM ? undefined : props.channelId"
+      :conversation-id="props.isDM ? props.conversationId : undefined"
+      :server-id="props.serverId"
+      @close="showPins = false"
+      @jump-to-message="(message: Message) => messageDisplayRef?.openMessage(message.id, message.thread_id)"
+    />
+
     <!-- Encryption setup wizard (launched from status bar prompt) -->
     <Teleport :to="portalTarget">
       <RecoveryKeySetupWizard
@@ -208,6 +221,7 @@
   import { useServerWelcomeStore } from '@/stores/useServerWelcome';
   const RecoveryKeySetupWizard = defineAsyncComponent(() => import('@/components/encryption/RecoveryKeySetupWizard.vue'));
   const KeyRecoveryModal = defineAsyncComponent(() => import('@/components/encryption/KeyRecoveryModal.vue'));
+  const PinnedMessagesPopup = defineAsyncComponent(() => import('@/components/PinnedMessagesPopup.vue'));
   const PollCreateModal = defineAsyncComponent(() => import('@/components/polls/PollCreateModal.vue'));
   const RoleMenuCreateModal = defineAsyncComponent(() => import('@/components/roles/RoleMenuCreateModal.vue'));
   import { useAuthStore } from '@/stores/auth'; 
@@ -256,6 +270,7 @@ import { useFileDragOverlay } from '@/composables/useFileDragOverlay';
   import { useToast } from 'vue-toastification';
   import { useAnnouncer } from '@/composables/useAnnouncer';
   import { usePortalTarget } from '@/composables/usePortalTarget';
+  import { useRouter } from 'vue-router';
   import { hasCapability } from '@/services/instanceCapabilities';
 
   const portalTarget = usePortalTarget();
@@ -291,6 +306,8 @@ import { useFileDragOverlay } from '@/composables/useFileDragOverlay';
 
   const { t } = useI18n();
   const toast = useToast();
+  const router = useRouter();
+  const showPins = ref(false);
   const chatStore = useChatStore();
   const authStore = useAuthStore();
   const serverChannelStore = useServerChannelStore();
@@ -927,6 +944,16 @@ import { useFileDragOverlay } from '@/composables/useFileDragOverlay';
 
       const handleShowAllThreads = () => {
         emit('showAllThreads');
+      };
+
+      watch(() => [props.channelId, props.conversationId], () => { showPins.value = false });
+
+      const routeToMessage = (messageId: string, threadId: string | null) => {
+        const serverId = props.serverId ?? serverChannelStore.currentServerId ?? '';
+        const query = { messageId };
+        if (props.isDM) void router.push({ name: 'DMConversation', params: { conversationId: props.conversationId }, query });
+        else if (threadId) void router.push({ name: 'ThreadView', params: { serverId, threadId }, query });
+        else void router.push({ name: 'ChatChannel', params: { serverId, channelId: props.channelId }, query });
       };
 
       const handleRetryMessage = async (message: any) => {

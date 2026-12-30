@@ -177,7 +177,7 @@ Open a message's menu by right-clicking it.
 | Entry | Who | Notes |
 |---|---|---|
 | **Delete message** | The author; members with **Manage Messages** for anyone's message | The message is replaced by a deleted marker. Deleting someone else's message is recorded in the audit log; the content is not stored. |
-| **Pin message** / **Unpin message** | **Pin Messages** or **Manage Messages** | A channel holds at most 50 pins. |
+| **Pin message** / **Unpin message** | **Pin Messages** or **Manage Messages** | A channel holds at most 50 pins. Pinning posts a notice in the channel. |
 | **Remove embeds** / **Show embeds** | The author; **Manage Messages** for others' messages | Hides the message's link previews for everyone. The previews are kept, so **Show embeds** brings them back, and the message is not marked edited. |
 
 Nobody can edit another member's message. There is no bulk delete; the closest is the **Delete message history** option when you kick or ban.

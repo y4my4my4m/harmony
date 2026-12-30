@@ -12,6 +12,7 @@ import es from '@/locales/es.json'
 import fr from '@/locales/fr.json'
 import ja from '@/locales/ja.json'
 import ko from '@/locales/ko.json'
+import nl from '@/locales/nl.json'
 import zh from '@/locales/zh.json'
 import SystemEventBody from '@/components/messages/SystemEventBody.vue'
 
@@ -20,6 +21,7 @@ const BOB = '00000000-0000-4000-8000-000000000002'
 const CAROL = '00000000-0000-4000-8000-000000000003'
 const BOT = '00000000-0000-4000-8000-0000000000b1'
 const THREAD = '00000000-0000-4000-8000-0000000000f1'
+const PINNED = '00000000-0000-4000-8000-0000000000d1'
 const NAMES: Record<string, string> = { [ME]: 'Me', [BOB]: 'Bob', [CAROL]: 'Carol' }
 
 vi.mock('@/stores/useProfile', () => ({ useProfileStore: () => ({ profile: { id: ME } }) }))
@@ -118,6 +120,26 @@ describe('SystemEventBody', () => {
     expect(w.text()).not.toContain('example.org')
   })
 
+  it('links the pinned message, in its thread when it is in one, and all pins', async () => {
+    const w = render({ type: 'message_pinned', actor_id: BOB, message_id: PINNED })
+    expect(text(w)).toBe('Bob pinned a message. See all pinned messages.')
+    await w.find('.system-message-link').trigger('click')
+    await w.find('.system-pins-link').trigger('click')
+    expect(w.emitted('openMessage')).toEqual([[PINNED, null]])
+    expect(w.emitted('showPins')).toHaveLength(1)
+
+    const inThread = render({ type: 'message_pinned', actor_id: BOB, message_id: PINNED, thread_id: THREAD })
+    await inThread.find('.system-message-link').trigger('click')
+    expect(inThread.emitted('openMessage')).toEqual([[PINNED, THREAD]])
+  })
+
+  it('names the pinned message without a link where this instance does not hold it', () => {
+    const w = render({ type: 'message_pinned', actor_name: 'Remote Mod' })
+    expect(text(w)).toBe('Remote Mod pinned a message. See all pinned messages.')
+    expect(w.find('.system-message-link').exists()).toBe(false)
+    expect(w.find('.system-pins-link').exists()).toBe(true)
+  })
+
   it('reads calls from the caller in actor_id', () => {
     expect(text(render({ type: 'call_started', actor_id: BOB, call_type: 'video' }))).toBe('Bob started a video call. | Join')
     expect(text(render({ type: 'call_ended', actor_id: BOB, call_type: 'voice', participants: [BOB, ME], duration_seconds: 185 })))
@@ -155,7 +177,7 @@ describe('systemEvents locales', () => {
   const placeholders = (s: string) => [...s.matchAll(/\{(\w+)\}/g)].map(m => m[1]).sort().filter((v, i, a) => a.indexOf(v) === i)
   const base = new Map(leaves((en as any).systemEvents))
 
-  it.each(Object.entries({ de, es, fr, ja, ko, zh }))('%s has every key with the same placeholders', (_locale, messages) => {
+  it.each(Object.entries({ de, es, fr, ja, ko, nl, zh }))('%s has every key with the same placeholders', (_locale, messages) => {
     const local = new Map(leaves((messages as any).systemEvents))
     expect([...local.keys()].sort()).toEqual([...base.keys()].sort())
     for (const [key, value] of base) {

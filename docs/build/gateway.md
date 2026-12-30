@@ -222,6 +222,7 @@ A system message has `is_system: true` and `author: null`: nobody wrote it. `met
 | `member_join`, `member_leave` | `subject_id`: the member |
 | `member_kick`, `member_ban` | `subject_id`: the member; `actor_id`: the moderator; `reason` |
 | `thread_created` | `actor_id`, or `actor_bot_id` and `discord_user` for a thread a bridge relayed; `thread_id`, `thread_name` (`Thread` for a bridge it is [withheld](/build/bridges#member-opt-out) from) |
+| `message_pinned` | `actor_id`: the member who pinned; `message_id`: the message; `thread_id` when the message is in a thread. The notice is in the channel |
 | `channel_encryption_enabled`, `channel_encryption_disabled`, `channel_voice_encryption_enabled`, `channel_voice_encryption_disabled` | `actor_id` |
 | `automod_alert` | `automod` |
 

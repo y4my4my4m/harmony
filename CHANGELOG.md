@@ -20,6 +20,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   turned on for the next video that has it. **C** turns them on and off. Pointing at the seek bar
   shows the frame at that time, and a video with chapters has them cut into the seek bar and named
   above it. Videos already in your feed get them the next time they are shown.
+- **Pinned messages in direct messages.** The header of a direct message or group has the pin button
+  channels have, with the number of pins; on a phone it is in the menu. Pins could be set there
+  before, but nothing opened the list.
+- **A notice when someone pins a message**, in channels, direct messages and groups: "*Name* pinned a
+  message", with links to the message and to all pinned messages. It is not counted as unread and
+  notifies nobody.
 
 ### Changed
 
@@ -33,6 +39,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- **Pinned messages show who pinned them.** The line was meant to be there and never appeared.
+  Selecting a pinned message that is in a thread opens the thread at that message.
 - **Custom emoji on forum tags.** The emoji picker for a forum's tags and default reaction offers
   only the emoji its settings accept: the standard ones and this server's own. Picking another
   server's emoji failed on save.

@@ -106,6 +106,8 @@
         <Icon :name="isInVoiceCall ? 'phone-off' : 'phone'" :size="16" />
       </button>
       
+      <PinnedMessagesButton :count="pinnedCount" @click="emit('show-pinned')" />
+
       <button 
         class="action-btn search-btn"
         @click="handleSearchClick"
@@ -159,6 +161,12 @@
           >
             <Icon name="settings" :size="16" />
             <span>{{ t('dm.groupSettings.title') }}</span>
+          </button>
+
+          <!-- Mobile: the header hides its pins button. -->
+          <button v-if="isMobile" class="action-item" data-testid="dm-menu-pinned" @click="handleMenuPinned">
+            <Icon name="pin" :size="16" />
+            <span>{{ t('message.pinned') }}<template v-if="pinnedCount > 0"> ({{ pinnedCount }})</template></span>
           </button>
 
           <button class="action-item" @click="handleMenuSearch">
@@ -279,6 +287,8 @@ import DisplayName from '@/components/DisplayName.vue'
 import GroupIcon from '@/components/common/GroupIcon.vue'
 import GroupSettingsModal from '@/components/dm/GroupSettingsModal.vue'
 import MessageSearchModal from '@/components/search/MessageSearchModal.vue'
+import PinnedMessagesButton from '@/components/chat/PinnedMessagesButton.vue'
+import { usePinnedCount } from '@/composables/usePinnedCount'
 import { useUserData } from '@/composables/useUserData'
 import { useDMStore, type DMConversation } from '@/stores/useDM'
 import type { Message } from '@/types'
@@ -370,6 +380,7 @@ const props = defineProps<Props>()
 const emit = defineEmits<{
   'toggle-left-sidebar': []
   'toggle-voice-panel': []
+  'show-pinned': []
   'group-updated': []
   'add-user': []
 }>()
@@ -408,6 +419,8 @@ const showEncryptionSetupModal = ref(false)
 const optionsMenuRef = ref<HTMLElement>()
 
 const showGroupSettings = ref(false)
+
+const pinnedCount = usePinnedCount(null, () => props.conversation.id)
 
 const encryptionEnabled = ref(false)
 const encryptionLoading = ref(false)
@@ -773,6 +786,11 @@ const handleSearchClick = () => {
 const handleMenuSearch = () => {
   showOptionsMenu.value = false
   showSearchModal.value = true
+}
+
+const handleMenuPinned = () => {
+  showOptionsMenu.value = false
+  emit('show-pinned')
 }
 
 const handleMenuVideoCall = () => {
@@ -1483,8 +1501,9 @@ const getDefaultGroupName = (): string => {
     height: 40px;
   }
 
-  /* Search moves into the overflow menu: the header keeps Call and More. */
-  .search-btn {
+  /* Search and pins move into the overflow menu: the header keeps Call and More. */
+  .search-btn,
+  .pinned-btn {
     display: none;
   }
 

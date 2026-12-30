@@ -101,6 +101,7 @@
               :conversation-id="conversationId"
               @toggle-left-sidebar="$emit('toggleLeftSidebar')"
               @show-all-threads="showAllThreads = true"
+              @show-pinned="showPinnedMessages = true"
             />
           </main>
 
@@ -148,15 +149,15 @@
       :conversation-id="isDM ? conversationId : null"
       :current-channel-id="currentChannelId"
       @close="showSearchModal = false"
-      @message-click="handleSearchMessageClick"
+      @message-click="goToMessage"
     />
     
     <PinnedMessagesPopup
       :is-visible="showPinnedMessages"
       :channel-id="currentChannelId"
-      :conversation-id="props.conversationId"
+      :conversation-id="routedConversationId"
       @close="showPinnedMessages = false"
-      @jump-to-message="handleJumpToMessage"
+      @jump-to-message="goToMessage"
     />
     
     <AllThreadsModal
@@ -316,6 +317,8 @@ const playTarget = computed<ActivityTarget | null>(() => {
 const serverId = computed(() => props.serverId || currentServer.value?.id)
 const channelId = computed(() => props.channelId || currentChannelId.value)
 const conversationId = computed(() => props.conversationId)
+// The conversation is a param of the child route; the layout's own props do not carry it.
+const routedConversationId = computed(() => (props.isDM ? (route.params.conversationId as string | undefined) : undefined))
 
 const shouldShowNoServersSplash = computed(() => {
   // An empty server list means "no servers" only after the fetch completed.
@@ -410,18 +413,20 @@ const handleToggleSearch = () => {
   showSearchModal.value = true
 }
 
-const handleSearchMessageClick = (message: Message, searchQuery?: string) => {
-  if (message.thread_id && currentServer.value?.id) {
+// Opens a message where it is: in its thread, its channel or its conversation.
+const goToMessage = (message: Message, searchQuery?: string, inServerId?: string | null) => {
+  const messageServerId = inServerId || currentServer.value?.id
+  if (message.thread_id && messageServerId) {
     router.push({
       name: 'ThreadView',
-      params: { serverId: currentServer.value.id, threadId: message.thread_id },
+      params: { serverId: messageServerId, threadId: message.thread_id },
       query: { messageId: message.id, ...(searchQuery ? { searchQuery } : {}) }
     })
   } else if (message.channel_id) {
     router.push({
       name: 'ChatChannel',
       params: {
-        serverId: currentServer.value?.id || '',
+        serverId: messageServerId || '',
         channelId: message.channel_id
       },
       query: {
@@ -441,12 +446,6 @@ const handleSearchMessageClick = (message: Message, searchQuery?: string) => {
       }
     })
   }
-}
-
-const handleJumpToMessage = (messageId: string) => {
-  // The chat store handles message jumping via query params
-  const currentQuery = { ...route.query, messageId }
-  router.replace({ query: currentQuery })
 }
 
 const handleSelectThread = (thread: any) => {
@@ -568,8 +567,9 @@ watch(
     if (channelId === prevChannelId && conversationId === prevConversationId) return
     if (!channelId && !conversationId) return
     closeMobileSidebars()
-    // Search and an open thread belong to the channel or conversation left behind.
+    // Search, pins and an open thread belong to the channel or conversation left behind.
     showSearchModal.value = false
+    showPinnedMessages.value = false
     if (showThreadView.value && selectedThread.value?.channel_id !== channelId) closeThreadView()
   }
 )

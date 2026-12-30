@@ -59,6 +59,8 @@ export interface PinRow {
   channel_id?: string | null
   conversation_id?: string | null
   is_pinned?: boolean | null
+  /** Absent from broadcast rows. */
+  pinned_by?: string | null
   is_deleted?: boolean | null
 }
 
@@ -162,7 +164,7 @@ export const usePinsStore = defineStore('pins', {
     },
 
     /** Records a server-side pin state and moves counts and lists with it. */
-    _applyServerState(id: string, scope: PinScopeKey, pinned: boolean, prior: boolean | undefined): void {
+    _applyServerState(id: string, scope: PinScopeKey, pinned: boolean, prior: boolean | undefined, pinnedBy?: string | null): void {
       this.known[id] = { pinned, scope }
 
       if (this.counts[scope] !== undefined) {
@@ -185,7 +187,10 @@ export const usePinsStore = defineStore('pins', {
       if (index !== -1) return
       const source = this.pending[id]?.message ?? findLoadedMessage(id)
       if (source) {
-        list.unshift({ ...source, is_pinned: true })
+        const by = this.pending[id]?.pinned ? source.pinned_by : pinnedBy
+        list.unshift({ ...source, is_pinned: true, pinned_by: by ?? undefined })
+        // Who pinned it is read with the list.
+        if (by === undefined) this.listStale[scope] = true
       } else {
         this.listStale[scope] = true
       }
@@ -314,7 +319,7 @@ export const usePinsStore = defineStore('pins', {
         scope,
         fallbackPrior,
         priorFields,
-        message: { ...message },
+        message: { ...message, ...optimisticFields },
       }
       patchLoadedMessages(message, optimisticFields)
 
@@ -356,7 +361,7 @@ export const usePinsStore = defineStore('pins', {
       const scope = pinScopeKey(row.channel_id, row.conversation_id)
       if (!scope) return
       const pinned = !!row.is_pinned && !row.is_deleted
-      this._applyServerState(row.id, scope, pinned, counted && !this.pending[row.id] ? pinned : this._priorFor(row.id, scope))
+      this._applyServerState(row.id, scope, pinned, counted && !this.pending[row.id] ? pinned : this._priorFor(row.id, scope), row.pinned_by)
     },
 
     /** Realtime DELETE. postgres_changes may deliver the primary key alone. `counted`: as applyRealtimeRow. */

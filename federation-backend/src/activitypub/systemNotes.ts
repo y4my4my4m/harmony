@@ -5,13 +5,16 @@
  * and actor_bot_id (migration 20261026100001_system_events). Its Note is attributedTo the
  * server's Group and carries `harmony:system`, with actor ids in place of profile ids:
  *
- *   harmony:system   { type, subject?, actor?, actorName?, reason?, thread?, threadName?, staff? }
+ *   harmony:system   { type, subject?, actor?, actorName?, reason?, thread?, threadName?, message?,
+ *                      staff? }
  *     type           metadata.type, one of SYSTEM_NOTE_TYPES
  *     subject, actor actor ids of the member the notice is about and of the member who
  *                    acted; http or https, as fromActivityPub reads ids (ssrfProtection
  *                    refuses plain http fetches in production)
  *     actorName      display name of an actor with no actor id: a bot or a Discord member
  *     thread         <host>/threads/<uuid>; thread ids are kept across instances
+ *     message        object id of the message a message_pinned notice is about, as the host's
+ *                    pins collection names it; thread is then the thread it is in
  *     staff          true: the actor acted as the host's instance staff (metadata.staff,
  *                    migration 20261027250001), not as a moderator of the server
  *
@@ -21,6 +24,7 @@
  */
 
 import { escapeHtml } from '../utils/html.js';
+import { messageObjectId } from './channelMessageActivity.js';
 
 export const HARMONY_SYSTEM = 'harmony:system';
 
@@ -30,6 +34,7 @@ export const SYSTEM_NOTE_TYPES: ReadonlySet<string> = new Set([
   'member_kick',
   'member_ban',
   'thread_created',
+  'message_pinned',
   'channel_encryption_enabled',
   'channel_encryption_disabled',
   'channel_voice_encryption_enabled',
@@ -42,6 +47,7 @@ export const LIVE_SYSTEM_NOTE_TYPES: ReadonlySet<string> = new Set([
   'member_leave',
   'member_kick',
   'member_ban',
+  'message_pinned',
 ]);
 
 const MAX_URL = 2048;
@@ -57,6 +63,7 @@ export interface HarmonySystem {
   reason?: string;
   thread?: string;
   threadName?: string;
+  message?: string;
   staff?: true;
 }
 
@@ -76,6 +83,8 @@ export interface SystemBot {
 export interface SystemPeople {
   profiles: Map<string, SystemProfile>;
   bots: Map<string, SystemBot>;
+  /** Object ids of the messages pin notices name, by row id. */
+  messages?: Map<string, string>;
 }
 
 export interface SystemRow {
@@ -105,7 +114,12 @@ export function systemPeopleIds(rows: SystemRow[]): { profileIds: string[]; botI
   return { profileIds: [...profileIds], botIds: [...botIds] };
 }
 
-/** Profiles and bots named by system rows, read with the service role. */
+/** Row id of the message a pin notice names. */
+function pinnedMessageId(metadata: Record<string, any> | null | undefined): string | null {
+  return metadata?.type === 'message_pinned' ? uuidOf(metadata.message_id) : null;
+}
+
+/** Profiles, bots and pinned messages named by system rows, read with the service role. */
 export async function loadSystemPeople(supabase: any, rows: SystemRow[]): Promise<SystemPeople> {
   const { profileIds, botIds } = systemPeopleIds(rows);
   const people: SystemPeople = { profiles: new Map(), bots: new Map() };
@@ -122,6 +136,14 @@ export async function loadSystemPeople(supabase: any, rows: SystemRow[]): Promis
       .select('id, username, display_name')
       .in('id', botIds);
     for (const b of data || []) people.bots.set(b.id, b);
+  }
+  const pinnedIds = [...new Set(rows.map((row) => pinnedMessageId(row.metadata)).filter((id): id is string => !!id))];
+  if (pinnedIds.length > 0) {
+    const { data } = await supabase
+      .from('messages')
+      .select('id, metadata')
+      .in('id', pinnedIds);
+    people.messages = new Map((data || []).map((m: any) => [m.id, messageObjectId(m.id, m.metadata?.ap_id)]));
   }
   return people;
 }
@@ -177,6 +199,9 @@ export function toHarmonySystem(
   const thread = uuidOf(meta.thread_id);
   if (thread) sys.thread = `https://${hostDomain}/threads/${thread}`;
   if (typeof meta.thread_name === 'string' && meta.thread_name) sys.threadName = meta.thread_name.slice(0, MAX_NAME);
+  const pinned = pinnedMessageId(meta);
+  const pinnedUrl = pinned ? people.messages?.get(pinned) : undefined;
+  if (pinnedUrl) sys.message = pinnedUrl;
   if (meta.staff === true) sys.staff = true;
   return sys;
 }
@@ -210,6 +235,8 @@ export function systemNoteText(
       return actor ? `${subjectName} was banned by ${actorName}${reason}` : `${subjectName} was banned${reason}`;
     case 'thread_created':
       return `${actorName} started a thread: ${threadName}`;
+    case 'message_pinned':
+      return `${actorName} pinned a message`;
     case 'channel_encryption_enabled':
       return `${actorName} turned on end-to-end encryption`;
     case 'channel_encryption_disabled':
@@ -277,6 +304,7 @@ export function parseHarmonySystem(value: unknown): HarmonySystem | null {
   const subject = httpUrl(v.subject);
   const actor = httpUrl(v.actor);
   const thread = httpUrl(v.thread);
+  const message = httpUrl(v.message);
   const actorName = boundedText(v.actorName, MAX_NAME);
   const reason = boundedText(v.reason, MAX_REASON);
   const threadName = boundedText(v.threadName, MAX_NAME);
@@ -286,6 +314,7 @@ export function parseHarmonySystem(value: unknown): HarmonySystem | null {
   if (reason) sys.reason = reason;
   if (thread) sys.thread = thread;
   if (threadName) sys.threadName = threadName;
+  if (message && v.type === 'message_pinned') sys.message = message;
   if (v.staff === true) sys.staff = true;
   return sys;
 }
@@ -298,11 +327,13 @@ export function systemActorUrls(sys: HarmonySystem): string[] {
 /**
  * metadata of the local system row for a parsed notice. `profileIdOf` maps an actor id
  * to a local profile id; an actor id it cannot map is dropped, and an unmapped actor
- * falls back to actor_name.
+ * falls back to actor_name. `messageId` is the row here of the message `sys.message` names; a
+ * message not held here leaves the notice without its link.
  */
 export function systemMetadata(
   sys: HarmonySystem,
   profileIdOf: (actorUrl: string) => string | null | undefined,
+  messageId?: string | null,
 ): Record<string, unknown> {
   const meta: Record<string, unknown> = { type: sys.type };
   const subjectId = sys.subject ? profileIdOf(sys.subject) : null;
@@ -314,6 +345,7 @@ export function systemMetadata(
   const threadId = sys.thread?.match(/\/threads\/([0-9a-f-]{36})$/i)?.[1];
   if (threadId && UUID.test(threadId)) meta.thread_id = threadId.toLowerCase();
   if (sys.threadName) meta.thread_name = sys.threadName;
+  if (messageId && sys.type === 'message_pinned') meta.message_id = messageId;
   if (sys.staff) meta.staff = true;
   return meta;
 }

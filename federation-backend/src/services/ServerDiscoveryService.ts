@@ -1017,12 +1017,21 @@ export async function cacheChannelItems(
   // Rows this read inserted or completed.
   let changed = 0;
 
+  // Row here of the message a pin notice names. A message of the host keeps its id here, and
+  // may be a later item of this page.
+  const noticeMessageId = async (objectId: string): Promise<string | null> =>
+    await resolveMessageInChannel(supabase, objectId, channelId)
+      ?? (actorHostname(objectId) === actorHostname(groupUrl)
+        ? objectId.match(/\/messages\/([a-f0-9-]{36})$/i)?.[1] ?? null
+        : null);
+
   // A system notice is cached as an authorless system row naming local profiles.
   const systemNoticeItem = async (note: any, sys: HarmonySystem) => {
     const messageUuid = note.id?.match(/\/messages\/([a-f0-9-]{36})$/i)?.[1];
     const metadata = systemMetadata(
       sys,
       (url) => (authorMap.get(url) || authorMap.get(url.toLowerCase()))?.id ?? null,
+      sys.message ? await noticeMessageId(sys.message) : null,
     );
     const createdAt = note.published || new Date().toISOString();
     if (messageUuid) {

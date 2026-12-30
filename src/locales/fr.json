@@ -4582,6 +4582,9 @@
     "threadCreatedNoLink": "{actor} a lancé un fil.",
     "threadFallbackName": "Fil",
     "allThreads": "tous les fils",
+    "messagePinned": "{actor} a épinglé {message}. Voir tous les {allPins}.",
+    "aMessage": "un message",
+    "allPins": "messages épinglés",
     "encryptionEnabled": "{actor} a activé le chiffrement de bout en bout pour ce canal.",
     "encryptionDisabled": "{actor} a désactivé le chiffrement de bout en bout pour ce canal.",
     "voiceEncryptionEnabled": "{actor} a activé le chiffrement de bout en bout pour la voix et la vidéo.",
@@ -4616,7 +4619,8 @@
       "videoCall": "Appel vidéo",
       "groupCreated": "Groupe créé",
       "membersAdded": "Membres ajoutés",
-      "activity": "Activité"
+      "activity": "Activité",
+      "messagePinned": "Message épinglé"
     },
     "activityStarted": "{actor} a lancé {app}.",
     "activityEnded": "{actor} a lancé {app} : {players} joueurs, {duration}.",

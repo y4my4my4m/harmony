@@ -4582,6 +4582,9 @@
     "threadCreatedNoLink": "{actor}님이 스레드를 시작했습니다.",
     "threadFallbackName": "스레드",
     "allThreads": "모든 스레드",
+    "messagePinned": "{actor}님이 {message}를 고정했습니다. {allPins} 모두 보기.",
+    "aMessage": "메시지",
+    "allPins": "고정된 메시지",
     "encryptionEnabled": "{actor}님이 이 채널의 종단 간 암호화를 켰습니다.",
     "encryptionDisabled": "{actor}님이 이 채널의 종단 간 암호화를 껐습니다.",
     "voiceEncryptionEnabled": "{actor}님이 음성 및 영상의 종단 간 암호화를 켰습니다.",
@@ -4616,7 +4619,8 @@
       "videoCall": "영상 통화",
       "groupCreated": "그룹 생성됨",
       "membersAdded": "멤버 추가됨",
-      "activity": "활동"
+      "activity": "활동",
+      "messagePinned": "메시지 고정됨"
     },
     "activityStarted": "{actor}님이 {app}을(를) 시작했습니다.",
     "activityEnded": "{actor}님이 {app}을(를) 시작했습니다: {players}명, {duration}.",

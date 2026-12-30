@@ -1,5 +1,5 @@
 <template>
-  <Teleport to="body">
+  <Teleport :to="portalTarget">
     <Transition name="drawer">
       <div v-if="isVisible" class="pinned-messages-overlay" @click.self="close">
         <div
@@ -47,7 +47,7 @@
                 v-for="message in pinnedMessages"
                 :key="message.id"
                 class="pinned-message-item"
-                @click="jumpToMessage(message.id)"
+                @click="jumpToMessage(message)"
               >
                 <div class="message-header">
                   <Avatar
@@ -56,7 +56,7 @@
                     class="message-avatar"
                   />
                   <!-- The author and time are the jump control; the list item stays clickable for the pointer. -->
-                  <button type="button" class="message-info jump-btn" @click.stop="jumpToMessage(message.id)">
+                  <button type="button" class="message-info jump-btn" @click.stop="jumpToMessage(message)">
                     <span class="message-author" :style="{ color: getAuthorColor(message) }">
                       <DisplayName v-if="foreignAuthorOf(message)" :fallback="foreignAuthorOf(message)!.name" />
                       <DisplayName v-else :userId="message.user_id" :fallback="getUserDisplayName(message.user_id)" />
@@ -94,10 +94,10 @@
                     :cards="messageDrawsCards(message)"
                   />
                 </div>
-                <div v-if="message.metadata?.pinner" class="pinned-by">
+                <div v-if="message.pinned_by" class="pinned-by">
                   <Icon name="pin" :size="10" aria-hidden="true" />
                   <i18n-t keypath="chatNav.pinned.by" scope="global" tag="span">
-                    <template #name><DisplayName :user-id="message.pinned_by" :fallback="message.metadata.pinner.display_name || message.metadata.pinner.username" /></template>
+                    <template #name><DisplayName :user-id="message.pinned_by" /></template>
                   </i18n-t>
                 </div>
               </li>
@@ -114,6 +114,7 @@ import { ref, computed, watch, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useDialog } from '@/composables/useDialog'
 import { useServerPermissions } from '@/composables/useServerPermissions'
+import { usePortalTarget } from '@/composables/usePortalTarget'
 import { useChannelMessagePermissions } from '@/composables/useChannelMessagePermissions'
 import { useServerMediaHidden } from '@/composables/useInstanceMediaHidden'
 import { useServerChannelStore } from '@/stores/useServerChannel'
@@ -140,20 +141,29 @@ interface Props {
   isVisible: boolean
   channelId?: string
   conversationId?: string
+  /** Server of the channel; the server in view when absent. */
+  serverId?: string
 }
 
 const props = defineProps<Props>()
 const emit = defineEmits<{
   close: []
-  'jump-to-message': [messageId: string]
+  'jump-to-message': [message: Message, searchQuery: undefined, serverId: string | null]
 }>()
 
-const { isLocalServer } = useServerPermissions()
-// Channel-resolved, as unpin_message decides it.
+const portalTarget = usePortalTarget()
 const serverChannelStore = useServerChannelStore()
-const mediaHidden = useServerMediaHidden(() => (props.conversationId ? null : serverChannelStore.currentServerId))
+const channelServerId = computed(() => (props.conversationId ? null : props.serverId || serverChannelStore.currentServerId))
+const { isLocalServer: currentServerIsLocal } = useServerPermissions()
+const isLocalServer = computed(() => {
+  if (channelServerId.value === serverChannelStore.currentServerId) return currentServerIsLocal.value
+  const server = serverChannelStore.servers.find(s => s.id === channelServerId.value)
+  return !!server && server.is_local_server !== false
+})
+const mediaHidden = useServerMediaHidden(() => channelServerId.value)
+// Channel-resolved, as unpin_message decides it.
 const { canPinMessages: canPinInChannel } = useChannelMessagePermissions(
-  () => serverChannelStore.currentServerId,
+  () => channelServerId.value,
   () => (props.conversationId ? null : props.channelId),
 )
 const { 
@@ -174,7 +184,7 @@ const { titleId, descriptionId } = useDialog({
   initialFocus: 'dialog',
 })
 
-// In DMs the layout still passes the last channel id; the conversation wins.
+// A conversation wins over a channel.
 const scope = computed(() => pinScopeKey(
   props.conversationId ? null : props.channelId,
   props.conversationId,
@@ -213,8 +223,8 @@ watch(() => pinsStore.isListStale(scope.value), (stale) => {
   if (stale && props.isVisible) loadPinnedMessages()
 })
 
-const jumpToMessage = (messageId: string) => {
-  emit('jump-to-message', messageId)
+const jumpToMessage = (message: Message) => {
+  emit('jump-to-message', message, undefined, channelServerId.value)
   close()
 }
 
@@ -261,7 +271,7 @@ const getAuthorColor = (message: Message) => {
     return bridgedAuthorColor(bridged?.platform, bridged?.id)
   }
   if (isBotAuthorMessage(message)) return BOT_NAME_COLOR
-  return message.user_id ? nameColor(message.user_id, props.conversationId ? null : serverChannelStore.currentServerId) : undefined
+  return message.user_id ? nameColor(message.user_id, channelServerId.value) : undefined
 }
 
 const formatTimestamp = (date: Date | string) => {
@@ -296,7 +306,8 @@ onMounted(() => {
   background: rgba(0, 0, 0, 0.7);
   backdrop-filter: blur(4px);
   -webkit-backdrop-filter: blur(4px);
-  z-index: 1000;
+  /* Above the call view (9999). */
+  z-index: 10010;
   display: flex;
   align-items: center;
   justify-content: center;

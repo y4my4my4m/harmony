@@ -7,6 +7,7 @@
         :is-mobile="isMobile"
         @toggle-left-sidebar="$emit('toggleLeftSidebar')"
         @toggle-voice-panel="$emit('toggleVoicePanel')"
+        @show-pinned="$emit('showPinned')"
         @add-user="showAddUserModal = true"
       />
       <div v-else class="dm-placeholder-header">
@@ -145,6 +146,7 @@ const props = defineProps<Props>()
 const emit = defineEmits<{
   toggleLeftSidebar: []
   toggleVoicePanel: []
+  showPinned: []
 }>()
 
 const dmStore = useDMStore()

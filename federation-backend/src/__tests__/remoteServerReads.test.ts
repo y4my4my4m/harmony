@@ -422,6 +422,18 @@ describe('GET /channels/:id/messages (remote channel proxy)', () => {
       expect((await ensureRemoteUser()).mock.calls.map(c => c[0])).not.toContain(GROUP)
     })
 
+    it('caches a pin\'s notice naming the message by its id on the host, none for another instance\'s message not held', async () => {
+      const PINNED = '77777777-7777-4777-8777-777777777777'
+      const pin = (message: string) => groupNote({ type: 'message_pinned', actor: 'https://harmony.test/users/dan', message })
+      for (const [message, id] of [[`https://remote.test/messages/${PINNED}`, PINNED], [`https://third.test/messages/${PINNED}`, undefined]] as const) {
+        writes.length = 0
+        signedApFetch.mockResolvedValue(json({ type: 'OrderedCollectionPage', orderedItems: [pin(message)] }))
+        await supertest(app()).get(`/channels/${CHANNEL}/messages`).set('Authorization', 'Bearer bob')
+        const { metadata } = writes.find(w => w.table === 'messages' && w.op === 'upsert')!.rows
+        expect([metadata.type, metadata.actor_id, metadata.message_id]).toEqual(['message_pinned', 'dan', id])
+      }
+    })
+
     it('drops a malformed notice from the Group without resolving the Group as a member', async () => {
       signedApFetch.mockResolvedValue(json({
         type: 'OrderedCollectionPage',

@@ -307,7 +307,7 @@
   color: var(--sdr-steel);
 }
 :root[data-skin="sdr-001"] .chat-header .action-btn.active,
-:root[data-skin="sdr-001"] .chat-header .pinned-btn.has-pins {
+:root[data-skin="sdr-001"] :is(.chat-header, .dm-header) .pinned-btn.has-pins {
   color: var(--sdr-red-text);
 }
 

@@ -4582,6 +4582,9 @@
     "threadCreatedNoLink": "{actor} 创建了子区。",
     "threadFallbackName": "子区",
     "allThreads": "所有子区",
+    "messagePinned": "{actor} 置顶了{message}。查看全部{allPins}。",
+    "aMessage": "一条消息",
+    "allPins": "置顶消息",
     "encryptionEnabled": "{actor} 为此频道开启了端到端加密。",
     "encryptionDisabled": "{actor} 为此频道关闭了端到端加密。",
     "voiceEncryptionEnabled": "{actor} 为语音和视频开启了端到端加密。",
@@ -4616,7 +4619,8 @@
       "videoCall": "视频通话",
       "groupCreated": "已创建群组",
       "membersAdded": "已添加成员",
-      "activity": "活动"
+      "activity": "活动",
+      "messagePinned": "消息已置顶"
     },
     "activityStarted": "{actor} 开启了 {app}。",
     "activityEnded": "{actor} 开启了 {app}：{players} 名玩家，{duration}。",

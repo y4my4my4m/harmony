@@ -39,18 +39,7 @@
     </div>
 
     <div class="header-actions">
-      <button 
-        v-if="!isForum"
-        type="button"
-        class="action-btn pinned-btn"
-        :class="{ 'has-pins': pinnedCount > 0 }"
-        @click="handlePinnedClick"
-        :title="pinnedCount > 0 ? t('chatNav.header.pinnedCount', { count: pinnedCount }, pinnedCount) : t('message.pinned')"
-        :aria-label="pinnedCount > 0 ? t('chatNav.header.pinnedCount', { count: pinnedCount }, pinnedCount) : t('message.pinned')"
-      >
-        <Icon name="pin" :size="16" aria-hidden="true" />
-        <span v-if="pinnedCount > 0" class="pinned-count" aria-hidden="true">{{ pinnedCount }}</span>
-      </button>
+      <PinnedMessagesButton v-if="!isForum" :count="pinnedCount" @click="emit('show-pinned')" />
       
       <button 
         v-if="!isForum"
@@ -210,7 +199,8 @@ import Icon from '@/components/common/Icon.vue'
 import ChatMenu from '@/components/chat/ChatMenu.vue'
 import { useMenuButton } from '@/composables/useMenu'
 import { uid } from '@/utils/a11y/focus'
-import { usePinsStore, pinScopeKey } from '@/stores/usePins'
+import PinnedMessagesButton from '@/components/chat/PinnedMessagesButton.vue'
+import { usePinnedCount } from '@/composables/usePinnedCount'
 import { useI18n } from 'vue-i18n'
 import { useAppDrawers } from '@/composables/useLayoutState'
 import type { NotificationLevel } from '@/services/notificationSettings'
@@ -267,8 +257,7 @@ const lockKey = computed((): string | null =>
 // State
 const showMembersList = ref(false)
 const showOptionsMenu = ref(false)
-const pinsStore = usePinsStore()
-const pinnedCount = computed(() => pinsStore.pinnedCount(pinScopeKey(props.channel?.id)))
+const pinnedCount = usePinnedCount(() => props.channel?.id)
 const moreBtnRef = ref<HTMLElement | null>(null)
 const moreMenu = useMenuButton(showOptionsMenu)
 const levelLabelId = uid('channel-level')
@@ -289,13 +278,6 @@ const {
 } = useChannelNotificationMenu(() => props.channel, () => props.server?.id)
 
 // Methods
-// Cached count renders at once; the fetch revalidates it. Realtime rows and
-// local pin ops keep it current afterwards.
-const loadPinnedCount = () => {
-  if (!props.channel?.id) return
-  void pinsStore.loadCount(props.channel.id, null, { entering: true })
-}
-
 const setNotificationLevel = (level: NotificationLevel | null) => {
   showOptionsMenu.value = false
   void setLevel(level)
@@ -304,10 +286,6 @@ const setNotificationLevel = (level: NotificationLevel | null) => {
 const openServerNotificationSettings = () => {
   showOptionsMenu.value = false
   openSettings()
-}
-
-const handlePinnedClick = () => {
-  emit('show-pinned')
 }
 
 const handleMenuPinned = () => {
@@ -355,13 +333,11 @@ const handleToggleMute = () => {
 }
 
 watch(() => [props.channel?.id, serverId.value], () => {
-  loadPinnedCount()
   loadMuteState()
   showOptionsMenu.value = false
 })
 
 onMounted(() => {
-  loadPinnedCount()
   loadMuteState()
 })
 </script>
@@ -506,29 +482,6 @@ onMounted(() => {
   background: var(--background-modifier-selected);
 }
 
-.pinned-btn {
-  position: relative;
-}
-
-.pinned-count {
-  position: absolute;
-  top: -4px;
-  right: -4px;
-  background: var(--harmony-primary-fill);
-  color: var(--text-on-primary);
-  font-size: 10px;
-  font-weight: 600;
-  padding: 2px 5px;
-  border-radius: var(--radius-full);
-  min-width: 16px;
-  text-align: center;
-  line-height: 1.2;
-}
-
-.pinned-btn.has-pins {
-  color: var(--text-link);
-}
-
 .more-menu-wrapper {
   position: relative;
 }
@@ -576,11 +529,6 @@ onMounted(() => {
     text-overflow: ellipsis;
     font-size: 12px;
     padding-left: 0;
-  }
-  
-  .pinned-count {
-    top: 0;
-    right: 0px;
   }
 }
 </style>

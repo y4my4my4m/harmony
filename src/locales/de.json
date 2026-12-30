@@ -4582,6 +4582,9 @@
     "threadCreatedNoLink": "{actor} hat einen Thread gestartet.",
     "threadFallbackName": "Thread",
     "allThreads": "alle Threads",
+    "messagePinned": "{actor} hat {message} angeheftet. Alle {allPins} ansehen.",
+    "aMessage": "eine Nachricht",
+    "allPins": "angehefteten Nachrichten",
     "encryptionEnabled": "{actor} hat die Ende-zu-Ende-Verschlüsselung für diesen Kanal aktiviert.",
     "encryptionDisabled": "{actor} hat die Ende-zu-Ende-Verschlüsselung für diesen Kanal deaktiviert.",
     "voiceEncryptionEnabled": "{actor} hat die Ende-zu-Ende-Verschlüsselung für Sprache und Video aktiviert.",
@@ -4616,7 +4619,8 @@
       "videoCall": "Videoanruf",
       "groupCreated": "Gruppe erstellt",
       "membersAdded": "Mitglieder hinzugefügt",
-      "activity": "Aktivität"
+      "activity": "Aktivität",
+      "messagePinned": "Nachricht angeheftet"
     },
     "activityStarted": "{actor} hat {app} gestartet.",
     "activityEnded": "{actor} hat {app} gestartet: {players} Spieler, {duration}.",

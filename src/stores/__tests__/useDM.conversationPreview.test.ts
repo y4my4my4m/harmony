@@ -94,4 +94,8 @@ describe('conversation list without get_user_conversations', () => {
     expect(preview.is_system).toBe(true)
     expect(systemEventPreviewKey(preview.metadata)).toBe('dm.missedCall')
   })
+
+  it('previews a pin', () => {
+    expect(systemEventPreviewKey({ type: 'message_pinned', actor_id: 'them', message_id: 'm1' } as any)).toBe('systemEvents.preview.messagePinned')
+  })
 })

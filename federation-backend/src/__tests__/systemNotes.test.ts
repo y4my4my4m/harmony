@@ -5,6 +5,7 @@ import { describe, it, expect, vi } from 'vitest'
 vi.mock('../config/index.js', () => ({ default: { INSTANCE_DOMAIN: 'host.test' } }))
 
 const {
+  loadSystemPeople,
   parseHarmonySystem,
   systemMetadata,
   systemNote,
@@ -20,6 +21,8 @@ const ALICE = '00000000-0000-4000-8000-000000000001'
 const REMOTE = '00000000-0000-4000-8000-000000000002'
 const BOT = '00000000-0000-4000-8000-0000000000b1'
 const THREAD = '00000000-0000-4000-8000-0000000000f1'
+const PINNED = '00000000-0000-4000-8000-0000000000e1'
+const SENT_PIN = '00000000-0000-4000-8000-0000000000e2'
 
 const people = {
   profiles: new Map([
@@ -79,6 +82,21 @@ describe('serialize', () => {
       .toMatchObject({ actorName: 'Discord Bridge' })
   })
 
+  it('a pin names the message by the id its Note has: this host\'s, or the one its instance sent', async () => {
+    const stored = [{ id: PINNED, metadata: {} }, { id: SENT_PIN, metadata: { ap_id: 'https://member.test/messages/9' } }]
+    const supabase = { from: (table: string) => ({ select: () => ({ in: async (_: string, ids: string[]) => ({
+      data: table === 'messages' ? stored.filter((m) => ids.includes(m.id)) : table === 'profiles' ? [...people.profiles.values()] : [],
+    }) }) }) }
+    const pin = (message_id: string, extra = {}) => ({ type: 'message_pinned', actor_id: ALICE, message_id, ...extra })
+    const named = await loadSystemPeople(supabase, [row(pin(PINNED)), row(pin(SENT_PIN)), row({ type: 'member_join', message_id: 'x' })])
+    expect(toHarmonySystem(pin(PINNED, { thread_id: THREAD }), named, 'host.test')).toEqual({
+      type: 'message_pinned', actor: 'https://host.test/users/alice',
+      message: `https://host.test/messages/${PINNED}`, thread: `https://host.test/threads/${THREAD}`,
+    })
+    expect(toHarmonySystem(pin(SENT_PIN), named, 'host.test')).toMatchObject({ message: 'https://member.test/messages/9' })
+    expect(systemNoteText(pin(PINNED), named)).toBe('Alice <3 pinned a message')
+  })
+
   it('an AutoMod alert and an untyped row have no Note', () => {
     for (const metadata of [{ type: 'automod_alert', automod: {} }, {}]) {
       expect(systemNote(row(metadata), { hostDomain: 'host.test', serverId: SERVER, channelId: CHANNEL, people })).toBeNull()
@@ -120,6 +138,14 @@ describe('parse', () => {
       type: 'member_kick', subject_id: 'local-rem', actor_id: 'local-alice', reason: 'spam',
       thread_id: THREAD, thread_name: 'x',
     })
+  })
+
+  it('a pin carries the row of its message here, and only a pin does', () => {
+    const sys = parseHarmonySystem({ type: 'message_pinned', actorName: 'Ann', message: 'https://host.test/messages/1' })!
+    expect(systemMetadata(sys, () => null, PINNED)).toEqual({ type: 'message_pinned', actor_name: 'Ann', message_id: PINNED })
+    expect(systemMetadata(sys, () => null, null)).toEqual({ type: 'message_pinned', actor_name: 'Ann' })
+    expect(parseHarmonySystem({ type: 'message_pinned', message: 'javascript:x' })).toEqual({ type: 'message_pinned' })
+    expect(parseHarmonySystem({ type: 'member_join', message: 'https://host.test/messages/1' })).toEqual({ type: 'member_join' })
   })
 
   it('keeps the staff marker only as true', () => {

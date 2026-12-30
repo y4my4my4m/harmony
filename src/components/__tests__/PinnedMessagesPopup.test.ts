@@ -34,7 +34,7 @@ vi.mock('@/composables/useChannelMessagePermissions', async () => {
   const { computed } = await import('vue')
   return { useChannelMessagePermissions: () => ({ canPinMessages: computed(() => s.canPinInChannel) }) }
 })
-vi.mock('@/stores/useServerChannel', () => ({ useServerChannelStore: () => ({ get currentServerId() { return s.currentServerId } }) }))
+vi.mock('@/stores/useServerChannel', () => ({ useServerChannelStore: () => ({ servers: [{ id: 'other' }], get currentServerId() { return s.currentServerId } }) }))
 vi.mock('@/stores/useServerRoles', () => ({ useServerRolesStore: () => ({ ensureServerLoaded: async () => {}, getUserRoleColor: () => null }) }))
 vi.mock('@/composables/usePinActions', () => ({ usePinActions: () => ({ setPinned: vi.fn() }) }))
 vi.mock('@/stores/usePins', () => ({
@@ -78,6 +78,7 @@ async function mountPopup(props: Record<string, unknown>) {
       stubs: {
         Teleport: true, Transition: false, Avatar: true, LoadingSpinner: true, Icon: true, EmptyState: true, 
         UnifiedMessageContent: ContentStub, BridgeSourceBadge: true,
+        'i18n-t': defineComponent({ setup: (_, { slots }) => () => h('span', slots.name?.()) }),
       },
       mocks: { $t: (key: string) => key },
     },
@@ -171,6 +172,26 @@ describe('PinnedMessagesPopup', () => {
     expect(w.findAll('.message-author').map(a => a.text())).toEqual(['Deploy Bot', 'Deploy Bot'])
     expect(w.findAll('.message-avatar').map(a => a.attributes('src'))).toEqual(['https://cdn.test/bot.png', 'https://cdn.test/bot.png'])
     expect(w.findAllComponents({ name: 'DisplayName' }).map(d => d.props('fallback'))).toEqual(['Deploy Bot', 'Deploy Bot'])
+  })
+
+  it('names who pinned the message', async () => {
+    s.pins = [{ ...PROFILE_PIN, pinned_by: 'u2' }, { ...PROFILE_PIN, id: 'm9', pinned_by: null }]
+    const w = await mountPopup({ conversationId: 'dm-1' })
+    const [named, unnamed] = w.findAll('.pinned-message-item')
+    expect(named.findAllComponents({ name: 'DisplayName' }).map(d => d.props('userId'))).toEqual(['u1', 'u2'])
+    expect(named.find('.pinned-by').exists()).toBe(true)
+    expect(unnamed.find('.pinned-by').exists()).toBe(false)
+  })
+
+  it('jumps with the message and the server of its channel, none for a conversation', async () => {
+    s.pins = [{ ...PROFILE_PIN, thread_id: 't1' }]
+    const inChannel = await mountPopup({ channelId: 'c1', serverId: 'other' })
+    await inChannel.get('.jump-btn').trigger('click')
+    expect(inChannel.emitted('jump-to-message')).toEqual([[expect.objectContaining({ id: 'm1', thread_id: 't1' }), undefined, 'other']])
+    expect(inChannel.emitted('close')).toHaveLength(1)
+    const inConversation = await mountPopup({ conversationId: 'dm-1' })
+    await inConversation.get('.jump-btn').trigger('click')
+    expect(inConversation.emitted('jump-to-message')![0][2]).toBeNull()
   })
 
   it('keeps the member profile for a pin a person wrote', async () => {

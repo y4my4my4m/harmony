@@ -14,6 +14,8 @@
 //   - the federation job delivers the join to the peer's instance as the Group's Create,
 //     signed with the key the Group publishes.
 //
+// Pins (migration 20261230100001): the notice names the pinned message by its object id, both ways.
+//
 // The BullMQ worker is not part of this harness: the job handler is called as the worker would.
 
 import crypto from 'node:crypto'
@@ -202,4 +204,68 @@ export async function caseSystemEvents(ctx: SystemEventsContext): Promise<void> 
   }
   eq((await db.from('messages').select('federation_status').eq('id', notice.id).single()).data?.federation_status,
     'completed', 'and the notice is marked federated')
+
+  await pinNotices(ctx, group, channel?.name ?? 'general')
+}
+
+/** A pin's notice: delivered as the Group's Create naming the message, and stored with the row it has here. */
+async function pinNotices(ctx: SystemEventsContext, group: string, channelName: string): Promise<void> {
+  const { db, peer, localUrl, instanceDomain, ids, assert, eq } = ctx
+  const { handleChannelMessageFederation } = await import(
+    pathToFileURL(path.join(ctx.backendRoot, 'src/listeners/ChannelMessageHandler.ts')).href)
+  const inserted = async (row: Record<string, unknown>) => {
+    const { data, error } = await db.from('messages')
+      .insert({ content: [{ type: 'text', text: 'worth keeping' }], ...row }).select('id').single()
+    assert(!error && data, 'a message to pin', error?.message)
+    return data!.id as string
+  }
+  const own = await inserted({ channel_id: ids.hostedChannel, user_id: ids.alice })
+  const pinned = await db.rpc('pin_message', { p_message_id: own, p_user_id: ids.alice })
+  assert(pinned.data === true, 'fx_alice pins a message of the hosted server', pinned.error?.message)
+  const { data: notice } = await db.from('messages').select('id, federation_status')
+    .eq('is_system', true).eq('metadata->>type', 'message_pinned').eq('metadata->>message_id', own).maybeSingle()
+  assert(notice, 'the pin posts a notice')
+  eq(notice?.federation_status, 'queued', 'queued for the Group to deliver')
+  if (notice) {
+    const n = peer.captured.length
+    await handleChannelMessageFederation({
+      message_id: notice.id, channel_id: ids.hostedChannel, server_id: ids.hostedServer, channel_name: channelName, author_id: null,
+    })
+    const delivered = await poll(async () => peer.captured.slice(n).map((c) => JSON.parse(c.raw.toString('utf-8') || '{}'))
+      .find((body) => body.type === 'Create' && body.object?.id === `https://${instanceDomain}/messages/${notice.id}`))
+    assert(delivered, 'the pin\'s notice reaches the peer\'s instance live')
+    eq(delivered?.actor, group, 'as the Group\'s Create')
+    eq(JSON.stringify(delivered?.object?.['harmony:system']), JSON.stringify({
+      type: 'message_pinned', actor: `https://${instanceDomain}/users/fx_alice`, message: `https://${instanceDomain}/messages/${own}`,
+    }), 'naming fx_alice and the message')
+  }
+  // The channel's pins are counted by later cases.
+  await db.rpc('unpin_message', { p_message_id: own, p_user_id: ids.alice })
+
+  const copyId = crypto.randomUUID()
+  const copyUrl = `${new URL(peer.groupUrl).origin}/messages/${copyId}`
+  await inserted({ id: copyId, channel_id: ids.remoteChannel, user_id: ids.remote, metadata: { federated: true, ap_id: copyUrl } })
+  const id = crypto.randomUUID()
+  const status = await deliver(ctx.post, ctx.signedHeaders, `${localUrl}/inbox`, JSON.stringify({
+    '@context': [AS, { harmony: 'https://mony.lol/ns#' }],
+    id: `${peer.groupUrl}/activities/${id}`,
+    type: 'Create',
+    actor: peer.groupUrl,
+    to: [`https://${instanceDomain}/users/fx_bob`],
+    object: {
+      type: 'Note',
+      id: `${new URL(peer.groupUrl).origin}/messages/${id}`,
+      attributedTo: peer.groupUrl,
+      content: '<p>fx_remote pinned a message</p>',
+      context: `${peer.groupUrl}/channels/${ids.remoteChannel}`,
+      published: new Date().toISOString(),
+      'harmony:system': { type: 'message_pinned', actor: peer.actorUrl, message: copyUrl },
+      'harmony:serverId': ids.remoteRef,
+    },
+  }), peer.groupKey.privateKey, `${peer.groupUrl}#main-key`)
+  eq(status, 202, 'the inbox takes the Group\'s notice of a pin (202)')
+  const stored = await poll(async () => (await db.from('messages').select('is_system, user_id, metadata').eq('id', id).maybeSingle()).data)
+  eq(stored?.is_system, true, 'stored as a system row')
+  eq(stored?.metadata?.message_id, copyId, 'naming the copy\'s row of the message')
+  eq(stored?.metadata?.actor_id, ids.remote, 'and who pinned it')
 }

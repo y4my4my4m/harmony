@@ -134,6 +134,7 @@ vi.mock('@/composables/useUserData', () => ({
     isOnPhone: () => ({ value: false }),
   }),
 }))
+vi.mock('@/composables/usePinnedCount', async () => ({ usePinnedCount: vi.fn((await import('vue')).ref.bind(null, 2)) }))
 vi.mock('@/composables/useConfirmDialog', () => ({ useConfirmDialog: () => ({ confirm: async () => true }) }))
 const callSwitch = vi.hoisted(() => ({ leaveCurrentCallFor: vi.fn(async () => true) }))
 vi.mock('@/composables/useCallSwitch', () => ({

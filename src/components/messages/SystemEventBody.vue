@@ -7,6 +7,7 @@
       </svg>
     </div>
   </template>
+  <Icon v-else-if="type === 'message_pinned'" name="pin" :size="16" class="system-icon" />
   <Icon v-else-if="type === 'group_created'" name="users" :size="16" class="system-icon" />
   <Icon v-else-if="isActivity" name="gamepad" :size="16" class="system-icon activity-icon" />
   <Icon v-else-if="type === 'member_join'" name="arrow-right" :size="16" class="system-icon join" />
@@ -66,6 +67,13 @@
       </template>
       <template #allThreads>
         <button type="button" class="system-threads-link" @click="emit('showAllThreads')">{{ t('systemEvents.allThreads') }}</button>
+      </template>
+      <template #message>
+        <button v-if="pinnedMessageId" type="button" class="system-message-link" @click="emit('openMessage', pinnedMessageId, threadId)">{{ t('systemEvents.aMessage') }}</button>
+        <template v-else>{{ t('systemEvents.aMessage') }}</template>
+      </template>
+      <template #allPins>
+        <button type="button" class="system-pins-link" aria-haspopup="dialog" @click="emit('showPins')">{{ t('systemEvents.allPins') }}</button>
       </template>
       <template #duration><span class="call-duration">{{ callDuration }}</span></template>
       <template #app><span class="system-activity-name">{{ activityName }}</span></template>
@@ -141,6 +149,8 @@
 //                                    staff of the server's host, 20261027250001)
 //   thread_created                   actor_id | actor_bot_id (+ discord_user | matrix_user) | actor_name,
 //                                    thread_id, thread_name
+//   message_pinned                   actor_id | actor_name, message_id, thread_id of a thread's message;
+//                                    no message_id on a copy that lacks the message (20261230100001)
 //   group_created                    actor_id, event 'created' (participant_count) | 'members_added' (user_ids)
 //   call_started, call_ended         actor_id, call_type, participants, duration_seconds
 //   activity_started, activity_ended actor_id, app_id, app_name, session_id; ended adds
@@ -175,6 +185,8 @@ const emit = defineEmits<{
   showUserProfile: [userId: string]
   openThread: [threadId: string | undefined, threadName: string | undefined]
   showAllThreads: []
+  openMessage: [messageId: string, threadId: string | null]
+  showPins: []
 }>()
 
 const { t } = useT()
@@ -188,7 +200,7 @@ const meta = computed<Record<string, any>>(() => {
 })
 const type = computed<string>(() => (typeof meta.value.type === 'string' ? meta.value.type : ''))
 
-const profileIdOf = (value: unknown): string | null =>
+const uuidOf = (value: unknown): string | null =>
   typeof value === 'string' && UUID.test(value) ? value : null
 
 interface Person {
@@ -198,17 +210,17 @@ interface Person {
 }
 
 const subject = computed<Person>(() => ({
-  id: profileIdOf(meta.value.subject_id),
+  id: uuidOf(meta.value.subject_id),
   name: t('systemEvents.someone'),
 }))
 
 // A person relayed by a bridge, a bot, or a name carried from another instance.
 const actor = computed<Person>(() => {
-  const id = profileIdOf(meta.value.actor_id)
+  const id = uuidOf(meta.value.actor_id)
   if (id) return { id, name: '' }
   const bridged = getBridgedAuthor(props.message)
   if (bridged) return { id: null, name: bridgedAuthorName(bridged), source: bridged.platform }
-  const botId = profileIdOf(meta.value.actor_bot_id)
+  const botId = uuidOf(meta.value.actor_bot_id)
   if (botId) return { id: null, name: props.botName(botId) }
   if (typeof meta.value.actor_name === 'string' && meta.value.actor_name) {
     return { id: null, name: meta.value.actor_name }
@@ -217,7 +229,7 @@ const actor = computed<Person>(() => {
 })
 
 const members = computed<string[]>(() =>
-  Array.isArray(meta.value.user_ids) ? meta.value.user_ids.filter((id: unknown) => profileIdOf(id)) : [])
+  Array.isArray(meta.value.user_ids) ? meta.value.user_ids.filter((id: unknown) => uuidOf(id)) : [])
 
 // Staff of the instance hosting the server: this one, or a copy's host. Stores are read only
 // for a staff notice.
@@ -227,6 +239,9 @@ const staffInstance = computed<string>(() => {
   if (server && server.is_local_server === false && server.federation_domain) return server.federation_domain
   return useInstanceSettingsStore().settings.domain
 })
+
+const pinnedMessageId = computed(() => uuidOf(meta.value.message_id))
+const threadId = computed(() => uuidOf(meta.value.thread_id))
 
 const participantCount = computed(() => Number(meta.value.participant_count) || 0)
 const reason = computed(() =>
@@ -275,7 +290,7 @@ const isAutomodAlert = computed(() =>
   type.value === 'automod_alert' && !props.message.user_id && !props.message.bot_id)
 
 const sentence = computed<{ key: string; plural?: number } | null>(() => {
-  const hasActor = !!profileIdOf(meta.value.actor_id)
+  const hasActor = !!uuidOf(meta.value.actor_id)
   switch (type.value) {
     case 'member_join':
       return { key: 'systemEvents.memberJoin' }
@@ -286,7 +301,9 @@ const sentence = computed<{ key: string; plural?: number } | null>(() => {
     case 'member_ban':
       return { key: hasActor ? 'systemEvents.memberBan' : 'systemEvents.memberBanNoActor' }
     case 'thread_created':
-      return { key: profileIdOf(meta.value.thread_id) ? 'systemEvents.threadCreated' : 'systemEvents.threadCreatedNoLink' }
+      return { key: uuidOf(meta.value.thread_id) ? 'systemEvents.threadCreated' : 'systemEvents.threadCreatedNoLink' }
+    case 'message_pinned':
+      return { key: 'systemEvents.messagePinned' }
     case 'group_created':
       if (meta.value.event === 'members_added' && members.value.length > 0) return { key: 'systemEvents.membersAdded' }
       if (participantCount.value > 0) return { key: 'systemEvents.groupCreatedWith', plural: participantCount.value }
@@ -388,7 +405,9 @@ const sentence = computed<{ key: string; plural?: number } | null>(() => {
 
 .system-user-mention,
 .system-thread-link,
-.system-threads-link {
+.system-threads-link,
+.system-message-link,
+.system-pins-link {
   padding: 0;
   border: none;
   background: none;
@@ -398,7 +417,9 @@ const sentence = computed<{ key: string; plural?: number } | null>(() => {
 
 .system-user-mention:focus-visible,
 .system-thread-link:focus-visible,
-.system-threads-link:focus-visible {
+.system-threads-link:focus-visible,
+.system-message-link:focus-visible,
+.system-pins-link:focus-visible {
   outline: 2px solid var(--border-focus);
   outline-offset: 2px;
   border-radius: 2px;
@@ -418,14 +439,18 @@ const sentence = computed<{ key: string; plural?: number } | null>(() => {
 }
 
 .system-thread-link,
-.system-threads-link {
+.system-threads-link,
+.system-message-link,
+.system-pins-link {
   color: var(--text-link);
   font-weight: 600;
   cursor: pointer;
 }
 
 .system-thread-link:hover,
-.system-threads-link:hover {
+.system-threads-link:hover,
+.system-message-link:hover,
+.system-pins-link:hover {
   text-decoration: underline;
 }
 

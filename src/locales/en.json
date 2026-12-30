@@ -4638,6 +4638,9 @@
     "threadCreatedNoLink": "{actor} started a thread.",
     "threadFallbackName": "Thread",
     "allThreads": "all threads",
+    "messagePinned": "{actor} pinned {message}. See all {allPins}.",
+    "aMessage": "a message",
+    "allPins": "pinned messages",
     "encryptionEnabled": "{actor} turned on end-to-end encryption for this channel.",
     "encryptionDisabled": "{actor} turned off end-to-end encryption for this channel.",
     "voiceEncryptionEnabled": "{actor} turned on end-to-end encryption for voice and video.",
@@ -4672,7 +4675,8 @@
       "videoCall": "Video call",
       "groupCreated": "Group created",
       "membersAdded": "Members added",
-      "activity": "Activity"
+      "activity": "Activity",
+      "messagePinned": "Message pinned"
     },
     "activityStarted": "{actor} started {app}.",
     "activityEnded": "{actor} started {app}: {players} players, {duration}.",

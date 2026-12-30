@@ -258,6 +258,8 @@
                   @show-user-profile="showUserProfile"
                   @open-thread="handleOpenThread"
                   @show-all-threads="emit('showAllThreads')"
+                  @open-message="openMessage"
+                  @show-pins="emit('showPins')"
                 />
               </div>
             </div>
@@ -857,7 +859,7 @@ const props = defineProps({
   },
 });
 
-const emit = defineEmits(['loadMoreMessages', 'toggleEmojiList', 'sendReaction', 'replyingTo', 'update:isAtBottom', 'createThread', 'showAllThreads', 'mentionUser', 'retry-message', 'discard-message']);
+const emit = defineEmits(['loadMoreMessages', 'toggleEmojiList', 'sendReaction', 'replyingTo', 'update:isAtBottom', 'createThread', 'showAllThreads', 'showPins', 'routeToMessage', 'mentionUser', 'retry-message', 'discard-message']);
 
 // --- STORES & COMPOSABLES ---
 const { t, locale } = useT();
@@ -4021,6 +4023,13 @@ const handleReplyClick = async (replyMessageId: string) => {
   setTimeout(() => endPendingJump(replyMessageId), 1000);
 };
 
+// A message of this room, by id: a row of this list, else by its route. A thread's messages, and
+// those outside a list the stores do not hold, are never loaded into this list.
+const openMessage = (messageId: string, threadId?: string | null) => {
+  if (threadId || (props.listState && !isRowLoaded(messageId))) emit('routeToMessage', messageId, threadId ?? null);
+  else void handleReplyClick(messageId);
+};
+
 // Thread Logic
 const createThread = (message: Message) => {
   emit('createThread', message);
@@ -4457,7 +4466,7 @@ const closeInviteModal = () => {
   showInviteModal.value = false;
 };
 
-defineExpose({ editLastOwnMessage, scrollToStart });
+defineExpose({ editLastOwnMessage, scrollToStart, openMessage });
 </script>
 
 <style scoped>

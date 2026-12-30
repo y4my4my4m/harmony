@@ -475,7 +475,7 @@
   background: var(--lt-raise);
   border-color: var(--lt-line);
 }
-:root[data-skin="lattice"] :is(.action-btn.active, .chat-header .pinned-btn.has-pins, .icon-button.active) {
+:root[data-skin="lattice"] :is(.action-btn.active, :is(.chat-header, .dm-header) .pinned-btn.has-pins, .icon-button.active) {
   color: var(--lt-signal);
 }
 

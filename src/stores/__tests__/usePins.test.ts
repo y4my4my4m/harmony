@@ -306,15 +306,37 @@ describe('usePinsStore', () => {
       expect(store.pinnedCount(SCOPE)).toBe(1)
     })
 
-    it('inserts a remote pin of a loaded message without refetching', async () => {
+    it('inserts a remote pin of a loaded message at once, and reads who pinned it with the list', async () => {
       const store = usePinsStore()
       service.getPinnedChannelMessages.mockResolvedValueOnce([])
       await store.loadList(CH)
       chat.messages = [msg('m1')]
 
       store.applyRealtimeRow({ id: 'm1', channel_id: CH, is_pinned: true })
-      expect(store.isListStale(SCOPE)).toBe(false)
       expect(store.pinnedMessages(SCOPE)!.map(m => m.id)).toEqual(['m1'])
+      expect(store.isListStale(SCOPE)).toBe(true)
+    })
+
+    it('a remote pin that names who pinned it needs no refetch', async () => {
+      const store = usePinsStore()
+      service.getPinnedChannelMessages.mockResolvedValueOnce([])
+      await store.loadList(CH)
+      chat.messages = [msg('m1')]
+
+      store.applyRealtimeRow({ id: 'm1', channel_id: CH, is_pinned: true, pinned_by: 'bob' })
+      expect(store.pinnedMessages(SCOPE)![0]).toMatchObject({ id: 'm1', pinned_by: 'bob' })
+      expect(store.isListStale(SCOPE)).toBe(false)
+    })
+
+    it('an own pin enters the list under the member who pinned', async () => {
+      const store = usePinsStore()
+      service.getPinnedChannelMessages.mockResolvedValueOnce([])
+      await store.loadList(CH)
+      service.pinMessage.mockResolvedValueOnce(true)
+
+      await store.setPinned(msg('m1'), true)
+      expect(store.pinnedMessages(SCOPE)![0]).toMatchObject({ id: 'm1', is_pinned: true, pinned_by: 'me' })
+      expect(store.isListStale(SCOPE)).toBe(false)
     })
   })
 

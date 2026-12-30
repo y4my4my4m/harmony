@@ -4552,6 +4552,9 @@
     "threadCreatedNoLink": "{actor} inició un hilo.",
     "threadFallbackName": "Hilo",
     "allThreads": "todos los hilos",
+    "messagePinned": "{actor} fijó {message}. Ver todos los {allPins}.",
+    "aMessage": "un mensaje",
+    "allPins": "mensajes fijados",
     "encryptionEnabled": "{actor} activó el cifrado de extremo a extremo en este canal.",
     "encryptionDisabled": "{actor} desactivó el cifrado de extremo a extremo en este canal.",
     "voiceEncryptionEnabled": "{actor} activó el cifrado de extremo a extremo para voz y video.",
@@ -4586,7 +4589,8 @@
       "videoCall": "Videollamada",
       "groupCreated": "Grupo creado",
       "membersAdded": "Miembros añadidos",
-      "activity": "Actividad"
+      "activity": "Actividad",
+      "messagePinned": "Mensaje fijado"
     },
     "activityStarted": "{actor} inició {app}.",
     "activityEnded": "{actor} inició {app}: {players} jugadores, {duration}.",

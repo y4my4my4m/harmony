@@ -4552,6 +4552,9 @@
     "threadCreatedNoLink": "{actor}がスレッドを開始しました。",
     "threadFallbackName": "スレッド",
     "allThreads": "すべてのスレッド",
+    "messagePinned": "{actor}が{message}をピン留めしました。{allPins}をすべて見る。",
+    "aMessage": "メッセージ",
+    "allPins": "ピン留めされたメッセージ",
     "encryptionEnabled": "{actor}がこのチャンネルのエンドツーエンド暗号化をオンにしました。",
     "encryptionDisabled": "{actor}がこのチャンネルのエンドツーエンド暗号化をオフにしました。",
     "voiceEncryptionEnabled": "{actor}が音声とビデオのエンドツーエンド暗号化をオンにしました。",
@@ -4586,7 +4589,8 @@
       "videoCall": "ビデオ通話",
       "groupCreated": "グループを作成しました",
       "membersAdded": "メンバーを追加しました",
-      "activity": "アクティビティ"
+      "activity": "アクティビティ",
+      "messagePinned": "メッセージをピン留めしました"
     },
     "activityStarted": "{actor}が{app}を開始しました。",
     "activityEnded": "{actor}が{app}を開始しました：{players}人、{duration}。",

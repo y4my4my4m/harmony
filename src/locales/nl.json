@@ -4638,6 +4638,9 @@
     "threadCreatedNoLink": "{actor} is een thread gestart.",
     "threadFallbackName": "Thread",
     "allThreads": "alle threads",
+    "messagePinned": "{actor} heeft {message} vastgemaakt. Bekijk alle {allPins}.",
+    "aMessage": "een bericht",
+    "allPins": "vastgemaakte berichten",
     "encryptionEnabled": "{actor} heeft end-to-end versleuteling voor dit kanaal aangezet.",
     "encryptionDisabled": "{actor} heeft end-to-end versleuteling voor dit kanaal uitgezet.",
     "voiceEncryptionEnabled": "{actor} heeft end-to-end versleuteling voor spraak en video aangezet.",
@@ -4672,7 +4675,8 @@
       "videoCall": "Videogesprek",
       "groupCreated": "Groep gemaakt",
       "membersAdded": "Leden toegevoegd",
-      "activity": "Activiteit"
+      "activity": "Activiteit",
+      "messagePinned": "Bericht vastgemaakt"
     },
     "activityStarted": "{actor} heeft {app} gestart.",
     "activityEnded": "{actor} startte {app}: {players} spelers, {duration}.",

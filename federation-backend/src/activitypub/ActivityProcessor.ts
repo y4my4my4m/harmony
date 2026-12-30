@@ -4131,6 +4131,7 @@ export class ActivityProcessor {
       const profile = await this.ensureRemoteUser(url);
       if (profile?.id) profileIds.set(url, profile.id);
     }
+    const pinnedId = sys.message ? await resolveMessageInChannel(supabase, sys.message, channelId) : null;
 
     const { error } = await supabase.from('messages').insert({
       id: messageId,
@@ -4140,7 +4141,7 @@ export class ActivityProcessor {
       created_at: notAfterNow(object.published),
       federation_status: 'completed',
       metadata: {
-        ...systemMetadata(sys, (url) => profileIds.get(url)),
+        ...systemMetadata(sys, (url) => profileIds.get(url), pinnedId),
         federated: true,
         ap_id: object.id,
         from_domain: new URL(actorUrl).hostname,

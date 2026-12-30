@@ -269,7 +269,11 @@ A typed `@name` that is no account's username on your instance stays plain text 
 
 ## Pin messages
 
-In a server channel, right-click a message and choose **Pin message**, or **Unpin message** to remove it. This needs the **Pin Messages** or **Manage Messages** permission. The pin button in the channel header opens **Pinned messages** and shows how many there are.
+In a server channel, right-click a message and choose **Pin message**, or **Unpin message** to remove it. This needs the **Pin Messages** or **Manage Messages** permission. In a direct message or group, anyone in it can pin and unpin.
+
+The pin button in the header opens **Pinned messages** and shows how many there are; on a phone it is in **More options**. The list shows who pinned each message, and selecting one takes you to it.
+
+Pinning posts a notice in the chat, with links to the message and to all pinned messages. The notice does not count as unread and notifies nobody. Unpinning leaves it in place, and a message pinned again within 10 minutes gets no second notice. Pins of a direct message are not sent to people on other instances.
 
 ## Search messages
 

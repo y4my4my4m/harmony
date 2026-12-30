@@ -1030,6 +1030,21 @@ describe('system notices from the Group', () => {
     expect(newMessages()[0].user_id).toBeUndefined()
   })
 
+  it('a pin\'s notice names the message held here; one it lacks, or of another channel, is left out', async () => {
+    const held = '00000000-0000-4000-8000-0000000000e5'
+    tables.messages!.push({ id: held, channel_id: CR, user_id: 'hostu', content: [{ type: 'text', text: 'hi' }], metadata: { ap_id: `https://remote.test/messages/${held}` } })
+    const pin = (message: string) => join(GROUP, CR, {
+      content: '<p>hostu pinned a message</p>', 'harmony:system': { type: 'message_pinned', actor: HOSTU, message },
+    })
+    await P.processCreate(pin(`https://remote.test/messages/${held}`))
+    await P.processCreate(pin('https://remote.test/messages/00000000-0000-4000-8000-0000000000e6'))
+    await P.processCreate(pin(`https://peer.test/messages/${M1}`))
+    const notices = newMessages().filter((m) => m.is_system)
+    expect(notices.map((m) => [m.metadata.type, m.metadata.actor_id, m.metadata.message_id])).toEqual([
+      ['message_pinned', 'hostu', held], ['message_pinned', 'hostu', undefined], ['message_pinned', 'hostu', undefined],
+    ])
+  })
+
   it('stores a redelivery once', async () => {
     const activity = join(GROUP)
     await P.processCreate(activity)
