@@ -1550,45 +1550,11 @@ export class BotRestAPI {
 
     await this.logBotAction(botId, 'message_sent', { channel_id: channelId, message_id: message.id }, { channelId })
 
-    this.triggerLinkPreviewEnrichment(message.id)
     if (mirrorDeferred) await enqueueMirror([message.id])
 
     return { ok: true, message }
   }
 
-  /**
-   * Asks the federation backend to enrich a message's link previews.
-   * Best-effort. Auth uses INTERNAL_API_SECRET when set (scoped), otherwise
-   * the service-role key. Either secret travels only over localhost or HTTPS.
-   */
-  private triggerLinkPreviewEnrichment(messageId: string): void {
-    const federationUrl = process.env.FEDERATION_BACKEND_URL || 'http://localhost:3001'
-    const secret = process.env.INTERNAL_API_SECRET || process.env.SUPABASE_SERVICE_ROLE_KEY
-    if (!secret) return
-
-    try {
-      const parsed = new URL(federationUrl)
-      const isLocal = parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1'
-      if (parsed.protocol !== 'https:' && !isLocal) {
-        console.warn('Refusing to send internal secret over plain http to a remote FEDERATION_BACKEND_URL')
-        return
-      }
-    } catch {
-      return
-    }
-
-    fetch(`${federationUrl}/link-preview/enrich-message`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${secret}`,
-      },
-      body: JSON.stringify({ messageId }),
-    }).catch((err) => {
-      console.warn(`Link preview enrichment trigger failed for ${messageId}:`, err?.message || err)
-    })
-  }
-  
   /**
    * The live relay's row in place of this bot's imported row, read back with `select`; null when
    * the import cannot be taken over (bridge_relay_supersede_import answered NULL, AutoMod dropped

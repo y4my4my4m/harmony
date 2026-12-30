@@ -57,8 +57,6 @@ The service loads `.env` from its working directory. `.env.example` (development
 | `WS_REVALIDATE_INTERVAL_MS` | `30000` | Interval in ms, clamped to 1000-60000, at which open connections are rechecked against `bot_tokens` and `bots`. |
 | `RATE_LIMIT_WINDOW_MS` | `60000` | REST rate-limit window in ms. |
 | `RATE_LIMIT_MAX_REQUESTS` | `100` | REST requests allowed per bot, per route and channel or server it names, per window. |
-| `FEDERATION_BACKEND_URL` | `http://localhost:3001` | Federation backend. Receives a link-preview request after each bot message. Must be `https://` or a localhost address; otherwise no request is sent. |
-| `INTERNAL_API_SECRET` | `SUPABASE_SERVICE_ROLE_KEY` | Bearer token for the link-preview request. |
 | `TRUST_PROXY` | `loopback, linklocal, uniquelocal` | Express `trust proxy`. A number is a hop count; `true` and `false` are booleans. |
 | `BRIDGE_HOST_SECRET` | unset | Shared secret of the Discord bridge host (`X-Bridge-Host-Secret`). Under 32 characters, `GET /bridge/v2/hosted` and `/bridge/v2/hosted/instance` answer 404. |
 | `MATRIX_BRIDGE_HOST_SECRET` | unset | Shared secret of the Matrix bridge host (`X-Bridge-Host-Secret`), apart from the Discord one. Under 32 characters, the `/bridge/v2/matrix/host` routes answer 404. |

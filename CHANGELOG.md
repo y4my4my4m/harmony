@@ -36,8 +36,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - **Custom emoji on forum tags.** The emoji picker for a forum's tags and default reaction offers
   only the emoji its settings accept: the standard ones and this server's own. Picking another
   server's emoji failed on save.
-- **Edit channel** → **Forum** no longer hangs on "Loading…" when tags or the default reaction use
-  custom emoji.
+- **Forums with custom emoji no longer freeze the app.** Opening a forum with a custom emoji as its
+  default reaction, or on two tags, locked the page up. **Edit channel** → **Forum** hung on
+  "Loading…" for the same reason.
 - Removing an emoji from the server no longer stops the settings of a forum that uses it from being
   saved.
 - **Forums after `#`.** Typing `#` in a server's message box lists its forums with its text channels,
@@ -49,6 +50,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   Harmony deleted every follow between your users and that instance's users, and stopped sending to
   it for good. Follows now stay, as on Mastodon. Deliveries pause while the instance is down and
   resume once it sends anything to yours again.
+- **For admins: the bot gateway's log** no longer shows `Link preview enrichment trigger failed` after
+  each bot message where Caddy uses its own certificate (`CADDY_TLS=internal`). Elsewhere, a link in
+  a bot message is fetched once instead of twice. Bot messages keep their link previews. The gateway
+  reads neither `FEDERATION_BACKEND_URL` nor `INTERNAL_API_SECRET` any more; `harmony update` removes
+  both from `bot-gateway.env`.
 
 ## [1.9.10] - 2026-12-20
 

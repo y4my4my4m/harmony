@@ -22,11 +22,9 @@ function isInternalCallerAuthorized(token: string): boolean {
 }
 
 /**
- * Internal service-to-service trigger: enrich one stored message's link
- * previews immediately. Called by the bot-gateway right after inserting a
- * bridged message, so its previews don't depend on the federation sweep /
- * realtime subscription picking the row up.
- * Auth: caller must present the service-role key (the bot-gateway has it).
+ * Internal trigger: fetches the link previews of one stored message. New
+ * channel messages and DMs get theirs from their queue job
+ * (channelMessageHandler, dmHandler).
  */
 router.post('/enrich-message', async (req, res) => {
   const authHeader = req.headers.authorization;

@@ -954,10 +954,9 @@ if $ENABLE_BOTS; then
 	env_set     "$BOT_ENV" PUBLIC_URL "https://$DB_DOMAIN"
 	# Base of the bridge pairing URLs (wss://DOMAIN/bot-gateway/gateway).
 	env_domain  "$BOT_ENV" INSTANCE_DOMAIN "$DOMAIN"
-	# Link previews of bot messages. The gateway sends its secret only over
-	# https or to localhost; DOMAIN resolves to Caddy on the selfcall network.
-	env_domain  "$BOT_ENV" FEDERATION_BACKEND_URL "https://$DOMAIN"
-	env_set     "$BOT_ENV" INTERNAL_API_SECRET "$(env_get "$FED_ENV" INTERNAL_API_SECRET)"
+	# Settings the gateway does not read; the secret is the federation backend's.
+	env_del "$BOT_ENV" FEDERATION_BACKEND_URL
+	env_del "$BOT_ENV" INTERNAL_API_SECRET
 	# GET /bridge/v2/hosted answers only with this secret; absent, hosting is off.
 	if $ENABLE_DISCORD_BRIDGE; then
 		env_set "$BOT_ENV" BRIDGE_HOST_SECRET "$BRIDGE_HOST_SECRET"

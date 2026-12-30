@@ -214,6 +214,7 @@ import { caseThreadNameAutomod } from './cases/threadNameAutomod.ts'
 import { caseDeliveryLanes } from './cases/deliveryLanes.ts'
 import { caseForumReplyReadFailure } from './cases/forumReplyReadFailure.ts'
 import { caseLinkPreviewForgedId } from './cases/linkPreviewForgedId.ts'
+import { caseBotLinkPreview } from './cases/botLinkPreview.ts'
 import { caseRoleColorForms } from './cases/roleColorForms.ts'
 import { caseAccountKeys } from './cases/accountKeys.ts'
 import { caseBotCommands } from './cases/botCommands.ts'
@@ -3271,6 +3272,7 @@ async function main() {
     await caseLinkPreviewAuthor({ db, peer, backendRoot: BACKEND_ROOT, assert, eq, ids: { alice: ALICE, channel: PUB_GENERAL } })
     // Next to caseLinkPreviewAuthor, whose last read of the peer's host name succeeds.
     await caseLinkPreviewForgedId({ db, peer, backendRoot: BACKEND_ROOT, assert, eq, ids: { alice: ALICE, channel: PUB_GENERAL } })
+    await caseBotLinkPreview({ db, peer, backendRoot: BACKEND_ROOT, assert, eq, ids: { alice: ALICE, channel: PUB_GENERAL } })
     await caseAccountKeys({ db, localUrl, backendRoot: BACKEND_ROOT, get, assert, eq, ids: { carol: CAROL } })
     await caseBotCommands({
       db, peer, localUrl, instanceDomain: INSTANCE_DOMAIN, backendRoot: BACKEND_ROOT, post, signedHeaders, userEvents, assert, eq,

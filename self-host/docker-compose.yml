@@ -83,14 +83,7 @@ services:
       media-cache: { condition: service_started, required: false }
     logging: *logging
     networks:
-      default:
-      # The public domain resolves to Caddy on this network, so a service on it
-      # reaches https://DOMAIN without hairpin NAT or public DNS. The alias is
-      # absent from the default network: the federation backend's SSRF guard
-      # keeps seeing the public address for its own domain.
-      selfcall:
-        aliases:
-          - ${DOMAIN}
+      - default
 
   # ---------------------------------------------------------------------------
   # Frontend (Vue SPA). The entrypoint writes /config.json from this
@@ -231,9 +224,6 @@ services:
     logging: *logging
     networks:
       - default
-      # FEDERATION_BACKEND_URL is https://DOMAIN: the gateway sends its secret
-      # only over https or to localhost.
-      - selfcall
     profiles: [bots]
 
   # ---------------------------------------------------------------------------
@@ -330,4 +320,3 @@ volumes:
 networks:
   default:
     name: harmony
-  selfcall:

@@ -84,7 +84,7 @@ Private servers, and channels `@everyone` cannot view, are served only to a GET 
 |---|---|
 | `/health` | Health; `/health/key-consistency` and `POST /health/maintenance` for admins |
 | `/push` | Push subscriptions |
-| `/link-preview` | `POST /` previews one URL for a signed-in user; `POST /enrich-message` (bearer `INTERNAL_API_SECRET`) enriches a stored message for the bot gateway |
+| `/link-preview` | `POST /` previews one URL for a signed-in user; `POST /enrich-message` (bearer `INTERNAL_API_SECRET`) fetches the link previews of one stored message |
 | `/gifs` | Klipy search, trending and AI emoji |
 | `/api/livekit` | Config, tokens, rooms, federated calls, webhook |
 | `/voice` | Federated voice channel join and leave |

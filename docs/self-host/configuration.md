@@ -343,21 +343,19 @@ edit of them is lost:
 | `federation.env` | `GOTRUE_SMTP_HOST` | `SMTP_HOST` in `supabase/.env` |
 | `federation.env` | `LIVEKIT_URL`, `LIVEKIT_PUBLIC_URL` | Removed while voice is off |
 | `bot-gateway.env` | `SUPABASE_SERVICE_ROLE_KEY` | `supabase/.env` |
-| `bot-gateway.env` | `INTERNAL_API_SECRET` | `federation.env` |
 | `bot-gateway.env` | `BRIDGE_HOST_SECRET` | `discord-bridge.env`; removed while Discord bridge hosting is off |
 | `bot-gateway.env` | `MATRIX_BRIDGE_HOST_SECRET` | `BRIDGE_HOST_SECRET` of `matrix-bridge.env`; removed while Matrix bridge hosting is off |
 | `supabase/.env` | `SMTP_*` | The email answers, when email is configured in that run |
 
 Values derived from the domain (`INSTANCE_DOMAIN`, `API_BASE_URL`,
-`CORS_ORIGIN`, `FEDERATION_BACKEND_URL`, `SITE_URL`,
-`ADDITIONAL_REDIRECT_URLS`) are rewritten only when the domain changes. A
-changed domain resets `DB_DOMAIN` and `LIVEKIT_DOMAIN` to `db.DOMAIN` and
-`live.DOMAIN` unless `HARMONY_DB_DOMAIN` and `HARMONY_LIVEKIT_DOMAIN` name
-others. The URLs built from those two names (`API_EXTERNAL_URL`,
-`SUPABASE_PUBLIC_URL`, `PUBLIC_SUPABASE_URL`, `PUBLIC_URL`,
-`LIVEKIT_PUBLIC_URL`, and the `domain:` line of `livekit.yaml`) are rewritten
-on every run to match them. A new API name changes the OAuth callback: update
-it at each provider ([OAuth](/self-host/oauth)).
+`CORS_ORIGIN`, `SITE_URL`, `ADDITIONAL_REDIRECT_URLS`) are rewritten only
+when the domain changes. A changed domain resets `DB_DOMAIN` and
+`LIVEKIT_DOMAIN` to `db.DOMAIN` and `live.DOMAIN` unless `HARMONY_DB_DOMAIN`
+and `HARMONY_LIVEKIT_DOMAIN` name others. The URLs built from those two names
+(`API_EXTERNAL_URL`, `SUPABASE_PUBLIC_URL`, `PUBLIC_SUPABASE_URL`,
+`PUBLIC_URL`, `LIVEKIT_PUBLIC_URL`, and the `domain:` line of `livekit.yaml`)
+are rewritten on every run to match them. A new API name changes the OAuth
+callback: update it at each provider ([OAuth](/self-host/oauth)).
 
 ::: warning
 `REDIS_PASSWORD` in `.env` also appears inside `REDIS_URL` in
@@ -661,7 +659,7 @@ the backend cannot see. Set them to the sign-in service's own values.
 | `INSTAGRAM_EMBED_MIRRORS` | `kkinstagram.com,uuinstagram.com,eeinstagram.com` | Instagram embed-fixer mirrors asked, in order, when instagram.com gives a link preview no media. Empty: none |
 | `EMBED_RELAY_ENABLED` | empty | X and Bluesky video of link previews the backend streams; the rest gets a redirect without Referer. Empty or `0`: nothing, no video bytes pass through the instance. Chromium and Firefox send X a Referer on later byte ranges of a redirected video and are refused, so there an X video shows its still and plays in X's own embedded post after a click. `1`: X video for every engine but WebKit, which then plays in place everywhere. `all`: X and Bluesky video for every engine |
 | `EMBED_RELAY_MAX_BYTES` | `209715200` (200 MiB) | Largest video that relay streams |
-| `INTERNAL_API_SECRET` | the service role key | Bearer secret of `POST /link-preview/enrich-message`, which the bot gateway calls. Must equal the gateway's |
+| `INTERNAL_API_SECRET` | the service role key | Bearer secret of `POST /link-preview/enrich-message`, which fetches the link previews of one stored message |
 
 ### Funding
 
@@ -732,8 +730,6 @@ The gateway stops at start without `SUPABASE_URL` and
 | `SUPABASE_SERVICE_ROLE_KEY` | required | Supabase service role key |
 | `PUBLIC_URL` | `SUPABASE_URL` | Public Supabase URL, put in place of `SUPABASE_URL` in the storage URLs (avatars, emoji, attachments) handed to bots and bridges |
 | `INSTANCE_DOMAIN` | `localhost:3000` | The app's origin (host name or URL; `https` when no scheme). Base of the bridge pairing URLs, `https://INSTANCE_DOMAIN/bot-gateway` and `wss://INSTANCE_DOMAIN/bot-gateway/gateway` |
-| `FEDERATION_BACKEND_URL` | `http://localhost:3001` | Federation backend asked for link previews of bot messages. The gateway sends its secret only to an `https` URL or to `localhost` |
-| `INTERNAL_API_SECRET` | the service role key | Must equal the federation backend's |
 | `NODE_ENV` | `development` | `development` returns error messages in 500 responses |
 | `PORT` | `3002` | HTTP and WebSocket port |
 | `TRUST_PROXY` | `loopback, linklocal, uniquelocal` | Express `trust proxy`. A number is a hop count; `true` and `false` are booleans |

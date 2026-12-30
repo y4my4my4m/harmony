@@ -86,11 +86,7 @@ lists the options of `configure.sh` and `bootstrap.sh`;
 
 Every service shares the network `harmony`, so Harmony and Supabase reach
 each other by service or container name (`supabase-kong:8000`,
-`supabase-db:5432`, `redis:6379`, `livekit:7880`). Caddy also sits on a
-second network, `selfcall`, under the alias of the public domain: the bot
-gateway joins it to reach `https://DOMAIN` without hairpin NAT or public
-DNS. The alias is absent from `harmony`, so the federation backend's SSRF
-guard keeps seeing the public address for its own domain.
+`supabase-db:5432`, `redis:6379`, `livekit:7880`).
 
 | Data | Where |
 |---|---|
